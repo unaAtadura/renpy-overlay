@@ -92,3 +92,52 @@ def test_spawn_self_swallows_failure(monkeypatch):
     monkeypatch.setattr("subprocess.Popen", _boom)
 
     assert restart.spawn_self(["--pid", "7"]) is False
+
+
+def test_spawn_self_frozen_console_uses_new_console(monkeypatch):
+    """frozen 控制台版：CREATE_NEW_CONSOLE 保持重启后控制台可见。
+
+    DETACHED_PROCESS 会使 console 子系统的新进程不创建控制台——
+    双 exe 改造后控制台版热重启若沿用旧标志，控制台窗口会消失。
+    """
+    calls: list[dict] = []
+
+    class _FakePopen:
+        def __init__(self, command, **kwargs):
+            calls.append({"command": command, **kwargs})
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", r"C:\app\renpy-overlay.exe")
+    monkeypatch.setattr(sys, "argv", [r"C:\app\renpy-overlay.exe"])
+    monkeypatch.setattr("subprocess.Popen", _FakePopen)
+
+    assert restart.spawn_self(["--pid", "7"]) is True
+    if subprocess.CREATE_NEW_PROCESS_GROUP:  # Windows 平台断言控制台标志
+        assert calls[0]["creationflags"] == (
+            subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NEW_CONSOLE
+        )
+
+
+def test_spawn_self_frozen_nolog_keeps_detached(monkeypatch):
+    """frozen nolog 版：GUI 子系统本无控制台，维持 DETACHED 分离语义。
+
+    nolog exe 名经 sys.executable 重建命令行天然透传，模式不回退。
+    """
+    calls: list[dict] = []
+
+    class _FakePopen:
+        def __init__(self, command, **kwargs):
+            calls.append({"command": command, **kwargs})
+
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", r"C:\app\renpy-overlay-nolog.exe")
+    monkeypatch.setattr(sys, "argv", [r"C:\app\renpy-overlay-nolog.exe"])
+    monkeypatch.setattr("subprocess.Popen", _FakePopen)
+
+    assert restart.spawn_self(["--pid", "7"]) is True
+    if subprocess.CREATE_NEW_PROCESS_GROUP:  # Windows 平台断言分离标志
+        assert calls[0]["creationflags"] == (
+            subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS
+        )
+        # 命令行首元素即自身 exe：nolog exe 名透传，重启后仍是 nolog
+        assert calls[0]["command"][0] == r"C:\app\renpy-overlay-nolog.exe"
