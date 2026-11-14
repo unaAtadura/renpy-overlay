@@ -26,7 +26,7 @@ from ..screenshot import (
     make_thumbnail,
     scale_to_percent,
 )
-from ..screenshot.remote_automation import region_means, signature_to_bytes
+from ..screenshot.remote_automation import signature_to_bytes
 from ..screenshot.vision import translate_image_verified
 from .constants import SCREENSHOT_DWM_SETTLE_SECONDS
 
@@ -449,7 +449,7 @@ class ScreenshotFlowMixin:
             return None
         try:
             return self._screenshot_store.lookup_signature(
-                signature_to_bytes(signature), region_means(signature)
+                signature_to_bytes(signature)
             )
         except Exception as exc:  # 防御：缓存查询异常不得影响翻译主流程
             logger.warning("持久化缓存查询异常，按未命中处理：%s", exc)
@@ -466,7 +466,6 @@ class ScreenshotFlowMixin:
         try:
             self._screenshot_store.put_signature(
                 signature_to_bytes(signature),
-                region_means(signature),
                 text,
                 width,
                 height,

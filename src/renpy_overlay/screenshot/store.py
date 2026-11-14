@@ -17,11 +17,13 @@
         img_thumbnail BLOB
     );
 
-第二张表 ``screenshot_signature_cache``（feat/remote-cache-persist）承载遥控
-器自动化截图翻译的持久化缓存（512 字节感知签名 ↔ 译文）：命中判定为「零
-超阈格」（``signatures_match_for_cache``），SQL 层用 8 个区均值列无损预筛；
-命中只刷 ``updated_ts``（LRU 活性），不入 ``game_screenshot`` 历史；超限按
-「冷端随机」水位淘汰（仅最旧一半候选内等距随机采样，新条目结构性免疫）。
+第二张表 ``screenshot_signature_cache``(feat/remote-cache-persist)承载遥控
+器自动化截图翻译的持久化缓存(experiment:32 字节像素精确哈希 digest ↔
+译文):命中判定为 SQL ``signature = ?`` 精确匹配(仅像素完全一致才复用);
+命中只刷 ``updated_ts``(LRU 活性),不入 ``game_screenshot`` 历史;超限按
+「冷端随机」水位淘汰(仅最旧一半候选内等距随机采样,新条目结构性免疫)。
+旧感知签名行(512 字节)与 digest 长度天然不同、永不互命中,随淘汰自然
+清出;``region_mean_0..7`` 预筛列为该时代遗留,新行填 0、不再参与查询。
 """
 
 from __future__ import annotations
@@ -36,11 +38,6 @@ from ..translation_store import CACHE_DIR_NAME
 from .remote_automation import (
     CACHE_PRUNE_CANDIDATE_FRACTION,
     CACHE_PRUNE_WATERMARK_RATIO,
-    SIGNATURE_CACHE_PRESCREEN_TOLERANCE,
-    SIGNATURE_CACHE_QUERY_LIMIT,
-    bytes_to_signature,
-    signature_is_informative,
-    signatures_match_for_cache,
 )
 
 logger = logging.getLogger("renpy_overlay.screenshot.store")
@@ -76,13 +73,8 @@ CREATE TABLE IF NOT EXISTS screenshot_signature_cache (
 CREATE INDEX IF NOT EXISTS idx_ssc_updated ON screenshot_signature_cache(updated_ts);
 """
 
-#: 区均值无损预筛查询（C 级过滤，排除不可能命中的候选）：全部列名为模块
-#: 内部常量，无注入面；参数为 8 组 (区均值, 阈值) + LIMIT
-_SIG_CACHE_PRESCREEN_SQL = (
-    "SELECT id, signature, translated FROM screenshot_signature_cache WHERE "
-    + " AND ".join(f"abs(region_mean_{index} - ?) <= ?" for index in range(8))
-    + " ORDER BY updated_ts DESC LIMIT ?"
-)
+#: 区均值预筛查询与 SQL 细比较均已在精确哈希实验分支移除:32 字节 digest
+#: 用 ``signature = ?`` 单条 SQL 直接命中(无注入面,参数为内部序列化 bytes)
 
 
 def _now_ms() -> int:
@@ -204,63 +196,56 @@ class ScreenshotStore:
             return -1
         return int(row[0]) if row else 0
 
-    # ---- 签名缓存（遥控器自动化持久化两级命中；仅主线程，_degrade 同模式） ----
-
-    def _prescreen_rows(self, sig_bytes: bytes, means: tuple[int, ...]):
-        """区均值预筛候选（最新优先）；查询失败返回 None（语义＝未命中）。"""
-        params: list[object] = []
-        for mean in means:
-            params.extend((int(mean), SIGNATURE_CACHE_PRESCREEN_TOLERANCE))
-        params.append(SIGNATURE_CACHE_QUERY_LIMIT)
-        return self._conn.execute(_SIG_CACHE_PRESCREEN_SQL, params).fetchall()
-
-    def lookup_signature(self, sig_bytes: bytes, means: tuple[int, ...]) -> str | None:
-        """按感知签名查找缓存译文；未命中/降级/异常返回 None（语义＝未命中）。
-
-        预筛后的候选（最新优先）逐条零超阈细比较，首个命中即返回并刷新其
-        ``updated_ts``（LRU 活性，把被命中条目移出冷端淘汰候选区）；刷新失败
-        不影响本次命中返回。
+    # ---- 签名缓存(遥控器自动化持久化两级命中;仅主线程,_degrade 同模式) ----
+    
+    def lookup_signature(self, sig_bytes: bytes) -> str | None:
+        """按精确哈希查找缓存译文;未命中/降级/异常返回 None(语义=未命中)。
+    
+        SQL 精确匹配(32 字节 digest BLOB 完全相等,SHA-256 碰撞可忽略),
+        命中即刷新 ``updated_ts``(LRU 活性,把被命中条目移出冷端淘汰候选
+        区);刷新失败不影响本次命中返回。旧感知签名行(512 字节)与
+        digest 长度天然不同、永不互命中,随水位淘汰自然清出。
         """
         if self._broken:
             return None
         try:
-            rows = self._prescreen_rows(sig_bytes, means)
+            row = self._conn.execute(
+                "SELECT id, translated FROM screenshot_signature_cache "
+                "WHERE signature = ? LIMIT 1",
+                (bytes(sig_bytes),),
+            ).fetchone()
         except sqlite3.Error as exc:
             self._degrade("查询签名缓存", exc)
             return None
-        query = bytes_to_signature(sig_bytes)
-        for row_id, blob, translated in rows:
-            candidate = bytes_to_signature(bytes(blob))
-            if not signatures_match_for_cache(candidate, query):
-                continue
-            try:
-                self._conn.execute(
-                    "UPDATE screenshot_signature_cache SET updated_ts = ? WHERE id = ?",
-                    (_now_ms(), int(row_id)),
-                )
-                self._conn.commit()
-            except sqlite3.Error as exc:
-                self._degrade("刷新缓存活性", exc)  # 刷新失败不影响本次命中
-            logger.debug("签名缓存命中（id=%s，译文 %d 字）", row_id, len(translated))
-            return str(translated)
-        return None
+        if row is None:
+            return None
+        try:
+            self._conn.execute(
+                "UPDATE screenshot_signature_cache SET updated_ts = ? WHERE id = ?",
+                (_now_ms(), int(row[0])),
+            )
+            self._conn.commit()
+        except sqlite3.Error as exc:
+            self._degrade("刷新缓存活性", exc)  # 刷新失败不影响本次命中
+        logger.debug("签名缓存命中(id=%s,译文 %d 字)", row[0], len(row[1]))
+        return str(row[1])
 
     def put_signature(
         self,
         sig_bytes: bytes,
-        means: tuple[int, ...],
         translated: str,
         region_width: int | None,
         region_height: int | None,
         screenshot_id: int | None,
         capacity: int | None = None,
     ) -> bool:
-        """写入/去重一条签名缓存；失败返回 False（不影响调用方主流程）。
-
-        相似条目（零超阈命中）覆盖译文并刷新 ``updated_ts``，不新增行（防止
-        同画面多次截图产生签名噪点变体膨胀）；空白签名拒写（存储准入兜底，
-        控制器侧已先行拦截）。``capacity`` 非空且插入后超限时触发冷端随机
-        水位淘汰。
+        """写入/去重一条签名缓存;失败返回 False(不影响调用方主流程)。
+    
+        精确哈希下同画面必同 digest:已有条目(SQL ``signature = ?`` 精确
+        匹配)覆盖译文并刷新 ``updated_ts``,不新增行;空白译文拒写。
+        ``region_mean_0..7`` 列为感知签名时代的预筛遗留(表结构不动,NOT
+        NULL),新行统一填 0、查询不再使用。``capacity`` 非空且插入后超限
+        时触发冷端随机水位淘汰。
         """
         if self._broken:
             return False
@@ -268,28 +253,21 @@ class ScreenshotStore:
         if not text:
             logger.debug("空译文不写入签名缓存")
             return False
-        if not signature_is_informative(bytes_to_signature(sig_bytes)):
-            logger.debug("空白签名不写入缓存（信息量不足）")
-            return False
         now = _now_ms()
         try:
-            rows = self._prescreen_rows(sig_bytes, means)
-            hit_id: int | None = None
-            for row_id, blob, _existing in rows:
-                if signatures_match_for_cache(
-                    bytes_to_signature(bytes(blob)), bytes_to_signature(sig_bytes)
-                ):
-                    hit_id = int(row_id)
-                    break
-            if hit_id is not None:
+            row = self._conn.execute(
+                "SELECT id FROM screenshot_signature_cache WHERE signature = ? LIMIT 1",
+                (bytes(sig_bytes),),
+            ).fetchone()
+            if row is not None:
                 self._conn.execute(
                     "UPDATE screenshot_signature_cache SET translated = ?, updated_ts = ? "
                     "WHERE id = ?",
-                    (text, now, hit_id),
+                    (text, now, int(row[0])),
                 )
                 self._conn.commit()
                 logger.info(
-                    "签名缓存相似条目已覆盖（id=%d，译文 %d 字）", hit_id, len(text)
+                    "签名缓存同哈希条目已覆盖(id=%d,译文 %d 字)", int(row[0]), len(text)
                 )
                 return True
             cursor = self._conn.execute(
@@ -298,13 +276,12 @@ class ScreenshotStore:
                 "region_mean_0, region_mean_1, region_mean_2, region_mean_3, "
                 "region_mean_4, region_mean_5, region_mean_6, region_mean_7, "
                 "screenshot_id, created_ts, updated_ts) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "VALUES (?, ?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, ?, ?, ?)",
                 (
-                    sig_bytes,
+                    bytes(sig_bytes),
                     text,
                     None if region_width is None else int(region_width),
                     None if region_height is None else int(region_height),
-                    *(int(mean) for mean in means),
                     None if screenshot_id is None else int(screenshot_id),
                     now,
                     now,
@@ -315,7 +292,7 @@ class ScreenshotStore:
             self._degrade("写入签名缓存", exc)
             return False
         logger.info(
-            "签名缓存已写入（id=%s，译文 %d 字，现存 %d 条）：%s",
+            "签名缓存已写入(id=%s,译文 %d 字,现存 %d 条):%s",
             cursor.lastrowid,
             len(text),
             self.signature_cache_count(),

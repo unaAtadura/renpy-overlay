@@ -1,4 +1,4 @@
-"""遥控器自动化：周期截图 + 感知签名变化检测 + 自动翻译的控制器与缓存。
+"""遥控器自动化:周期截图 + 像素精确哈希变化检测 + 自动翻译的控制器与缓存。
 
 需求（future_截图翻译功能补充_遥控截图自动化）：基于遥控截图实现的自动化
 截屏翻译——
@@ -10,23 +10,29 @@
   单击 A = 重启一轮（重置基准并立即提交，周期继续，用户决议 A5）；
 - B（瞄准器）离开装填区域或切换装填目标 → 停止周期、重置变化状态，等待
   再次点击 A 开始第一轮；
-- 周期截图按 ``remote_screenshot_interval``（默认 0.5s）调度，网格灰度感知
-  签名（32x16 均值网格，aHash 家族）比较近两次画面（容忍屏幕噪点与 OLED
-  防烧屏像素偏移，对「大画面小字幕」的内容变化敏感——64bit dHash 在该场
-  景实测距离仅 0~1 而漏检，见 :func:`grid_signature`），变化才进入翻译流程；
+- 周期截图按 ``remote_screenshot_interval``(默认 0.5s)调度,像素精确哈希
+  (SHA-256,见 :func:`exact_signature`)比较近两次画面——仅像素完全一致
+  才视为同一画面(实验分支:不再容忍屏幕噪点与 OLED 防烧屏像素偏移,
+  实机量化其对判变与缓存命中的真实影响),变化才进入翻译流程;
 - API 忙碌（任意在途翻译/识曲/对话）期间保持截图变化状态、继续周期截图
   但不再比较；线路通畅后把新的截图先查缓存、未命中才提交（用户决议 A7），
   同时只允许一个在途 API 请求（经宿主互斥槽）；
 - 自动化每轮截图开始前隐藏瞄准器 B（仅 B；触发器 A 保持可见作缓存错误
   命中时用户单击 A 的手动兜底）——修订原 A4「全程不隐藏」决议：手动拖动
-  B 引起的画面变化会污染感知签名与缓存命中判定；隐藏后不得自动恢复
+  B 引起的画面变化会污染判变与缓存命中判定;隐藏后不得自动恢复
   （防反复隐藏/显示的爆闪），须用户点击「显示遥控器」手动恢复；
   「隐藏遥控器」不停止自动化（决议 A6）；
-- 译文进内存循环队列缓存（``remote_cache_size_count``，默认 50，仅存感知
-  签名与译文，命中移尾），命中直接上屏（不发 API，自然不重复写库）；
+- 译文进内存循环队列缓存(``remote_cache_size_count``,默认 50,仅存精确
+  哈希与译文,命中移尾),命中直接上屏(不发 API,自然不重复写库);
   成功翻译与手动截图翻译同规则落库 screenshot.db（库操作在宿主侧）。
 
-与宿主的边界（同 RemoteScreenshotController 的注入约定）：本控制器不依赖
+【实验分支 feat/exact-hash-experiment】感知签名(32x16 灰度均值网格 +
+阈值相似判定)整体替换为像素精确哈希(原始像素字节 SHA-256,见
+:func:`exact_signature`),仅像素完全一致才视为同一画面;dev 分支保留
+感知签名基线,本分支不合并即可整体回滚,用于实机对照量化两方案的判变
+行为与两级缓存命中率差异。
+
+与宿主的边界(同 RemoteScreenshotController 的注入约定):本控制器不依赖
 宿主类型，忙碌查询 / 翻译提交 / 上屏 / 提示 / 提示框压制 / A-B 显隐全部经
 构造回调注入，离线测试用 stub 替身（tests/test_remote_automation.py）。
 仅 Qt 主线程使用（QTimer 调度与全部回调同线程）。
@@ -34,6 +40,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from collections.abc import Callable
 
@@ -51,135 +58,51 @@ REMOTE_SHOW_TEXT = "显示遥控器"
 #: 快捷键模式未开启时点击菜单项的提示（用户决议 A3：始终可点 + 点击提示）
 MSG_NEED_HOTKEY_MODE = "请先开启快捷键模式"
 
-# ---- 感知签名参数（方案 B：网格灰度签名，替代 64bit dHash） ----------------------
+# ---- 像素精确哈希(实验分支:替代 dev 的网格感知签名) --------------------------
 
-#: 签名网格：灰度 32x16 = 512 格逐格均值（aHash 家族感知哈希）
-SIGNATURE_SIZE = (32, 16)
-#: 单格灰度差超过该值（0-255）才计入「变化格」：均值化后屏幕噪点与 OLED
-#: 防烧屏像素偏移每格变化仅 1~2 级（实测 1px 平移最大 |Δ|=8，未超阈）
-SIGNATURE_CELL_THRESHOLD = 8
-#: 变化格占比达到该比例判为画面变化：真实漏检样本（1878x288 大横条区域仅
-#: 角部字幕变化，dHash 距离仅 1）实测超阈占比 9.4%，同图/平移为 0%，
-#: 取 1.5% 留约 5 倍裕量
-SIGNATURE_CHANGE_RATIO = 0.015
-
-Rect = tuple[int, int, int, int]  # (left, top, right, bottom)，物理像素
-Signature = tuple[int, ...]  # 感知签名：逐格灰度均值（长度 = SIGNATURE_SIZE 乘积）
+Rect = tuple[int, int, int, int]  # (left, top, right, bottom),物理像素
+Signature = str  # 精确哈希:原始像素字节 SHA-256 hex digest(64 字符)
 
 
-def grid_signature(image: Image.Image) -> Signature:
-    """感知签名：灰度 32x16 均值网格（aHash 家族，纯函数，离线可测）。
+def exact_signature(image: Image.Image) -> Signature:
+    """像素精确哈希:``mode|宽x高|`` 前缀 + 原始像素字节的 SHA-256(纯函数)。
 
-    逐格灰度均值对「大画面小字幕」的内容变化敏感（64bit dHash 的梯度位在
-    该场景信号趋零，真实样本实测距离仅 0~1），而均值化又对屏幕噪点与像素
-    偏移免疫；判变阈值见 :data:`SIGNATURE_CELL_THRESHOLD` 与
-    :data:`SIGNATURE_CHANGE_RATIO`。
+    对 ``Image.tobytes()`` 无损原始字节做 SHA-256,前缀附带图像模式与尺寸
+    防跨分辨率/跨模式字节流碰撞;仅像素完全一致才得到相同签名。与 dev 的
+    感知签名(32x16 灰度均值网格 + 阈值相似,容忍噪点/像素偏移)不同,
+    屏幕噪点、防烧屏偏移、逐帧动画都会产生不同哈希——本分支实验正是要
+    实机量化该差异对判变与两级缓存命中的真实影响(1878x288 RGB 约 1.6MB,
+    单次 SHA-256 毫秒级,0.5s 周期无压力)。
     """
-    gray = image.convert("L").resize(SIGNATURE_SIZE, Image.LANCZOS)
-    return tuple(gray.getdata())
-
-
-def signature_change_ratio(a: Signature, b: Signature) -> float:
-    """两签名的「变化格占比」＝超阈格数 / 总格数（纯函数）。
-
-    长度不一致（理论上仅常数变更后的跨版本残留）或空签名按 1.0 处理，
-    保守判为变化。
-    """
-    if not a or len(a) != len(b):
-        return 1.0
-    over = sum(
-        1 for x, y in zip(a, b, strict=False) if abs(x - y) > SIGNATURE_CELL_THRESHOLD
+    payload = (
+        f"{image.mode}|{image.width}x{image.height}|".encode("ascii")
+        + image.tobytes()
     )
-    return over / len(a)
-
-
-def signatures_similar(a: Signature, b: Signature) -> bool:
-    """感知签名相似判定：变化格占比未达阈值即视为同一画面（纯函数）。"""
-    return signature_change_ratio(a, b) < SIGNATURE_CHANGE_RATIO
-
-
-# ---- 持久化缓存命中参数（feat/remote-cache-persist，与判变常量方向相反） --------
-
-#: 持久化缓存命中判定：超阈格占比必须 ≤ 此值（0 = 零超阈格，仅零差异才复用）。
-#: 与 :data:`SIGNATURE_CHANGE_RATIO`（判变灵敏度）方向相反：判变宁可误判变化
-#: 不漏变化，缓存宁可漏命中不误命中——误命中的代价是把错误译文上屏，漏命中
-#: 只多一次 vision API。实测依据：同画面/1px 平移超阈占比 0%（见
-#: :data:`SIGNATURE_CELL_THRESHOLD` 注释），零超阈格判据可行且稳妥。
-SIGNATURE_CACHE_HIT_RATIO = 0.0
-#: 信息量护栏：签名极差（max-min）低于该值视为空白/纯色画面（黑场转场、
-#: 过曝白屏、纯色载入页），拒绝写入持久化缓存——任何两个此类画面的网格
-#: 几乎全同值，是「量化碰撞」唯一可能批量发生的来源；正常游戏画面均值化
-#: 后极差通常 >50（UI/字幕自带黑白对比），16 不会误伤。
-SIGNATURE_CACHE_INFORMATIVE_SPREAD = 16
-#: 细比较候选上限：SQL 层区均值预筛后的幸存候选最多逐条细比 500 条（按
-#: updated_ts 最新优先），防低对比画面查询把数千候选全部送进 Python 层；
-#: 截断只会造成漏命中（走 API），是安全方向的退化。
-SIGNATURE_CACHE_QUERY_LIMIT = 500
-#: 区均值预筛阈值：8（格差阈值）+ 1（区均值 floor 取整裕量）。无损性：若全部
-#: 512 格 |Δ|≤8 则每区 64 格均值差 ≤8（均值不等式）；逆否成立——区均值差 >8
-#: 必存在格差 >8 必不命中，故仅排除不可能命中的候选。
-SIGNATURE_CACHE_PRESCREEN_TOLERANCE = 9
-#: 水位淘汰：缓存条数超过容量上限时一次性采样删除至上限的 95%（下轮写入再
-#: 触发自愈），避免逐条触发的高频全表扫描；单次淘汰量约容量的 5%。
-CACHE_PRUNE_WATERMARK_RATIO = 0.95
-#: 冷端候选比例：随机采样仅在按 updated_ts 最旧的该比例条目内进行——最新
-#: 条目结构性免疫误删，被命中刷新过的条目移出候选区（顺序重玩轨迹 100%
-#: 保护），冷区段仍被均匀稀释（消除 FIFO/LRU 的「整章归零」方向性缺陷）。
-CACHE_PRUNE_CANDIDATE_FRACTION = 0.5
-
-
-def region_means(signature: Signature) -> tuple[int, ...]:
-    """签名的 8 区均值（4x2 分区，每区 8x8=64 格均值，纯函数，离线可测）。
-
-    供持久化缓存的 SQL 层无损预筛：区均值差超过预筛阈值的候选不可能零
-    超阈命中（见 :data:`SIGNATURE_CACHE_PRESCREEN_TOLERANCE` 注释），直接
-    排除后仅幸存候选进入 Python 层细比较。
-    """
-    width, height = SIGNATURE_SIZE
-    cell_w, cell_h = width // 4, height // 2  # 8x8=64 格/区
-    means: list[int] = []
-    for row in range(2):
-        for col in range(4):
-            total = 0
-            for y in range(row * cell_h, (row + 1) * cell_h):
-                base = y * width + col * cell_w
-                total += sum(signature[base : base + cell_w])
-            means.append(total // (cell_w * cell_h))
-    return tuple(means)
-
-
-def signatures_match_for_cache(a: Signature, b: Signature) -> bool:
-    """持久化缓存命中判定：零超阈格才视为同一画面（纯函数）。
-
-    与 :func:`signatures_similar`（判变，阈值 0.015）分开定义，避免共用
-    阈值常量造成「判变灵敏度」与「复用保守度」意外耦合。
-    """
-    return signature_change_ratio(a, b) <= SIGNATURE_CACHE_HIT_RATIO
-
-
-def signature_is_informative(signature: Signature) -> bool:
-    """签名是否含足够明暗结构（非空白/纯色画面，纯函数，写入准入护栏）。"""
-    return bool(signature) and (
-        max(signature) - min(signature) >= SIGNATURE_CACHE_INFORMATIVE_SPREAD
-    )
+    return hashlib.sha256(payload).hexdigest()
 
 
 def signature_to_bytes(signature: Signature) -> bytes:
-    """签名序列化：逐格灰度（0-255）直接映射为 512 字节（无损，纯函数）。"""
-    return bytes(signature)
+    """签名序列化:hex digest → 32 字节(持久化存储与 SQL 参数,纯函数)。"""
+    return bytes.fromhex(signature)
 
 
-def bytes_to_signature(data: bytes) -> Signature:
-    """签名反序列化：512 字节还原为逐格灰度元组（无损，纯函数）。"""
-    return tuple(data)
+# ---- 持久化缓存参数(feat/remote-cache-persist;精确哈希下仅剩水位淘汰) --------
+
+#: 水位淘汰:缓存条数超过容量上限时一次性采样删除至上限的 95%(下轮写入再
+#: 触发自愈),避免逐条触发的高频全表扫描;单次淘汰量约容量的 5%。
+CACHE_PRUNE_WATERMARK_RATIO = 0.95
+#: 冷端候选比例:随机采样仅在按 updated_ts 最旧的该比例条目内进行——最新
+#: 条目结构性免疫误删,被命中刷新过的条目移出候选区(顺序重玩轨迹 100%
+#: 保护),冷区段仍被均匀稀释(消除 FIFO/LRU 的「整章归零」方向性缺陷)。
+CACHE_PRUNE_CANDIDATE_FRACTION = 0.5
 
 
 class RemoteAutoCache:
-    """自动化翻译的内存循环队列缓存：仅存（感知签名, 译文），命中移尾。
+    """自动化翻译的内存循环队列缓存:仅存(精确哈希, 译文),命中移尾。
 
-    需求：新内容顶掉最早内容；翻译成功时添加到队列末尾；缓存命中时把
-    命中条目移动到队列末尾。容量下限 1（配置层已做非法值回退，此处防御
-    再钳制）。仅进程内存，不持久化、不含图像数据（每条签名 512 字节）。
+    需求:新内容顶掉最早内容;翻译成功时添加到队列末尾;缓存命中时把
+    命中条目移动到队列末尾。容量下限 1(配置层已做非法值回退,此处防御
+    再钳制)。仅进程内存,不持久化、不含图像数据(每条签名 64 字符 hex)。
     """
 
     def __init__(self, capacity: int) -> None:
@@ -195,15 +118,15 @@ class RemoteAutoCache:
 
     def put(self, signature: Signature, text: str) -> None:
         """翻译成功写入队尾；超出容量则淘汰队首（新顶旧）。"""
-        self._entries.append((tuple(signature), str(text)))
+        self._entries.append((str(signature), str(text)))
         while len(self._entries) > self._capacity:
             self._entries.pop(0)
             logger.debug("遥控器自动化缓存已满，淘汰最早条目（容量 %d）", self._capacity)
 
     def lookup(self, signature: Signature) -> str | None:
-        """按感知签名相似命中：返回译文并把命中条目移至队尾；未命中返回 None。"""
+        """按精确哈希命中(像素完全一致):返回译文并把命中条目移至队尾;未命中返回 None。"""
         for index, (known, text) in enumerate(self._entries):
-            if signatures_similar(known, signature):
+            if known == signature:
                 self._entries.append(self._entries.pop(index))
                 logger.debug("遥控器自动化缓存命中（命中条目已移至队尾）")
                 return text
@@ -269,7 +192,7 @@ class RemoteAutomationController:
       （「隐藏遥控器/显示遥控器」，RemoteScreenshotController 提供）；
     - ``hide_arm_before_capture``：每轮抓屏前隐藏瞄准器 B 的回调
       （RemoteScreenshotController.hide_arm_window；修订 A4 决议：手动拖动
-      B 的画面变化会污染感知签名与缓存命中；可选，缺省 None 不隐藏）；
+      B 的画面变化会污染判变与缓存命中；可选，缺省 None 不隐藏）；
     - ``capture_fn`` / ``bbox_provider`` / ``timer_factory``：截图函数、
       区域换算与计时器工厂（离线测试注入 stub，缺省为真实实现）；
     - ``persistent_lookup`` / ``persistent_put``：数据库持久化缓存查询/写入
@@ -355,19 +278,19 @@ class RemoteAutomationController:
                 f"或 None（收到 {type(settle_callback).__name__}）"
             )
         self._settle_callback = settle_callback
-        # 稳定窗口帧数（构造注入，修改需重启）：判变通过后连续 N 帧与候选
-        # 相似才提交，过滤打字机逐字输出的中间态；N=1 = 无稳定窗口（现状）
+        # 稳定窗口帧数(构造注入,修改需重启):判变通过后连续 N 帧与候选
+        # 哈希一致才提交,过滤打字机逐字输出的中间态;N=1 = 无稳定窗口
         self._settle_frames = max(1, int(settle_frames))
         # ---- 状态机 ----
         self._enabled = False  # 菜单开关「遥控器自动化: 关/开」
         self._running = False  # 自动状态：周期运行中（A 单击后进入）
         self._armed: object | None = None  # 当前装填目标（遥控截图控制器转发）
-        self._baseline: Signature | None = None  # 基准感知签名（首轮/命中/提交时更新）
+        self._baseline: Signature | None = None  # 基准精确哈希(首轮/命中/提交时更新)
         self._pending_change = False  # 截图变化状态（忙碌期间保持，恢复后提交）
         self._in_flight = False  # 本控制器提交的翻译在途中（宿主回执清除）
         self._pending_region: tuple[int, int] | None = None  # 在途请求的抓屏区域尺寸（回执写入缓存用）
         self._settle_pending = False  # 稳定观察中（判变通过后等待连续相似帧）
-        self._settle_candidate: Signature | None = None  # 观察候选帧签名（最后一张变化帧）
+        self._settle_candidate: Signature | None = None  # 观察候选帧哈希(最后一张变化帧)
         self._settle_count = 0  # 已确认与候选相似的帧数（含进入帧）
         self._timer: object | None = None
 
@@ -499,9 +422,9 @@ class RemoteAutomationController:
     def _on_tick(self) -> None:
         """周期 tick（主线程）：忙碌保持变化状态；恢复后先查缓存再提交。
 
-        稳定观察（settle_frames>1）：判变通过不立即提交，连续 N 帧与候选
-        相似才提交（过滤打字机逐字输出的中间态）；观察期以候选为参照推进
-        计数（与基准无关），画面持续变化则刷新候选。
+        稳定观察(settle_frames>1):判变通过不立即提交,连续 N 帧与候选
+        哈希一致才提交(过滤打字机逐字输出的中间态);观察期以候选为参照推进
+        计数(与基准无关),画面持续变化则刷新候选。
         """
         if not self._enabled or not self._running:
             self._stop_cycle()
@@ -538,18 +461,16 @@ class RemoteAutomationController:
                 return
             self._process_change(image, current)
             return
-        ratio = signature_change_ratio(current, self._baseline)
-        if ratio >= SIGNATURE_CHANGE_RATIO:
+        if current != self._baseline:
             if self._begin_settle(current):
                 return
             self._process_change(image, current)
             return
-        # 无变化（基准不随无变化的 tick 前移，缓慢漂移累计到阈值才翻译）；
-        # 留 debug 足迹：曾因该分支静默，漏检问题只能靠样本数据库回溯定位
+        # 无变化(基准不随无变化的 tick 前移;精确哈希下仅像素完全一致判同,
+        # 任何噪点/动画都算变化——实验核心观测点);
+        # 留 debug 足迹:曾因该分支静默,漏检问题只能靠样本数据库回溯定位
         logger.debug(
-            "遥控器自动化：画面无变化（超阈格占比 %.2f%%，判变阈值 %.2f%%）",
-            ratio * 100,
-            SIGNATURE_CHANGE_RATIO * 100,
+            "遥控器自动化:画面无变化(哈希一致 %s...)", current[:16]
         )
 
     # ---- 稳定观察（settle_frames>1；过滤打字机逐字输出中间态） ----------------------
@@ -557,9 +478,9 @@ class RemoteAutomationController:
     def _begin_settle(self, current: Signature) -> bool:
         """画面变化后进入稳定观察（settle_frames>1）；返回 True=已拦截调用方。
 
-        进入帧计为第 1 帧；后续每 tick 与候选相似则计数推进、不相似（打字机
-        继续输出）则刷新候选归 1——中间态永不提交、永不写入缓存。进入时
-        经 settle_callback 通知宿主（触发器 A 显示停顿旋转图标）。
+        进入帧计为第 1 帧;后续每 tick 与候选哈希一致则计数推进、不一致(打字机
+        继续输出或像素级噪声)则刷新候选归 1——中间态永不提交、永不写入缓存。进入时
+        经 settle_callback 通知宿主(触发器 A 显示停顿旋转图标)。
         """
         if self._settle_frames <= 1:
             return False
@@ -576,10 +497,11 @@ class RemoteAutomationController:
     def _advance_settle(self, image: Image.Image, current: Signature) -> None:
         """稳定观察推进（观察态存在时的每个 tick）：以候选为参照。
 
-        与候选相似 → 计数推进，达 settle_frames 帧走变化路径（查缓存→提交）；
-        不相似（打字机继续输出）→ 刷新候选归 1，永不提交中间态。
+        与候选哈希一致 → 计数推进,达 settle_frames 帧走变化路径(查缓存→
+        提交);不一致(打字机继续输出或像素级噪声/动画)→ 刷新候选归 1,
+        永不提交中间态。
         """
-        if signatures_similar(current, self._settle_candidate):
+        if current == self._settle_candidate:
             self._settle_count += 1
             if self._settle_count < self._settle_frames:
                 logger.debug(
@@ -663,13 +585,13 @@ class RemoteAutomationController:
             logger.info("遥控器自动化：宿主忙碌拒绝提交，保持变化状态等待恢复")
 
     def _capture_current(self) -> tuple[Image.Image, Signature] | None:
-        """抓取当前装填目标区域并计算感知签名；失败/目标失效返回 None。
+        """抓取当前装填目标区域并计算像素精确哈希；失败/目标失效返回 None。
 
         装填目标区域不可用（窗口销毁竞态）时安全停止周期（需求：目标失效
         → 停止自动）；普通抓屏失败（锁屏等）保持周期，下一 tick 重试。
 
         抓屏前先经注入回调隐藏瞄准器 B（修订 A4 决议：手动拖动 B 引起的
-        画面变化会污染感知签名与缓存命中判定；仅隐藏 B，触发器 A 保持
+        画面变化会污染判变与缓存命中判定；仅隐藏 B，触发器 A 保持
         可见；首轮与周期路径共用本入口，隐藏后不自动恢复——防反复隐藏/
         显示的爆闪，须用户「显示遥控器」手动恢复）。
         """
@@ -686,7 +608,7 @@ class RemoteAutomationController:
         except Exception as exc:
             logger.warning("遥控器自动化周期截图失败：%s", exc)
             return None
-        return image, grid_signature(image)
+        return image, exact_signature(image)
 
     def _stop_cycle(self) -> None:
         """停止周期截图（回到等待点击态）：清变化状态、稳定观察与基准签名。"""
@@ -710,8 +632,8 @@ class RemoteAutomationController:
         中止/失败传 ``text=None``：不污染缓存；在途标记无论成败都必须清除，
         否则忙碌分支会永久跳过变化判定（自动化停在「在途」态）。
 
-        成功且持久化写入回调已注入时，同步写入数据库缓存（空白签名由存储
-        层准入拒绝；``screenshot_id`` 为宿主落库 game_screenshot 的溯源 id，
+        成功且持久化写入回调已注入时,同步写入数据库缓存(空译文由存储
+        层准入拒绝;``screenshot_id`` 为宿主落库 game_screenshot 的溯源 id,
         可为 None；写入失败由存储层降级记日志，不影响上屏与内存缓存）。
         """
         self._in_flight = False
