@@ -13,6 +13,9 @@
 - 单行保证：消息内嵌的换行转义为字面 ``\\n``，一条记录严格占一行。
   否则续行没有日志头，在文件中看似绕过统一日志系统直接写入（实测
   来源：Qt 的两行 DPI 警告，第二行裸奔在 2026-09-22 的运行日志里）。
+- 文件通道完全禁用（``write_file=False``）：双 exe 改造的 nolog 静默
+  版（renpy-overlay-nolog.exe）专用——不创建日志目录、不打开文件
+  handler、不产生任何 .log 文件；模式判定见 ``launch_mode``。
 """
 
 from __future__ import annotations
@@ -76,8 +79,15 @@ def setup_logging(
     log_dir: str | Path = "logs",
     log_file: str | Path | None = None,
     console: bool = True,
+    write_file: bool = True,
 ) -> Path | None:
-    """初始化根 logger。重复调用是幂等的，返回本次使用的日志文件路径。"""
+    """初始化根 logger。重复调用是幂等的，返回本次使用的日志文件路径。
+
+    ``write_file=False`` 为文件通道完全禁用：不创建日志目录、不打开
+    文件 handler、不产生任何 .log 文件并返回 None；控制台 handler 与
+    warnings / unraisable / Qt 三类接管保持原语义，消息进入无文件
+    通道的 logger 后自然丢弃。
+    """
     global _configured, _log_file
     if _configured:
         return _log_file
@@ -95,21 +105,23 @@ def setup_logging(
         stream_handler.setFormatter(_SingleLineFormatter(_CONSOLE_FORMAT, _CONSOLE_DATEFMT))
         root.addHandler(stream_handler)
 
-    target = (
-        Path(log_file)
-        if log_file
-        else Path(log_dir) / f"renpy_overlay_{time.strftime('%Y%m%d_%H%M%S')}.log"
-    )
-    try:
-        target.parent.mkdir(parents=True, exist_ok=True)
-        file_handler = logging.FileHandler(target, encoding="utf-8", delay=True)
-        file_handler.setLevel(logging.DEBUG)
-        file_handler.setFormatter(_SingleLineFormatter(_FILE_FORMAT, _FILE_DATEFMT))
-        root.addHandler(file_handler)
-        _log_file = target
-    except OSError:
-        # 日志目录不可写不应导致程序无法启动
-        _log_file = None
+    _log_file = None
+    if write_file:
+        target = (
+            Path(log_file)
+            if log_file
+            else Path(log_dir) / f"renpy_overlay_{time.strftime('%Y%m%d_%H%M%S')}.log"
+        )
+        try:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            file_handler = logging.FileHandler(target, encoding="utf-8", delay=True)
+            file_handler.setLevel(logging.DEBUG)
+            file_handler.setFormatter(_SingleLineFormatter(_FILE_FORMAT, _FILE_DATEFMT))
+            root.addHandler(file_handler)
+            _log_file = target
+        except OSError:
+            # 日志目录不可写不应导致程序无法启动
+            _log_file = None
 
     _configured = True
     # 统一日志管理：接管三类绕过 logging 的直接输出（warnings / 被忽略

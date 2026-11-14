@@ -315,7 +315,14 @@ _SECTIONS: tuple[tuple[str, tuple[SettingSpec, ...]], ...] = (
                 "remote_cache_size_count", "自动化缓存条数", KIND_INT,
                 config.DEFAULT_REMOTE_CACHE_SIZE_COUNT,
                 minimum=config.MIN_REMOTE_CACHE_SIZE_COUNT, maximum=999,
-                note="感知签名↔译文的内存循环队列容量",
+                note="签名↔译文的内存循环队列容量",
+            ),
+            SettingSpec(
+                "remote_signature_algo", "画面签名算法", KIND_ENUM,
+                config.DEFAULT_REMOTE_SIGNATURE_ALGO, choices=("1", "2"),
+                note="1=精确哈希(像素 SHA-256,仅像素完全一致判同,默认)/"
+                     "2=感知签名(32x16 灰度网格阈值相似,容忍轻微噪点);"
+                     "启动时读取一次,重启后载入新值",
             ),
             SettingSpec(
                 "remote_screenshot_diameterA", "触发器（A）直径", KIND_INT,
@@ -422,11 +429,13 @@ _SECTIONS: tuple[tuple[str, tuple[SettingSpec, ...]], ...] = (
 #: 不在界面展示的键（记忆型 / 系统维护）：键冲突优先级测试钉住其存在。
 #: 副作用日志弹窗尺寸属于该弹窗自身的启动参数（choice_log_window.py），
 #: 不进入设置窗口（消费入口仅 injection_flow._toggle_choice_log）；
-#: 遥控器自动化持久化缓存两键（feat/remote-cache-persist）一期仅由
-#: config.json 手改（cli.py 已有说明），设置窗口暂不加 UI；稳定窗口帧数
-#:（remote_settle_frames）随构造注入（改后经重启生效），同口径登记；
-#: 快捷菜单锚点直径（future_右键快捷菜单_分离）属锚点自身启动参数，
-#: layout.json 记录值恢复时优先，同口径登记
+#: 遥控器自动化持久化缓存两键(feat/remote-cache-persist)一期仅由
+#: config.json 手改(cli.py 已有说明),设置窗口暂不加 UI;稳定窗口帧数
+#:(remote_settle_frames)随构造注入(改后经重启生效),同口径登记;
+#: 自动化截图入库开关(remote_auto_store_enable)同族:遥控器自动化
+#: 持久化策略键,每次收尾现取(热重载即时生效),同口径登记;
+#: 快捷菜单锚点直径(future_右键快捷菜单_分离)属锚点自身启动参数,
+#: layout.json 记录值恢复时优先,同口径登记
 _HIDDEN_KEYS: frozenset[str] = frozenset(
     {
         "last_game_dir",
@@ -436,6 +445,7 @@ _HIDDEN_KEYS: frozenset[str] = frozenset(
         "remote_cache_persist_enable",
         "remote_cache_db_size_count",
         "remote_settle_frames",
+        "remote_auto_store_enable",
     }
 )
 

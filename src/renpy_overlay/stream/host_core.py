@@ -35,6 +35,7 @@ from ..screenshot import (
     ScreenshotHistoryWindow,
     open_chat_store,
     open_store,
+    signature_scheme_for_algo,
 )
 from ..song_recognition import SongHistoryWindow
 from ..song_recognition.store import open_store as open_song_store
@@ -236,6 +237,10 @@ class StreamOverlayCore:
         self._remote_automation = RemoteAutomationController(
             interval=self._config.remote_screenshot_interval,
             cache_size=self._config.remote_cache_size_count,
+            # 画面签名算法(remote_signature_algo,1=精确哈希默认/2=感知签名):
+            # 启动时读取一次并构造期注入,运行中修改需重启生效(非法值在
+            # config 层与 scheme 工厂双重校验,降级回退精确哈希并记 WARNING)
+            scheme=signature_scheme_for_algo(self._config.remote_signature_algo),
             has_windows=lambda: self._remote_screenshot.windows_created,
             is_busy=self._is_translation_busy,
             display=self._display_remote_auto_text,
@@ -534,6 +539,14 @@ class StreamOverlayCore:
         except Exception as exc:  # pragma: no cover - 定时器异常极罕见
             errors.append(f"自动翻译间隔应用失败：{exc}")
         try:
+            # 热重载重建会丢失模式开关状态（实测缺陷 2026-11-14：设置窗口「确定」
+            # 必经本路径，enabled 被重置为 False，退出链把 False 写进
+            # layout.json，重启后快捷键模式丢失）。重建后恢复开启：set_enabled
+            # 的全部联动均幂等（lock_layout 重复锁定无害、on_hotkey_mode_changed
+            # 已生成即跳过、_register_all 自带防御清理），旧对象开启期的布局
+            # 锁定也由此被新对象接管而非残留（否则热键已注销而布局仍锁，
+            # 即便不重启快捷键也已静默失效）。
+            hotkey_was_enabled = self._hotkey_mode.enabled
             self._hotkey_mode.shutdown()
             self._hotkey_mode = HotkeyMode(
                 controller=self._quick_menu,
@@ -544,6 +557,8 @@ class StreamOverlayCore:
             )
             self._quick_menu.attach_hotkey_mode(self._hotkey_mode)
             self._hotkey_mode.attach_remote_screenshot(self._remote_screenshot)
+            if hotkey_was_enabled:
+                self._hotkey_mode.set_enabled(True)
         except Exception as exc:
             logger.exception("热键组重注册失败")
             errors.append(f"热键重注册失败：{exc}")

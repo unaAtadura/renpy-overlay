@@ -23,7 +23,7 @@ from pathlib import Path
 
 import psutil
 
-from . import config, discovery, logs, picker, win32api
+from . import config, discovery, launch_mode, logs, picker, win32api
 from .discovery import Candidate
 from .injector import InjectionError, Injector
 from .ipc import DialogueLink, PeerState
@@ -76,12 +76,23 @@ EPILOG = """\
               空则自动发现首个可用模型，需 vision 多模态能力）/
               remote_cache_persist_enable（遥控器自动化持久化缓存开关，默认
               false；开启后自动化截图翻译跨会话两级命中——内存优先、数据库
-              兜底；命中直接上屏不发 API 也不入历史，零差异画面才命中）/
+              兜底；命中直接上屏不发 API 也不入历史；命中判据按
+              remote_signature_algo 分派——精确哈希为像素全等、感知签名为
+              零超阈格，宁漏命中不误命中）/
+              remote_auto_store_enable（自动化截图成功后原图/缩略图是否
+              写入 game_screenshot，默认 false 不入库：持久化缓存命中已可
+              免 API，签名缓存写入与译文上屏不受影响；每次收尾现取，热重
+              载即时生效）/
               remote_cache_db_size_count（持久化缓存条数上限，默认 40000，
               超限时按冷端随机水位淘汰避免重玩旧章节整段未命中）/
               remote_settle_frames（稳定窗口帧数，默认 3：判变通过后连续 N
               帧画面不变才提交翻译，过滤打字机逐字输出的半句中间态；
-              N=1 退化为判变即提交）
+              N=1 退化为判变即提交）/
+              remote_signature_algo（画面签名算法，默认 1：1=精确哈希——
+              原始像素 SHA-256，仅像素完全一致判同；2=感知签名——32x16
+              灰度网格阈值相似，容忍轻微噪点。启动时读取一次构造期注入，
+              修改需重启；非法值回退 1 并记警告；两算法持久化缓存按签名
+              长度隔离互不误命中，切换后旧行无害残留随水位淘汰）
   听歌识曲    快捷菜单：录制 recording_duration（默认 8）
               秒系统音频交 Shazam 识别；标题窗显示录制倒计时（建议关闭游戏音效
               提升识别率）/录制失败/识曲中/成功/失败，成功时正文窗显示歌名与
@@ -190,8 +201,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     runtime.add_argument("--poll-hz", type=float, default=7.0, help="游戏内兜底轮询频率")
     runtime.add_argument("--log-level", default="INFO", help="控制台日志级别")
-    runtime.add_argument("--log-dir", default="logs", help="日志目录")
-    runtime.add_argument("--log-file", default=None, help="指定日志文件路径")
+    runtime.add_argument("--log-dir", default="logs", help="日志目录（nolog 版忽略）")
+    runtime.add_argument("--log-file", default=None, help="指定日志文件路径（nolog 版忽略）")
     return parser
 
 
@@ -677,15 +688,22 @@ def _run_skip_injection_mode(args: argparse.Namespace, selected_dir: str) -> int
 def main(argv: list[str] | None = None) -> int:
     logs.force_utf8_stdio()  # 先于参数解析：保证 --help 里的中文在 GBK 控制台也能正常输出
     args = build_parser().parse_args(argv)
+    # 双 exe 启动形态：renpy-overlay-nolog.exe（frozen exe 名判定，见
+    # launch_mode）为静默模式——日志文件通道完全禁用；源码态恒为普通模式
+    nolog = launch_mode.is_nolog_mode()
     log_path = logs.setup_logging(
-        level=args.log_level, log_dir=args.log_dir, log_file=args.log_file
+        level=args.log_level,
+        log_dir=args.log_dir,
+        log_file=args.log_file,
+        write_file=not nolog,
     )
     log = get_logger("cli")
     win32api.enable_dpi_awareness()
     log.info(
-        "renpy-overlay 启动：本进程 pid=%d，日志文件=%s",
+        "renpy-overlay 启动：本进程 pid=%d，模式=%s，日志文件=%s",
         os.getpid(),
-        log_path if log_path else "<仅控制台>",
+        "nolog（静默）" if nolog else "console",
+        log_path if log_path else ("<已禁用>" if nolog else "<仅控制台>"),
     )
 
     if not win32api.IS_WINDOWS:

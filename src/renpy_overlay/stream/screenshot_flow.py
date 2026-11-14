@@ -26,7 +26,7 @@ from ..screenshot import (
     make_thumbnail,
     scale_to_percent,
 )
-from ..screenshot.remote_automation import region_means, signature_to_bytes
+from ..screenshot.remote_automation import signature_means, signature_to_bytes
 from ..screenshot.vision import translate_image_verified
 from .constants import SCREENSHOT_DWM_SETTLE_SECONDS
 
@@ -412,17 +412,22 @@ class ScreenshotFlowMixin:
         )
 
     def _store_remote_auto_record(self, item: dict, text: str) -> int | None:
-        """自动化成功结果的落库（主线程）：字段规则与手动截图翻译一致。
-
-        ts 为 13 位毫秒时间戳；img_original/img_thumbnail 为 worker 编码的
-        原始抓屏与缩略图 JPEG bytes；视觉链路只返回译文（无独立原文），
-        与手动一致把译文存入 ``ocr_text``。store 不可用或写入失败一律降级
-        为「仅上屏不入库」：异常必须吞掉，保证在途回执一定送达控制器
-        （否则自动化永久停在「在途」态不再比较变化）。返回记录 id（持久化
-        缓存条目溯源用；降级时 None）。
+        """自动化成功结果的入库门卫(主线程):默认不入库,开关放行时才写。
+    
+        ``remote_auto_store_enable``(默认 False)关闭时直接返回 None:
+        原始图/缩略图不再写入 game_screenshot(历史行为切换:持久化缓存
+        命中已可免 API,图片入库仅余库膨胀代价;签名缓存写入与译文上屏
+        不受影响)。开关开启时字段规则与手动截图翻译一致:ts 为 13 位毫秒
+        时间戳;img_original/img_thumbnail 为 worker 编码的原始抓屏与缩略
+        图 JPEG bytes;译文存入 ``ocr_text``。store 不可用、开关关闭或写入
+        失败一律降级为 None(仅上屏不入库):异常必须吞掉,保证在途回执
+        一定送达控制器(否则自动化永久停在「在途」态不再比较变化)。返回
+        记录 id(持久化缓存条目溯源用;降级时 None)。
         """
+        if not self._config.remote_auto_store_enable:
+            return None  # 默认不入库(历史行为切换);放行仅需置 true(热重载即时生效)
         if self._screenshot_store is None:
-            return None  # 数据库不可用：仅显示不入库
+            return None  # 数据库不可用:仅显示不入库
         try:
             record_id = self._screenshot_store.insert(
                 ts=int(time.time() * 1000),  # 13 位毫秒时间戳（与手动一致）
@@ -449,7 +454,7 @@ class ScreenshotFlowMixin:
             return None
         try:
             return self._screenshot_store.lookup_signature(
-                signature_to_bytes(signature), region_means(signature)
+                signature_to_bytes(signature), signature_means(signature)
             )
         except Exception as exc:  # 防御：缓存查询异常不得影响翻译主流程
             logger.warning("持久化缓存查询异常，按未命中处理：%s", exc)
@@ -466,12 +471,12 @@ class ScreenshotFlowMixin:
         try:
             self._screenshot_store.put_signature(
                 signature_to_bytes(signature),
-                region_means(signature),
                 text,
                 width,
                 height,
                 screenshot_id,
                 capacity=self._config.remote_cache_db_size_count,
+                means=signature_means(signature),
             )
         except Exception as exc:  # 防御：缓存写入异常不得影响翻译主流程
             logger.warning("持久化缓存写入异常（不影响翻译流程）：%s", exc)

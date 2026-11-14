@@ -55,8 +55,10 @@ JSON 非法、字段类型不对时逐项回退默认值并记录日志（不回
       "fullscreen_mode": "sdl",           # 视频剪辑全屏渲染路径：sdl=SDL 独立窗口（默认）/ qt=Qt 顶层回退
       "remote_screenshot_enable": true,   # 遥控截图开关（快捷键模式期间生成 A/B 触发/瞄准小圆窗）
       "remote_screenshot_hide": false,    # 遥控截图初始隐藏（菜单初始「显示遥控器」，快捷键模式不自动显示 A/B）
-      "remote_screenshot_interval": 0.5,  # 遥控器自动化：周期截图间隔（秒）
-      "remote_cache_size_count": 50,      # 遥控器自动化：内存循环队列缓存条数（感知签名↔译文）
+      "remote_screenshot_interval": 0.5,  # 遥控器自动化:周期截图间隔(秒)
+      "remote_cache_size_count": 50,      # 遥控器自动化:内存循环队列缓存条数(签名↔译文)
+      "remote_signature_algo": 1,         # 遥控器自动化:画面签名算法(1=精确哈希默认;2=感知签名)
+      "remote_auto_store_enable": false,  # 遥控器自动化:成功后原图/缩略图是否写入 game_screenshot(默认不入库)
       "remote_screenshot_diameterA": 100, # 遥控截图窗口 A（触发器）直径（像素）
       "remote_screenshot_diameterB": 100, # 遥控截图窗口 B（瞄准器）直径（像素）
       "max_concurrency": 8,               # 预构建自适应并发的上限（在途请求数）
@@ -82,6 +84,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from .screenshot.hotkeys import DEFAULT_WINDOW_HOTKEYS, parse_hotkey
+from .screenshot.remote_automation import (
+    SIGNATURE_ALGO_EXACT,
+    SIGNATURE_ALGO_PERCEPTUAL,
+)
 from .stream.visual import BODY_FILL_COLOR
 from .translator import (
     DEFAULT_BASE_URL,
@@ -196,8 +202,21 @@ MIN_REMOTE_CACHE_DB_SIZE_COUNT = 1
 #: 价值缓存）。interval=0.5s 下确认窗 (N-1)*0.5s：N=3 → 1.0s，覆盖 Ren'Py
 #: 标点停顿 0.1~0.3s 防半句误触发；N=1 退化为现状立即提交。
 DEFAULT_REMOTE_SETTLE_FRAMES = 3
-#: 稳定帧数下限：1 帧 = 无稳定窗口（现状行为）
+#: 稳定帧数下限:1 帧 = 无稳定窗口(现状行为)
 MIN_REMOTE_SETTLE_FRAMES = 1
+#: 遥控器自动化画面签名算法(双方案并存,启动时构造期注入控制器):
+#: 1 = 精确哈希(SHA-256 原始像素摘要,仅像素完全一致判同,默认;
+#:     实机对照实验保留:零漏检、零误命中,目标游戏静止画面像素稳定);
+#: 2 = 感知签名(32x16 灰度均值网格 + 阈值相似,容忍屏幕噪点/像素偏移)。
+#: 合法值集合 {1, 2};其他值回退 1 并记 WARNING。生效时机:启动时读取
+#: 一次,运行中修改需重启生效(避免状态机中途换算法导致缓存语义混乱)。
+DEFAULT_REMOTE_SIGNATURE_ALGO = SIGNATURE_ALGO_EXACT
+#: 遥控器自动化截图翻译成功后是否把原始图/缩略图写入 game_screenshot。
+#: 历史行为切换(2026-11-14):最初防库膨胀不入库 → 曾改为成功即落库
+#: (便于人工回顾)→ 持久化缓存命中可用后(命中免 API、直接上屏)回归
+#: 不入库,防库膨胀;签名缓存写入与译文上屏不受本开关影响。默认关闭;
+#: 每次成功收尾现取(reload_config 热重载即时生效),放行入库置 true。
+DEFAULT_REMOTE_AUTO_STORE_ENABLE = False
 # 预构建自适应并发默认值（移植自 renpy-overlay-batch-translator）
 DEFAULT_MAX_CONCURRENCY = 8
 DEFAULT_INITIAL_CONCURRENCY = 1
@@ -286,8 +305,12 @@ class AppConfig:
     # 遥控器自动化持久化缓存（紧跟内存缓存条数）：数据库两级命中开关与上限
     remote_cache_persist_enable: bool = DEFAULT_REMOTE_CACHE_PERSIST_ENABLE
     remote_cache_db_size_count: int = DEFAULT_REMOTE_CACHE_DB_SIZE_COUNT
-    # 稳定窗口帧数：判变通过后连续 N 帧相似才提交（过滤打字机中间态）
+    # 稳定窗口帧数:判变通过后连续 N 帧相似才提交(过滤打字机中间态)
     remote_settle_frames: int = DEFAULT_REMOTE_SETTLE_FRAMES
+    # 画面签名算法(1=精确哈希默认/2=感知签名;启动时固定,改后需重启)
+    remote_signature_algo: int = DEFAULT_REMOTE_SIGNATURE_ALGO
+    # 自动化截图成功后原图/缩略图是否入库(默认 False 不入库;每次收尾现取)
+    remote_auto_store_enable: bool = DEFAULT_REMOTE_AUTO_STORE_ENABLE
     remote_screenshot_diameter_a: int = DEFAULT_REMOTE_SCREENSHOT_DIAMETER
     remote_screenshot_diameter_b: int = DEFAULT_REMOTE_SCREENSHOT_DIAMETER
     # 预构建翻译缓存：自适应并发 / 重试 / 熔断 / 扫描范围 / 目录记忆
@@ -403,6 +426,8 @@ def _write_defaults(target: Path) -> None:
     payload["remote_cache_persist_enable"] = DEFAULT_REMOTE_CACHE_PERSIST_ENABLE
     payload["remote_cache_db_size_count"] = DEFAULT_REMOTE_CACHE_DB_SIZE_COUNT
     payload["remote_settle_frames"] = DEFAULT_REMOTE_SETTLE_FRAMES
+    payload["remote_signature_algo"] = DEFAULT_REMOTE_SIGNATURE_ALGO
+    payload["remote_auto_store_enable"] = DEFAULT_REMOTE_AUTO_STORE_ENABLE
     payload["remote_screenshot_diameterA"] = DEFAULT_REMOTE_SCREENSHOT_DIAMETER
     payload["remote_screenshot_diameterB"] = DEFAULT_REMOTE_SCREENSHOT_DIAMETER
     payload["max_concurrency"] = DEFAULT_MAX_CONCURRENCY
@@ -536,6 +561,35 @@ def _read_fullscreen_mode(raw: dict) -> str:
         logger.warning("fullscreen_mode 非法值 %r，回退 qt（attach 保底）", value)
         return "qt"
     return mode
+
+
+def _read_signature_algo(raw: dict) -> int:
+    """画面签名算法校验(仅 1/2):非法值回退 1(精确哈希)并记警告。
+
+    兼容整数、整值浮点(2.0)与字符串数字("1"/"2"——与 translate_window_style
+    同一口径);bool 与其他值一律非法(运行期 scheme 工厂再做双保险校验)。"""
+    value = raw.get("remote_signature_algo", DEFAULT_REMOTE_SIGNATURE_ALGO)
+    if isinstance(value, bool):
+        num = None
+    else:
+        try:
+            num = float(value)
+        except (TypeError, ValueError):
+            num = None
+    legal = (
+        num is not None
+        and int(num) == num
+        and int(num) in (SIGNATURE_ALGO_EXACT, SIGNATURE_ALGO_PERCEPTUAL)
+    )
+    if not legal:
+        logger.warning(
+            "remote_signature_algo 非法(%r,仅支持 1=精确哈希/2=感知签名),"
+            "回退默认 %d(精确哈希)",
+            value,
+            DEFAULT_REMOTE_SIGNATURE_ALGO,
+        )
+        return DEFAULT_REMOTE_SIGNATURE_ALGO
+    return int(num)
 
 
 def _read_window_style(raw: dict) -> int:
@@ -783,6 +837,10 @@ def load_config(path: Path | None = None) -> AppConfig:
             DEFAULT_REMOTE_SETTLE_FRAMES,
             MIN_REMOTE_SETTLE_FRAMES,
         ),
+        remote_signature_algo=_read_signature_algo(raw),
+        remote_auto_store_enable=_read_bool(
+            raw, "remote_auto_store_enable", DEFAULT_REMOTE_AUTO_STORE_ENABLE
+        ),
         remote_screenshot_diameter_a=_read_positive_int(
             raw,
             "remote_screenshot_diameterA",
@@ -841,7 +899,7 @@ def load_config(path: Path | None = None) -> AppConfig:
         "asr_rt（base_url=%s，model=%s，api_key=%s），"
         "recording_duration=%ds（%s），"
         "hotkeys（main=%r，windows=%r，mouse_escape=%r），"
-        "remote_screenshot（enable=%s，hide=%s，interval=%.2fs，cache_count=%d，persist=%s，db_size=%d，settle=%d，diameterA=%d，diameterB=%d），"
+        "remote_screenshot（enable=%s，hide=%s，interval=%.2fs，cache_count=%d，persist=%s，db_size=%d，settle=%d，algo=%d，store=%s，diameterA=%d，diameterB=%d），"
         "prebuild（max=%d，initial=%d，increase_after=%d，latency_guard=%.1fs，"
         "circuit_break=%d，retries=%d，include_tl=%s，tl_langs=%s），"
         "last_game_dir=%s，"
@@ -892,6 +950,8 @@ def load_config(path: Path | None = None) -> AppConfig:
         app_config.remote_cache_persist_enable,
         app_config.remote_cache_db_size_count,
         app_config.remote_settle_frames,
+        app_config.remote_signature_algo,
+        app_config.remote_auto_store_enable,
         app_config.remote_screenshot_diameter_a,
         app_config.remote_screenshot_diameter_b,
         app_config.max_concurrency,

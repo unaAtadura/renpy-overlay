@@ -430,7 +430,7 @@ def test_restart_without_host_callback_hints_unavailable():
 
 
 def test_restart_dialog_three_choices_and_default_cancel():
-    """确认框三态常量与默认选择（offscreen 构造，不 exec 不阻塞）。"""
+    """确认框三态常量与默认选择(offscreen 构造,不 exec 不阻塞)。"""
     from renpy_overlay.settings_window import _RestartConfirmDialog
 
     _ensure_qapp()
@@ -438,3 +438,28 @@ def test_restart_dialog_three_choices_and_default_cancel():
     assert dialog.choice == _RestartConfirmDialog.CHOICE_CANCEL
     dialog._done(_RestartConfirmDialog.CHOICE_CLOSE)
     assert dialog.choice == _RestartConfirmDialog.CHOICE_CLOSE
+
+
+# ------------------------------------------------------------------ 画面签名算法
+
+
+def test_remote_signature_algo_spec_visible_in_remote_section():
+    """双算法切换进设置窗口(遥控截图栏目):枚举 1/2,默认取 config 常量。"""
+    spec = spec_by_key("remote_signature_algo")
+    assert spec is not None
+    assert spec.kind == KIND_ENUM
+    assert spec.choices == ("1", "2")
+    assert spec.default == config.DEFAULT_REMOTE_SIGNATURE_ALGO == 1
+    assert spec in specs_for_section("遥控截图")  # 栏目归属
+    assert "remote_signature_algo" in visible_spec_keys()
+    assert "remote_signature_algo" not in hidden_spec_keys()
+
+
+def test_remote_signature_algo_value_roundtrip():
+    """config int ↔ 控件字符串往返:非法值回退默认,合法值原样落盘。"""
+    spec = spec_by_key("remote_signature_algo")
+    assert raw_value_for(spec, {"remote_signature_algo": 2}) == "2"
+    assert raw_value_for(spec, {"remote_signature_algo": "1"}) == "1"
+    assert raw_value_for(spec, {}) == "1"  # 缺键回退默认
+    assert raw_value_for(spec, {"remote_signature_algo": 9}) == "1"  # 非法不在 choices
+    assert commit_value(spec, "2") == "2"  # 枚举字符串原样落盘(与 translate_window_style 同款)

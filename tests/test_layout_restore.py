@@ -17,7 +17,7 @@ import pytest
 from PyQt6.QtCore import QPoint, QRect
 from PyQt6.QtGui import QColor
 
-from renpy_overlay import layout, win32api
+from renpy_overlay import config, layout, win32api
 from renpy_overlay.quick_menu import QuickMenu
 from renpy_overlay.screenshot.window import FRAME_COLORS, ScreenshotWindow
 from renpy_overlay.stream.follow import WindowFollowMixin
@@ -164,10 +164,12 @@ def test_restore_window_without_pos_uses_cascade_like_create(monkeypatch):
 
 
 class _StubAnchor:
-    """快捷菜单锚点鸭子 stub：记录 apply_layout 调用与当前状态。"""
+    """快捷菜单锚点鸭子 stub:记录 apply_layout 调用与当前状态。"""
 
     def __init__(self) -> None:
         self.applied: list[dict] = []
+        self.x = 0
+        self.y = 0
         self._diameter = 50
         self._locked = True
 
@@ -177,6 +179,12 @@ class _StubAnchor:
         )
         self._diameter = int(diameter)
         self._locked = bool(locked)
+        if pos is not None:
+            self.x, self.y = int(pos[0]), int(pos[1])
+
+    def geometry(self) -> QRect:
+        """退出快照源(_persist_layout):Qt 全局逻辑坐标矩形。"""
+        return QRect(self.x, self.y, self._diameter, self._diameter)
 
     @property
     def diameter(self) -> int:
@@ -206,9 +214,22 @@ class _RecordingHost:
         self.screen_rects = [(0, 0, 1920, 1080)]
         self.restore_order: list[str] = []
         self._body_window = SimpleNamespace(
-            resize=lambda w, h: self.resized.append((int(w), int(h)))
+            resize=lambda w, h: self.resized.append((int(w), int(h))),
+            set_fill_color=lambda color: None,
         )
-        self._title_window = SimpleNamespace(resize=lambda w, h: None)
+        self._title_window = SimpleNamespace(
+            resize=lambda w, h: None,
+            set_fill_color=lambda color: None,
+        )
+        self._auto_timer = SimpleNamespace(
+            setInterval=lambda ms: None, start=lambda: None
+        )
+        self._auto_translate_on = False
+        self._remote_screenshot = object()  # 热重载仅转发给 HotkeyMode attach
+        self._mouse_lock = SimpleNamespace(shutdown=lambda: None)
+        self._update_title = lambda text: None  # MouseLockController 重建入参
+        self._auto_interval_ms = lambda: 1000  # 自动翻译间隔应用入参
+        self.request_screenshot_translation = lambda window: None  # HotkeyMode 重建入参
         self._quick_menu = QuickMenu(
             None,
             None,
@@ -218,6 +239,7 @@ class _RecordingHost:
         self._hotkey_mode = SimpleNamespace(
             enabled=False,
             set_enabled=self._record_hotkey_enable,
+            shutdown=lambda: None,
         )
 
     def _make_pool_window(self, index, color, on_click=None, parent=None):
@@ -328,6 +350,97 @@ def test_apply_layout_passes_layout_size_and_pos_to_choice_log():
     assert host.choice_log_calls == [
         {"width": 150, "height": 300, "pos": (10, 10), "locked": False}
     ]
+
+
+# ---- 配置热重载的快捷键模式状态保持(实测缺陷 2026-11-14) -------------------------
+
+
+class _StubHotkeyMode:
+    """HotkeyMode 替身:记录 shutdown/重建实参与 set_enabled 调用。"""
+
+    def __init__(
+        self, controller, notify, trigger_translation, *, main_hotkey, window_hotkeys
+    ) -> None:
+        self.main_hotkey = main_hotkey
+        self.window_hotkeys = window_hotkeys
+        self.enabled = False
+        self.enable_calls: list[bool] = []
+        self.shutdown_calls = 0
+
+    def shutdown(self) -> None:
+        self.shutdown_calls += 1
+
+    def attach_remote_screenshot(self, remote_screenshot) -> None:
+        self.attached_remote = remote_screenshot
+
+    def set_enabled(self, enable: bool) -> None:
+        self.enable_calls.append(bool(enable))
+        self.enabled = bool(enable)
+
+
+def _apply_runtime_config_with_stub(monkeypatch, host):
+    """以 stub HotkeyMode/MouseLockController 跑真实 _apply_runtime_config(隔离 win32 热键注册)。"""
+    monkeypatch.setattr("renpy_overlay.stream.host_core.HotkeyMode", _StubHotkeyMode)
+    monkeypatch.setattr(
+        "renpy_overlay.stream.host_core.MouseLockController",
+        lambda *, notify, escape_hotkey: SimpleNamespace(shutdown=lambda: None),
+    )
+    return StreamOverlayCore._apply_runtime_config(host, config.AppConfig())
+
+
+def test_apply_runtime_config_preserves_hotkey_enabled(monkeypatch):
+    """热重载重建 HotkeyMode 后模式开关不丢失(缺陷根因回归:原实现恒置 False)。
+
+    实测链路(日志 20261114_142526/142543):设置「确定」→ 热重载重建后
+    enabled 丢失为 False → 确认重启时 _persist_layout 把 False 写进
+    layout.json → 新实例恢复「关」。修复后重建即恢复原开关状态。
+    """
+    host = _RecordingHost()
+    host._hotkey_mode.enabled = True  # 重启前快捷键模式为「开」
+    errors = _apply_runtime_config_with_stub(monkeypatch, host)
+    assert errors == []
+    rebuilt = host._hotkey_mode
+    assert isinstance(rebuilt, _StubHotkeyMode)
+    assert rebuilt.enable_calls == [True]  # 重建后恢复开启(幂等联动;旧对象重建前已 shutdown)
+    assert rebuilt.enabled is True
+    assert rebuilt.main_hotkey == config.AppConfig().hotkey_main  # 新配置热键组生效
+
+
+def test_apply_runtime_config_keeps_hotkey_disabled(monkeypatch):
+    """重启前模式为「关」:重建后保持关闭(不额外触发 set_enabled 联动)。"""
+    host = _RecordingHost()
+    host._hotkey_mode.enabled = False
+    errors = _apply_runtime_config_with_stub(monkeypatch, host)
+    assert errors == []
+    assert host._hotkey_mode.enabled is False
+    assert host._hotkey_mode.enable_calls == []
+
+
+def test_persist_layout_records_hotkey_enabled(tmp_path, monkeypatch):
+    """重启链路保存侧:退出时 layout.json 如实记录当时的模式开关。
+
+    与热重载保持测试合成完整链路:热重载保持 True → 退出快照写 True →
+    新实例恢复 True(恢复侧由既有 _apply_layout 用例覆盖)。
+    """
+
+    def _raise(hwnd):
+        raise RuntimeError("窗口已销毁")
+
+    monkeypatch.setattr(
+        "renpy_overlay.stream.host_core.win32api.window_rect", _raise
+    )  # 诊断矩形降级路径:abs_rect=None 不影响其余快照
+    host = _RecordingHost()
+    host._game_dir = str(tmp_path)
+    host._title_hwnd = 1
+    host._body_hwnd = 2
+    host._hotkey_mode.enabled = True
+    StreamOverlayCore._persist_layout(host)
+    state = layout.load_layout(layout.layout_path_for(str(tmp_path)))
+    assert state is not None and state.hotkey_mode is True
+    host._hotkey_mode.enabled = False
+    StreamOverlayCore._persist_layout(host)
+    state = layout.load_layout(layout.layout_path_for(str(tmp_path)))
+    assert state is not None and state.hotkey_mode is False
 
 
 # ---- 快捷菜单锚点恢复（需求 future_右键快捷菜单_分离） ---------------------------
