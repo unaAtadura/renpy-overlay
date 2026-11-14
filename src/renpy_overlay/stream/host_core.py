@@ -539,6 +539,14 @@ class StreamOverlayCore:
         except Exception as exc:  # pragma: no cover - 定时器异常极罕见
             errors.append(f"自动翻译间隔应用失败：{exc}")
         try:
+            # 热重载重建会丢失模式开关状态（实测缺陷 2026-11-14：设置窗口「确定」
+            # 必经本路径，enabled 被重置为 False，退出链把 False 写进
+            # layout.json，重启后快捷键模式丢失）。重建后恢复开启：set_enabled
+            # 的全部联动均幂等（lock_layout 重复锁定无害、on_hotkey_mode_changed
+            # 已生成即跳过、_register_all 自带防御清理），旧对象开启期的布局
+            # 锁定也由此被新对象接管而非残留（否则热键已注销而布局仍锁，
+            # 即便不重启快捷键也已静默失效）。
+            hotkey_was_enabled = self._hotkey_mode.enabled
             self._hotkey_mode.shutdown()
             self._hotkey_mode = HotkeyMode(
                 controller=self._quick_menu,
@@ -549,6 +557,8 @@ class StreamOverlayCore:
             )
             self._quick_menu.attach_hotkey_mode(self._hotkey_mode)
             self._hotkey_mode.attach_remote_screenshot(self._remote_screenshot)
+            if hotkey_was_enabled:
+                self._hotkey_mode.set_enabled(True)
         except Exception as exc:
             logger.exception("热键组重注册失败")
             errors.append(f"热键重注册失败：{exc}")
