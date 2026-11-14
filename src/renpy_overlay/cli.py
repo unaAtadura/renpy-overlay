@@ -23,7 +23,7 @@ from pathlib import Path
 
 import psutil
 
-from . import config, discovery, logs, picker, win32api
+from . import config, discovery, launch_mode, logs, picker, win32api
 from .discovery import Candidate
 from .injector import InjectionError, Injector
 from .ipc import DialogueLink, PeerState
@@ -201,8 +201,8 @@ def build_parser() -> argparse.ArgumentParser:
     )
     runtime.add_argument("--poll-hz", type=float, default=7.0, help="游戏内兜底轮询频率")
     runtime.add_argument("--log-level", default="INFO", help="控制台日志级别")
-    runtime.add_argument("--log-dir", default="logs", help="日志目录")
-    runtime.add_argument("--log-file", default=None, help="指定日志文件路径")
+    runtime.add_argument("--log-dir", default="logs", help="日志目录（nolog 版忽略）")
+    runtime.add_argument("--log-file", default=None, help="指定日志文件路径（nolog 版忽略）")
     return parser
 
 
@@ -688,15 +688,22 @@ def _run_skip_injection_mode(args: argparse.Namespace, selected_dir: str) -> int
 def main(argv: list[str] | None = None) -> int:
     logs.force_utf8_stdio()  # 先于参数解析：保证 --help 里的中文在 GBK 控制台也能正常输出
     args = build_parser().parse_args(argv)
+    # 双 exe 启动形态：renpy-overlay-nolog.exe（frozen exe 名判定，见
+    # launch_mode）为静默模式——日志文件通道完全禁用；源码态恒为普通模式
+    nolog = launch_mode.is_nolog_mode()
     log_path = logs.setup_logging(
-        level=args.log_level, log_dir=args.log_dir, log_file=args.log_file
+        level=args.log_level,
+        log_dir=args.log_dir,
+        log_file=args.log_file,
+        write_file=not nolog,
     )
     log = get_logger("cli")
     win32api.enable_dpi_awareness()
     log.info(
-        "renpy-overlay 启动：本进程 pid=%d，日志文件=%s",
+        "renpy-overlay 启动：本进程 pid=%d，模式=%s，日志文件=%s",
         os.getpid(),
-        log_path if log_path else "<仅控制台>",
+        "nolog（静默）" if nolog else "console",
+        log_path if log_path else ("<已禁用>" if nolog else "<仅控制台>"),
     )
 
     if not win32api.IS_WINDOWS:

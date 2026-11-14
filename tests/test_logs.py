@@ -244,3 +244,22 @@ def test_unraisable_stacktrace_stays_single_line_in_file(fresh_logging, tmp_path
     assert len(hits) == 1  # 堆栈不产生裸行
     assert "renpy_overlay.unraisable" in hits[0]
     assert "Traceback" in hits[0]  # 堆栈内容也在同一物理行
+
+
+def test_write_file_false_creates_no_log_dir_nor_file(fresh_logging, tmp_path):
+    """write_file=False 完全禁用：不建日志目录、不产生任何 .log 文件。
+
+    双 exe 改造的 nolog 静默版防回归：文件通道禁用必须连日志目录
+    都不创建（目录残留也是"生成了文件"的变体）。
+    """
+    log_dir = tmp_path / "logs"
+    assert logs.setup_logging(level="INFO", log_dir=log_dir, write_file=False) is None
+    assert not log_dir.exists()
+    assert logs.log_file_path() is None
+
+
+def test_write_file_false_keeps_console_output(fresh_logging, capsys, tmp_path):
+    """文件通道禁用时控制台 handler 语义不变：INFO 照常输出。"""
+    assert logs.setup_logging(level="INFO", log_dir=tmp_path, write_file=False) is None
+    logs.get_logger("probe").info("NOLOG-CONSOLE-OK")
+    assert "NOLOG-CONSOLE-OK" in capsys.readouterr().out
