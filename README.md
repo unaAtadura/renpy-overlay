@@ -61,7 +61,12 @@ uv sync
 uv run pyinstaller renpy_overlay.spec --noconfirm
 ```
 
-产物为 `dist/renpy-overlay/` 目录，**整个文件夹一起拷走**，运行其中的 `renpy-overlay.exe` 即可（无需 Python）。首次运行会在 exe 旁边自动生成 `config.json`。打包细节见 [doc/build-and-packaging.md](doc/build-and-packaging.md)。
+产物为 `dist/renpy-overlay/` 目录，**整个文件夹一起拷走**（只拷 exe 不拷 `_internal/` 无法运行）。目录内提供两个启动器（共用同一份资源，无需 Python）：
+
+- `renpy-overlay.exe`：默认形态，控制台窗口可见、日志写入 `logs/`，便于排查问题；
+- `renpy-overlay-nolog.exe`：静默形态，无控制台、不产生任何日志文件，适合日常游玩；经设置菜单热重启后仍保持静默形态。
+
+两种形态共用同一份 `config.json`、各类数据库与布局缓存（首次运行在 exe 旁边自动生成 `config.json`），可独立启动、互不干扰。打包细节见 [doc/build-and-packaging.md](doc/build-and-packaging.md)。
 
 ## 四、快速上手（3 步跑起来）
 
@@ -164,7 +169,7 @@ uv run renpy-overlay
 | `--poll-hz` | `7.0` | 游戏内兜底轮询频率（收不到对话时可调高） |
 | `--timeout` | `15.0` | 注入等待秒数 |
 | `--idle-exit` | `2.0` | 游戏退出后工具自动关闭的等待秒数；`0` = 检测到退出立即关闭 |
-| `--log-level / --log-dir / --log-file` | `INFO / logs / 自动` | 日志配置 |
+| `--log-level / --log-dir / --log-file` | `INFO / logs / 自动` | 日志配置（`renpy-overlay-nolog.exe` 下忽略：不产生日志文件） |
 
 ### 5.5 config.json 配置说明
 
@@ -251,7 +256,7 @@ uv run renpy-overlay
 | 听歌识曲总失败 | 关闭游戏音效再试；多次失败通常是该曲目未被 Shazam 收录；蓝牙耳机可能不支持声音环回 |
 | 视频功能提示不可用 | 视频组件（PyAV）需要较新 Python（≥3.12）；升级后重装依赖 |
 
-日志位置：`logs/renpy_overlay_<时间戳>.log`（DEBUG 全量细节都在里面，提问时请附上它）。
+日志位置：`logs/renpy_overlay_<时间戳>.log`（DEBUG 全量细节都在里面，提问时请附上它；`renpy-overlay-nolog.exe` 静默形态不产生日志，排查问题时请改用 `renpy-overlay.exe`）。
 
 ### 5.9 已知限制
 

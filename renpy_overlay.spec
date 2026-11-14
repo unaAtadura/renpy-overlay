@@ -22,10 +22,19 @@
    顶部 ``ONEFILE = True`` 切换保留为备选——EXE 直接收全部 binaries 与
    datas（每次启动解压到临时目录，分发为单个 exe）。两种模式共用同一套
    Analysis / 过滤 / datas 配置，资源定位同构（frozen 运行时
-   ``sys._MEIPASS`` 分别指向 _MEI 临时目录与 _internal 目录）。
+   ``sys._MEIPASS`` 分别指向 _MEI 临时目录与 _internal 目录）；
+6. 双 exe（双 exe 启动形态改造）：同一 COLLECT 内定义两个 EXE 共享
+   同一份 Analysis/PYZ 与 _internal，资源零复制——
+   ``renpy-overlay.exe`` 控制台子系统（console=True，控制台可见 +
+   logs/ 文件日志，默认形态）；``renpy-overlay-nolog.exe`` GUI 子系统
+   （console=False，无控制台），运行时经 ``launch_mode`` 按自身 exe
+   名判定 nolog 模式：日志完全禁用、热重启经 ``sys.executable``
+   透传 exe 名后保持静默形态。单文件版不产出 nolog exe（每个 exe
+   各含全部资源，双 exe 会复制一整份包体）。
 
-构建命令（目录版产物：dist/renpy-overlay/renpy-overlay.exe + _internal/；
-单文件版产物：dist/renpy-overlay.exe）：::
+构建命令（目录版产物：dist/renpy-overlay/ 下 renpy-overlay.exe、
+renpy-overlay-nolog.exe 与共用单份 _internal/；单文件版产物：
+dist/renpy-overlay.exe）：::
 
     uv run pyinstaller renpy_overlay.spec --noconfirm
 """
@@ -140,15 +149,13 @@ pyz = PYZ(a.pure)  # noqa: F821 - PyInstaller 注入
 #: True = 单文件 onefile（备选：分发为单个 exe，每次启动解压到临时目录）
 ONEFILE = False
 
-# 两种模式一致的 EXE 选项（console / upx / name 等既有取值保持不变）
+# 两种产物一致的 EXE 公共选项（name / console 按 exe 分派）
 _EXE_OPTIONS = dict(
-    name="renpy-overlay",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,  # 不启用 UPX：压缩会加剧杀软对远程注入工具的误报
     upx_exclude=[],
-    console=False,  # GUI 子系统：不弹控制台窗口（需求；日志仍写 logs/ 文件）
     disable_windowed_traceback=False,
     argv_emulation=False,
     target_arch=None,
@@ -159,7 +166,8 @@ _EXE_OPTIONS = dict(
 
 if ONEFILE:
     # 单文件版（备选）：EXE 直接收全部 binaries 与 datas，
-    # 每次启动解压到 %TEMP%/_MEIxxxx 临时目录
+    # 每次启动解压到 %TEMP%/_MEIxxxx 临时目录；仅产出控制台版——
+    # nolog 版只在目录版提供（见要点 6）
     exe = EXE(  # noqa: F821 - PyInstaller 注入
         pyz,
         a.scripts,
@@ -167,20 +175,35 @@ if ONEFILE:
         a.datas,
         [],
         runtime_tmpdir=None,
+        name="renpy-overlay",
+        console=True,  # 控制台子系统：控制台可见，日志写 logs/ 文件
         **_EXE_OPTIONS,
     )
 else:
-    # 目录版（默认）：EXE 只保留引导与元信息，binaries / datas 由
-    # COLLECT 统一收集到 dist/renpy-overlay/（exe 与 _internal/ 同级）
+    # 目录版（默认）：双 exe 共享同一份 Analysis/PYZ 与 COLLECT 的
+    # _internal，资源零复制；EXE 只保留引导与元信息，binaries / datas
+    # 由 COLLECT 统一收集到 dist/renpy-overlay/（exe 与 _internal/ 同级）
     exe = EXE(  # noqa: F821 - PyInstaller 注入
         pyz,
         a.scripts,
         [],
         exclude_binaries=True,
+        name="renpy-overlay",
+        console=True,  # 控制台子系统：控制台可见，日志写 logs/ 文件
+        **_EXE_OPTIONS,
+    )
+    exe_nolog = EXE(  # noqa: F821 - PyInstaller 注入
+        pyz,
+        a.scripts,
+        [],
+        exclude_binaries=True,
+        name="renpy-overlay-nolog",
+        console=False,  # GUI 子系统：无控制台；日志禁用由运行时按 exe 名判定
         **_EXE_OPTIONS,
     )
     coll = COLLECT(  # noqa: F821 - PyInstaller 注入
         exe,
+        exe_nolog,
         a.binaries,
         a.datas,
         strip=False,
