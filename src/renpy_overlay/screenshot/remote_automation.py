@@ -293,6 +293,9 @@ class RemoteAutomationController:
         self._settle_candidate: Signature | None = None  # 观察候选帧哈希(最后一张变化帧)
         self._settle_count = 0  # 已确认与候选相似的帧数（含进入帧）
         self._timer: object | None = None
+        # ---- 实验观测（[hash-exp] 日志专用，不影响行为） ----
+        self._exp_seq = 0  # 周期 tick 轮次计数（首轮/重启轮不计入）
+        self._settle_refresh_streak = 0  # settle 候选连续刷新计数（像素噪声观测）
 
     # ---- 状态检视（QuickMenu 文案用） -------------------------------------------
 
@@ -400,12 +403,21 @@ class RemoteAutomationController:
         self._clear_settle()  # 首轮/重启轮都重置观察（重启轮强制翻译不进观察）
         if self._running:
             logger.info("遥控器自动化：重启一轮截图翻译（周期继续，跳过缓存强制翻译）")
+            logger.info(
+                "[hash-exp] round=restart skip_cache=1 api=force %s",
+                self._exp_tag(image, current),
+            )
             self._process_change(image, current, use_cache=False)
             return
         self._running = True
         self._ensure_timer().start()
         logger.info(
             "遥控器自动化：第一轮截图翻译已启动（周期 %d ms）", self._interval_ms
+        )
+        logger.info(
+            "[hash-exp] round=first interval_ms=%d %s",
+            self._interval_ms,
+            self._exp_tag(image, current),
         )
         if self._begin_settle(current):
             return
@@ -418,6 +430,14 @@ class RemoteAutomationController:
         if self._timer is None:
             self._timer = self._timer_factory(self._interval_ms, self._on_tick)
         return self._timer
+
+    @staticmethod
+    def _exp_tag(image: Image.Image, signature: Signature) -> str:
+        """[hash-exp] 统一观测字段：哈希前缀 + 图像尺寸/模式（供事后统计）。"""
+        return (
+            f"hash={signature[:16]} size={image.size[0]}x{image.size[1]}"
+            f" mode={image.mode}"
+        )
 
     def _on_tick(self) -> None:
         """周期 tick（主线程）：忙碌保持变化状态；恢复后先查缓存再提交。
@@ -434,9 +454,14 @@ class RemoteAutomationController:
             self._stop_cycle()
             return
         capture = self._capture_current()
+        self._exp_seq += 1
         if capture is None:
+            logger.info(
+                "[hash-exp] tick seq=%d capture=failed(保持周期,下轮重试)", self._exp_seq
+            )
             return  # 本轮抓屏失败：保持周期，下一 tick 重试
         image, current = capture
+        tag = self._exp_tag(image, current)
         if self._is_busy():
             # 需求：API 阻塞期间保持截图变化状态，继续周期性截图，不再比较。
             # 本控制器自己提交的在途请求不置挂起（结果回执后正常与基准比较，
@@ -444,6 +469,11 @@ class RemoteAutomationController:
             # 恢复后重新观察（画面稳定与否以恢复后为准）
             if not self._in_flight:
                 self._pending_change = True
+                logger.info(
+                    "[hash-exp] tick seq=%d busy=1 change_hold=1 api=hold %s",
+                    self._exp_seq,
+                    tag,
+                )
             return
         if self._settle_pending:
             # 稳定观察优先于变化/无变化分支：观察计数以候选为参照推进，不受
@@ -452,25 +482,37 @@ class RemoteAutomationController:
             return
         if self._pending_change:
             # 线路通畅后的第一 tick：把新的截图走变化路径（先查缓存，决议 A7）
+            logger.info(
+                "[hash-exp] tick seq=%d recover_change=1 api=retry %s", self._exp_seq, tag
+            )
             if self._begin_settle(current):
                 return
             self._process_change(image, current)
             return
         if self._baseline is None:
+            logger.info(
+                "[hash-exp] tick seq=%d baseline=none api=first %s", self._exp_seq, tag
+            )
             if self._begin_settle(current):
                 return
             self._process_change(image, current)
             return
         if current != self._baseline:
+            logger.info(
+                "[hash-exp] tick seq=%d change=y baseline=%s... %s",
+                self._exp_seq,
+                self._baseline[:16],
+                tag,
+            )
             if self._begin_settle(current):
                 return
             self._process_change(image, current)
             return
         # 无变化(基准不随无变化的 tick 前移;精确哈希下仅像素完全一致判同,
-        # 任何噪点/动画都算变化——实验核心观测点);
-        # 留 debug 足迹:曾因该分支静默,漏检问题只能靠样本数据库回溯定位
-        logger.debug(
-            "遥控器自动化:画面无变化(哈希一致 %s...)", current[:16]
+        # 任何噪点/动画都算变化——实验核心观测点,原感知签名为 debug 静默);
+        # 实验期升级 INFO:每 tick 均留痕,便于统计判变频率与哈希复现
+        logger.info(
+            "[hash-exp] tick seq=%d change=n api=none %s", self._exp_seq, tag
         )
 
     # ---- 稳定观察（settle_frames>1；过滤打字机逐字输出中间态） ----------------------
@@ -487,10 +529,13 @@ class RemoteAutomationController:
         self._settle_pending = True
         self._settle_candidate = current
         self._settle_count = 1
+        self._settle_refresh_streak = 0
         if self._settle_callback is not None:
             self._settle_callback(True)
-        logger.debug(
-            "遥控器自动化：画面变化，进入稳定观察（1/%d 帧）", self._settle_frames
+        logger.info(
+            "[hash-exp] settle enter(1/%d) hash=%s...",
+            self._settle_frames,
+            current[:16],
         )
         return True
 
@@ -503,23 +548,40 @@ class RemoteAutomationController:
         """
         if current == self._settle_candidate:
             self._settle_count += 1
+            self._settle_refresh_streak = 0
             if self._settle_count < self._settle_frames:
-                logger.debug(
-                    "遥控器自动化：稳定确认中（%d/%d 帧）",
+                logger.info(
+                    "[hash-exp] tick seq=%d settle=%d/%d match=1 api=hold %s",
+                    self._exp_seq,
                     self._settle_count,
                     self._settle_frames,
+                    self._exp_tag(image, current),
                 )
                 return
             logger.info(
-                "遥控器自动化：画面已稳定 %d 帧，提交翻译", self._settle_frames
+                "[hash-exp] tick seq=%d settle=%d/%d stable=1 api=next %s",
+                self._exp_seq,
+                self._settle_count,
+                self._settle_frames,
+                self._exp_tag(image, current),
             )
             self._clear_settle()
             self._process_change(image, current)
             return
         self._settle_candidate = current
         self._settle_count = 1
-        logger.debug(
-            "遥控器自动化：画面持续变化，刷新稳定候选（1/%d 帧）", self._settle_frames
+        self._settle_refresh_streak += 1
+        if self._settle_refresh_streak == 10:
+            logger.warning(
+                "[hash-exp] settle 候选已连续刷新 %d 次：疑似像素级噪声/动态背景"
+                "导致永不稳定（画面静止后仍每帧不同；单击 A 可强制翻译）",
+                self._settle_refresh_streak,
+            )
+        logger.info(
+            "[hash-exp] tick seq=%d settle=refresh streak=%d api=hold %s",
+            self._exp_seq,
+            self._settle_refresh_streak,
+            self._exp_tag(image, current),
         )
 
     def _clear_settle(self) -> None:
@@ -532,6 +594,7 @@ class RemoteAutomationController:
         self._settle_pending = False
         self._settle_candidate = None
         self._settle_count = 0
+        self._settle_refresh_streak = 0
         if was_pending and self._settle_callback is not None:
             self._settle_callback(False)
 
@@ -549,9 +612,18 @@ class RemoteAutomationController:
         self._baseline = current
         self._pending_change = False
         hit = None
-        if use_cache:
+        tag = self._exp_tag(image, current)
+        if not use_cache:
+            # 重启轮人工兑底（决议 A5）：跳过两级缓存强制翻译
+            logger.info(
+                "[hash-exp] decide round=restart mem_cache=skip db_cache=skip api=force %s",
+                tag,
+            )
+        else:
             hit = self._cache.lookup(current)
-            if hit is None and self._persistent_lookup is not None:
+            if hit is not None:
+                logger.info("[hash-exp] decide mem_cache=hit db_cache=skip api=none %s", tag)
+            elif self._persistent_lookup is not None:
                 # 持久化二级命中（异常由存储层吞噬，None = 未命中）：命中直接上屏
                 # 并回填内存（同会话同画面再次出现走零 IO 路径）；不入历史库，
                 # 与内存命中语义一致（零写库：仅存储层内部刷 LRU 活性时间戳）
@@ -559,6 +631,17 @@ class RemoteAutomationController:
                 if hit is not None:
                     self._cache.put(current, hit)
                     logger.info("遥控器自动化：持久化缓存命中，直接上屏（不发 API、不入历史）")
+                    logger.info(
+                        "[hash-exp] decide mem_cache=miss db_cache=hit api=none %s", tag
+                    )
+                else:
+                    logger.info(
+                        "[hash-exp] decide mem_cache=miss db_cache=miss api=next %s", tag
+                    )
+            else:
+                logger.info(
+                    "[hash-exp] decide mem_cache=miss db_cache=off api=next %s", tag
+                )
         if hit is not None:
             logger.info("遥控器自动化：缓存命中，直接上屏（不发 API）")
             self._display(hit)
@@ -566,6 +649,7 @@ class RemoteAutomationController:
         if self._is_busy():
             self._pending_change = True
             logger.info("遥控器自动化：宿主在途，保持截图变化状态等待恢复")
+            logger.info("[hash-exp] decide api=pending(host busy) %s", tag)
             return
         self._submit_capture(image, current)
 
@@ -579,10 +663,16 @@ class RemoteAutomationController:
             self._in_flight = True
             self._pending_region = (int(image.size[0]), int(image.size[1]))
             logger.info("遥控器自动化：截图已提交翻译（签名 %d 格）", len(current))
+            logger.info(
+                "[hash-exp] api=submitted %s", self._exp_tag(image, current)
+            )
         else:
             self._pending_region = None
             self._pending_change = True
             logger.info("遥控器自动化：宿主忙碌拒绝提交，保持变化状态等待恢复")
+            logger.info(
+                "[hash-exp] api=rejected(host busy) %s", self._exp_tag(image, current)
+            )
 
     def _capture_current(self) -> tuple[Image.Image, Signature] | None:
         """抓取当前装填目标区域并计算像素精确哈希；失败/目标失效返回 None。
@@ -644,6 +734,19 @@ class RemoteAutomationController:
             if self._persistent_put is not None:
                 width, height = region if region else (None, None)
                 self._persistent_put(signature, str(text), width, height, screenshot_id)
+                logger.info(
+                    "[hash-exp] result ok text_len=%d cache_put=memory+db hash=%s...",
+                    len(text),
+                    str(signature)[:16],
+                )
+            else:
+                logger.info(
+                    "[hash-exp] result ok text_len=%d cache_put=memory hash=%s...",
+                    len(text),
+                    str(signature)[:16],
+                )
+        else:
+            logger.info("[hash-exp] result failed/aborted cache_put=none(不污染缓存)")
 
     def on_hotkey_mode_changed(self, enabled: bool) -> None:
         """快捷键模式开/关（经 RemoteScreenshotController 转发）。
