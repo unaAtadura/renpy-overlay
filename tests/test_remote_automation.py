@@ -26,15 +26,32 @@ from PIL import Image, ImageDraw, ImageFont
 from renpy_overlay.screenshot.remote_automation import (
     CACHE_PRUNE_CANDIDATE_FRACTION,
     CACHE_PRUNE_WATERMARK_RATIO,
+    EXACT_HASH_SCHEME,
     MSG_NEED_HOTKEY_MODE,
+    PERCEPTUAL_GRID_SCHEME,
     REMOTE_AUTO_OFF_TEXT,
     REMOTE_AUTO_ON_TEXT,
     REMOTE_HIDE_TEXT,
     REMOTE_SHOW_TEXT,
+    SIGNATURE_CACHE_HIT_RATIO,
+    SIGNATURE_CACHE_INFORMATIVE_SPREAD,
+    SIGNATURE_CACHE_PRESCREEN_TOLERANCE,
+    SIGNATURE_CACHE_QUERY_LIMIT,
+    SIGNATURE_CHANGE_RATIO,
+    SIGNATURE_SIZE,
     RemoteAutoCache,
     RemoteAutomationController,
+    bytes_to_signature,
     exact_signature,
+    grid_signature,
+    region_means,
+    signature_change_ratio,
+    signature_is_informative,
+    signature_means,
+    signature_scheme_for_algo,
     signature_to_bytes,
+    signatures_match_for_cache,
+    signatures_similar,
 )
 from renpy_overlay.stream import screenshot_flow as flow_module
 from renpy_overlay.stream.screenshot_flow import ScreenshotFlowMixin
@@ -137,6 +154,159 @@ def test_exact_signature_detects_subtitle_change_in_large_region():
     assert first != second
     # 同帧重绘(背景/字幕全同)必须判为同一画面
     assert first == exact_signature(_subtitle_frame("Fata Morgana."))
+
+
+# ---- 签名算法策略(双方案并存;remote_signature_algo 分派) -------------------------
+
+
+def test_scheme_dispatch_types_and_semantics():
+    """精确/感知策略分派语义:哈希 str vs 网格 tuple;严格相等 vs 阈值相似。"""
+    base = _subtitle_frame("Fata Morgana.")
+    noisy = _noisy_variant(base)
+    # 长文本字幕变化(与 test_grid_signature_detects_subtitle_change_in_large_region
+    # 同源):短句间变化格占比可能不足阈值——这正是感知方案已知局限(实验实测
+    # dev 漏检 2 次),精确方案无此问题
+    other = _subtitle_frame(
+        "*chuckles* Sounds cool, but no way in hell I'm calling you that all the time."
+    )
+    exact, perceptual = EXACT_HASH_SCHEME, PERCEPTUAL_GRID_SCHEME
+    # signature_for:类型与等价性
+    assert isinstance(exact.signature_for(base), str)
+    assert isinstance(perceptual.signature_for(base), tuple)
+    assert perceptual.signature_for(base) == grid_signature(base)
+    # 判变:精确下噪点即变化;感知下噪点无变化、内容变化有
+    assert exact.is_change(exact.signature_for(base), exact.signature_for(noisy))
+    assert not perceptual.is_change(
+        perceptual.signature_for(base), perceptual.signature_for(noisy)
+    )
+    assert perceptual.is_change(
+        perceptual.signature_for(base), perceptual.signature_for(other)
+    )
+    # 稳定确认与内存命中同向(宁漏命中不误命中)
+    assert perceptual.is_stable(
+        perceptual.signature_for(noisy), perceptual.signature_for(base)
+    )
+    assert not exact.is_stable(
+        exact.signature_for(noisy), exact.signature_for(base)
+    )
+    assert perceptual.cache_hit(
+        perceptual.signature_for(base), perceptual.signature_for(noisy)
+    )
+    assert not exact.cache_hit(
+        exact.signature_for(base), exact.signature_for(noisy)
+    )
+
+
+def test_signature_scheme_for_algo_fallback():
+    """非法/未实现算法降级回精确哈希(与 config 层校验双保险,绝不静默走错算法)。"""
+    assert signature_scheme_for_algo(1) is EXACT_HASH_SCHEME
+    assert signature_scheme_for_algo(2) is PERCEPTUAL_GRID_SCHEME
+    for bad in (0, 3, -1, 1.5, "2", True, None):
+        assert signature_scheme_for_algo(bad) is EXACT_HASH_SCHEME, f"{bad!r} 应回退"
+
+
+def test_signature_serialization_dispatch():
+    """序列化/means 按类型分派:hex→32B digest(means=None);网格→512B(+8 区均值)。"""
+    exact = exact_signature(_gradient_image())
+    perceptual = grid_signature(_gradient_image())
+    assert len(signature_to_bytes(exact)) == 32
+    assert signature_to_bytes(exact) == bytes.fromhex(exact)
+    assert len(signature_to_bytes(perceptual)) == 512
+    assert signature_to_bytes(perceptual) == bytes(perceptual)
+    assert signature_means(exact) is None
+    assert signature_means(perceptual) == region_means(perceptual)
+
+
+# ---- 感知签名纯函数(算法 2;dev 基线恢复) --------------------------------------
+
+
+def test_grid_signature_deterministic_and_uniform():
+    assert grid_signature(_gradient_image()) == grid_signature(_gradient_image())
+    assert grid_signature(_solid_image(128)) == tuple(
+        [128] * (SIGNATURE_SIZE[0] * SIGNATURE_SIZE[1])
+    )
+
+
+def test_grid_signature_tolerates_tiny_noise():
+    """感知方案设计目标:轻微噪点(人眼难感知)判为同一画面(精确方案语义相反)。"""
+    base = _subtitle_frame("Fata Morgana.")
+    assert signatures_similar(grid_signature(base), grid_signature(_noisy_variant(base)))
+
+
+def test_signature_change_ratio_and_thresholds():
+    """占比判据边界(合成签名,不依赖图像渲染)。"""
+    base = tuple([100] * 512)
+
+    def perturbed(cells: int, delta: int = 30) -> tuple[int, ...]:
+        signature = list(base)
+        for index in range(cells):
+            signature[index] += delta
+        return tuple(signature)
+
+    assert signature_change_ratio(base, base) == 0.0
+    assert signature_change_ratio(base, tuple([200] * 512)) == 1.0
+    assert signature_change_ratio(base, base[:256]) == 1.0  # 长度不一致保守判变化
+    # 8/512 = 1.56% ≥ 1.5% 判变阈值 → 变化;7/512 ≈ 1.37% → 无变化
+    assert not signatures_similar(base, perturbed(8))
+    assert signatures_similar(base, perturbed(7))
+
+
+def test_signatures_match_for_cache_zero_tolerance():
+    """感知方案持久化命中:逐格差恰 8 命中、恰 9 不命中(与判变阈值完全解耦)。"""
+    base = tuple([100] * 512)
+    at_threshold = tuple(v + 8 for v in base)  # 全部格 |Δ|=8:不超阈
+    over_threshold = tuple(v + 9 for v in base)  # 全部格 |Δ|=9:全超阈
+    assert signatures_match_for_cache(base, at_threshold) is True
+    assert signatures_match_for_cache(base, over_threshold) is False
+    assert signatures_match_for_cache(base, base) is True
+    assert signatures_match_for_cache(base, base[:256]) is False  # 长度不一致保守不命中
+
+
+def test_region_means_partition_order_and_uniform():
+    """分区顺序:上排四区(区 0-3)后下排四区(区 4-7);恒色签名各区等于该色。"""
+    uniform = tuple([128] * 512)
+    assert region_means(uniform) == (128,) * 8
+    segmented = tuple(
+        ((y // 8) * 4 + (x // 8)) * 10 for y in range(16) for x in range(32)
+    )
+    assert region_means(segmented) == tuple(k * 10 for k in range(8))
+
+
+def test_region_means_prescreen_is_lossless_for_matches():
+    """无损性正向:零超阈命中对的全部区均值差 ≤ 预筛阈值(不会被误排斥)。"""
+    rng = random.Random(2026)
+    for _ in range(32):
+        base = tuple(rng.randrange(0, 256) for _ in range(512))
+        near = tuple(max(0, min(255, v + rng.randint(-8, 8))) for v in base)
+        assert signatures_match_for_cache(base, near)
+        for a_mean, b_mean in zip(region_means(base), region_means(near), strict=True):
+            assert abs(a_mean - b_mean) <= SIGNATURE_CACHE_PRESCREEN_TOLERANCE
+
+
+def test_region_means_prescreen_excludes_distant_pairs():
+    """无损性逆否:区均值差超预筛阈值的对必然不命中(排除是安全的)。"""
+    blank = tuple([10] * 512)
+    bright = tuple([250] * 512)
+    for a_mean, b_mean in zip(region_means(blank), region_means(bright), strict=True):
+        assert abs(a_mean - b_mean) > SIGNATURE_CACHE_PRESCREEN_TOLERANCE
+    assert not signatures_match_for_cache(blank, bright)
+
+
+def test_signature_is_informative_boundaries():
+    """信息量护栏(仅感知方案写入准入):极差恰阈值可写、低一档拒写。"""
+    informative = tuple([100] * 256 + [100 + SIGNATURE_CACHE_INFORMATIVE_SPREAD] * 256)
+    barely_blank = tuple(
+        [100] * 256 + [100 + SIGNATURE_CACHE_INFORMATIVE_SPREAD - 1] * 256
+    )
+    assert signature_is_informative(informative)
+    assert not signature_is_informative(barely_blank)
+    assert not signature_is_informative(tuple([128] * 512))
+    assert not signature_is_informative(())
+
+
+def test_cache_hit_ratio_is_stricter_than_change_ratio():
+    """感知方案:命中阈值(0.0)必须严格严于判变阈值(0.015)。"""
+    assert SIGNATURE_CACHE_HIT_RATIO < SIGNATURE_CHANGE_RATIO
 
 
 # ---- 持久化缓存纯函数:序列化 / 水位淘汰常量 --------------------------------------
@@ -791,6 +961,7 @@ def _make_controller(
     settle_frames=1,
     capture_fn=None,
     settle_callback=None,
+    scheme=None,
 ):
     """接线测试共用控制器：图像/签名确定，提交与持久化回调可观测。
 
@@ -825,6 +996,7 @@ def _make_controller(
         persistent_put=persistent_put,
         settle_frames=settle_frames,
         settle_callback=settle_callback,
+        scheme=scheme,
     )
     return controller, timer
 
@@ -1178,7 +1350,7 @@ def test_settle_callback_false_on_stop_cycle_while_observing():
 
 
 def test_settle_callback_rejected_when_not_callable():
-    """停顿回调注入契约：非 callable 非 None 时构造期报错（None 合法=不接线）。"""
+    """停顿回调注入契约:非 callable 非 None 时构造期报错(None 合法=不接线)。"""
     base = dict(
         interval=0.5,
         cache_size=3,
@@ -1193,7 +1365,49 @@ def test_settle_callback_rejected_when_not_callable():
     )
     with pytest.raises(TypeError, match="settle_callback"):
         RemoteAutomationController(**base, settle_callback="bad")
-    RemoteAutomationController(**base)  # None 合法：不接线
+    RemoteAutomationController(**base)  # None 合法:不接线
+
+
+# ---- 感知方案控制器行为(算法 2;与精确方案对照) ----------------------------------
+
+
+def test_perceptual_scheme_settle_tolerates_noise_frames():
+    """感知方案:噪点变体帧与候选相似 → settle 达标提交。
+
+    对照:同帧序列在精确方案下永不达标(噪点帧哈希必不同,候选持续刷新)。
+    """
+    base = _subtitle_frame("Fata Morgana.")
+    frames = iter([base, _noisy_variant(base), _noisy_variant(base, seed=11)])
+    displayed, submitted = [], []
+    controller, timer = _make_controller(
+        displayed,
+        submitted,
+        settle_frames=3,
+        capture_fn=lambda bbox: next(frames),
+        scheme=PERCEPTUAL_GRID_SCHEME,
+    )
+    controller.toggle_automation()
+    controller.on_trigger_clicked(_StubWindow("w"))  # 进入帧 = 候选帧 1
+    timer.on_tick()  # 噪点帧 2:与候选相似,计数推进
+    timer.on_tick()  # 噪点帧 3:达标提交
+    assert len(submitted) == 1
+
+
+def test_perceptual_scheme_cache_hits_on_noisy_variant():
+    """感知方案内存缓存:格子微差(≤阈值)命中、全超阈不命中。"""
+    cache = RemoteAutoCache(3, PERCEPTUAL_GRID_SCHEME)
+    sig = grid_signature(_subtitle_frame("Fata Morgana."))
+    cache.put(sig, "A")
+    assert cache.lookup(tuple(v + 2 for v in sig)) == "A"  # 全格 ±2 无超阈
+    assert cache.lookup(tuple(v + 30 for v in sig)) is None  # 全格超阈
+
+
+def test_remote_cache_default_scheme_is_exact():
+    """缺省 scheme = 精确哈希(实验分支既有行为/测试零改动)。"""
+    cache = RemoteAutoCache(3)
+    cache.put("a" * 64, "x")
+    assert cache.lookup("a" * 64) == "x"
+    assert cache.lookup("b" * 64) is None
 
 
 

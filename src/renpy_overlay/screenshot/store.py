@@ -18,12 +18,22 @@
     );
 
 第二张表 ``screenshot_signature_cache``(feat/remote-cache-persist)承载遥控
-器自动化截图翻译的持久化缓存(experiment:32 字节像素精确哈希 digest ↔
-译文):命中判定为 SQL ``signature = ?`` 精确匹配(仅像素完全一致才复用);
-命中只刷 ``updated_ts``(LRU 活性),不入 ``game_screenshot`` 历史;超限按
-「冷端随机」水位淘汰(仅最旧一半候选内等距随机采样,新条目结构性免疫)。
-旧感知签名行(512 字节)与 digest 长度天然不同、永不互命中,随淘汰自然
-清出;``region_mean_0..7`` 预筛列为该时代遗留,新行填 0、不再参与查询。
+器自动化截图翻译的持久化缓存,同一张表混存两种算法的签名行(由
+``remote_signature_algo`` 启动时选定,按 ``signature`` BLOB 长度天然隔离):
+
+- 精确哈希(算法 1,32 字节 SHA-256 digest):查询/去重均为 SQL
+  ``signature = ?`` 精确匹配,仅像素完全一致才复用;``region_mean_0..7``
+  列填 0(无区均值语义);
+- 感知签名(算法 2,512 字节网格):区均值预筛(SQL ``length(signature) =
+  512`` + 8 列区间过滤)→ Python 层零超阈细比较;空白/纯色画面(签名极差
+  < 16)拒写。
+
+两算法互不误命中:digest 查询参数恒 32B 不可能等于 512B 网格行;感知预筛
+被 ``length(signature) = 512`` 排除全部 digest 行(含近黑画面 region_mean
+趋 0 的边界)。切换算法后另一算法的旧行为无害残留,随冷端随机水位淘汰
+自然清出,无需迁移。命中只刷 ``updated_ts``(LRU 活性),不入
+``game_screenshot`` 历史;超限按「冷端随机」水位淘汰(仅最旧一半候选内
+等距随机采样,新条目结构性免疫)。
 """
 
 from __future__ import annotations
@@ -38,6 +48,12 @@ from ..translation_store import CACHE_DIR_NAME
 from .remote_automation import (
     CACHE_PRUNE_CANDIDATE_FRACTION,
     CACHE_PRUNE_WATERMARK_RATIO,
+    SIGNATURE_CACHE_PRESCREEN_TOLERANCE,
+    SIGNATURE_CACHE_QUERY_LIMIT,
+    SIGNATURE_SIZE,
+    bytes_to_signature,
+    signature_is_informative,
+    signatures_match_for_cache,
 )
 
 logger = logging.getLogger("renpy_overlay.screenshot.store")
@@ -73,8 +89,17 @@ CREATE TABLE IF NOT EXISTS screenshot_signature_cache (
 CREATE INDEX IF NOT EXISTS idx_ssc_updated ON screenshot_signature_cache(updated_ts);
 """
 
-#: 区均值预筛查询与 SQL 细比较均已在精确哈希实验分支移除:32 字节 digest
-#: 用 ``signature = ?`` 单条 SQL 直接命中(无注入面,参数为内部序列化 bytes)
+#: 感知签名(512B 网格)的区均值无损预筛查询:length(signature) = 512 把
+#: 精确哈希行(32B digest,region_mean 列恒 0)整体排除在候选外——两算法
+#: 混存时感知查询永不触碰 digest 行(近黑画面区均值趋 0 的边界也被长度
+#: 过滤挡住);digest 行(精确)走 ``signature = ?`` 精确匹配,同样天然
+#: 不命中网格行。全部列名为模块内部常量,无注入面。
+_SIG_CACHE_PRESCREEN_SQL = (
+    "SELECT id, signature, translated FROM screenshot_signature_cache WHERE "
+    "length(signature) = 512 AND "
+    + " AND ".join(f"abs(region_mean_{index} - ?) <= ?" for index in range(8))
+    + " ORDER BY updated_ts DESC LIMIT ?"
+)
 
 
 def _now_ms() -> int:
@@ -198,14 +223,24 @@ class ScreenshotStore:
 
     # ---- 签名缓存(遥控器自动化持久化两级命中;仅主线程,_degrade 同模式) ----
     
-    def lookup_signature(self, sig_bytes: bytes) -> str | None:
-        """按精确哈希查找缓存译文;未命中/降级/异常返回 None(语义=未命中)。
+    def lookup_signature(
+        self, sig_bytes: bytes, means: tuple[int, ...] | None = None
+    ) -> str | None:
+        """按签名查找缓存译文;未命中/降级/异常返回 None(语义=未命中)。
     
-        SQL 精确匹配(32 字节 digest BLOB 完全相等,SHA-256 碰撞可忽略),
-        命中即刷新 ``updated_ts``(LRU 活性,把被命中条目移出冷端淘汰候选
-        区);刷新失败不影响本次命中返回。旧感知签名行(512 字节)与
-        digest 长度天然不同、永不互命中,随水位淘汰自然清出。
+        按签名 BLOB 长度自动分派算法(调用方无需传算法标识,混存表天然隔离):
+        - 512 字节网格(感知签名):SQL 区均值预筛(仅网格行)后逐条零超阈
+          细比较;``means`` 缺失为防御性未命中(正常路径由宿主侧
+          ``signature_means`` 分派提供);
+        - 其余(32 字节 digest,精确哈希):``signature = ?`` 单条精确匹配,
+          命中即刷新 ``updated_ts``(LRU 活性),刷新失败不影响本次命中返回。
         """
+        if len(sig_bytes) == SIGNATURE_SIZE[0] * SIGNATURE_SIZE[1]:
+            return self._lookup_perceptual(sig_bytes, means)
+        return self._lookup_exact(sig_bytes)
+    
+    def _lookup_exact(self, sig_bytes: bytes) -> str | None:
+        """精确哈希路径:``signature = ?`` 单条 SQL 精确匹配。"""
         if self._broken:
             return None
         try:
@@ -219,16 +254,52 @@ class ScreenshotStore:
             return None
         if row is None:
             return None
+        self._touch_lru(int(row[0]))
+        logger.debug("签名缓存命中(id=%s,译文 %d 字)", row[0], len(row[1]))
+        return str(row[1])
+    
+    def _lookup_perceptual(
+        self, sig_bytes: bytes, means: tuple[int, ...] | None
+    ) -> str | None:
+        """感知签名路径:区均值预筛 + 零超阈细比较(dev 基线语义)。"""
+        if self._broken:
+            return None
+        if means is None:
+            logger.warning("感知签名查询缺少区均值(means=None),按未命中处理")
+            return None
+        try:
+            rows = self._prescreen_rows(means)
+        except sqlite3.Error as exc:
+            self._degrade("查询签名缓存", exc)
+            return None
+        query = bytes_to_signature(sig_bytes)
+        for row_id, blob, translated in rows:
+            candidate = bytes_to_signature(bytes(blob))
+            if not signatures_match_for_cache(candidate, query):
+                continue
+            self._touch_lru(int(row_id))
+            logger.debug("签名缓存命中(id=%s,译文 %d 字)", row_id, len(translated))
+            return str(translated)
+        return None
+    
+    def _prescreen_rows(self, means: tuple[int, ...]):
+        """区均值预筛候选(最新优先;length=512 已排除全部 digest 行)。"""
+        params: list[object] = []
+        for mean in means:
+            params.extend((int(mean), SIGNATURE_CACHE_PRESCREEN_TOLERANCE))
+        params.append(SIGNATURE_CACHE_QUERY_LIMIT)
+        return self._conn.execute(_SIG_CACHE_PRESCREEN_SQL, params).fetchall()
+    
+    def _touch_lru(self, row_id: int) -> None:
+        """命中刷新 LRU 活性(把被命中条目移出冷端淘汰候选区);失败仅降级。"""
         try:
             self._conn.execute(
                 "UPDATE screenshot_signature_cache SET updated_ts = ? WHERE id = ?",
-                (_now_ms(), int(row[0])),
+                (_now_ms(), row_id),
             )
             self._conn.commit()
         except sqlite3.Error as exc:
             self._degrade("刷新缓存活性", exc)  # 刷新失败不影响本次命中
-        logger.debug("签名缓存命中(id=%s,译文 %d 字)", row[0], len(row[1]))
-        return str(row[1])
 
     def put_signature(
         self,
@@ -238,14 +309,18 @@ class ScreenshotStore:
         region_height: int | None,
         screenshot_id: int | None,
         capacity: int | None = None,
+        means: tuple[int, ...] | None = None,
     ) -> bool:
         """写入/去重一条签名缓存;失败返回 False(不影响调用方主流程)。
     
-        精确哈希下同画面必同 digest:已有条目(SQL ``signature = ?`` 精确
-        匹配)覆盖译文并刷新 ``updated_ts``,不新增行;空白译文拒写。
-        ``region_mean_0..7`` 列为感知签名时代的预筛遗留(表结构不动,NOT
-        NULL),新行统一填 0、查询不再使用。``capacity`` 非空且插入后超限
-        时触发冷端随机水位淘汰。
+        按签名 BLOB 长度自动分派算法(与 lookup 同口径,混存表天然隔离):
+        - 512 字节网格(感知签名):信息量护栏(签名极差 < 16 拒写,防网格
+          量化碰撞)→ 区均值预筛去重(相似条目覆盖译文)→ INSERT(承载
+          区均值预筛列);
+        - 其余(32 字节 digest,精确哈希):无量化碰撞故无护栏;SQL 精确匹配
+          去重(同 digest 覆盖译文)→ INSERT(region_mean 列填 0)。
+        空白译文一律拒写。``capacity`` 非空且插入后超限时触发冷端随机水位
+        淘汰(与签名长度无关,两算法行统一参与)。
         """
         if self._broken:
             return False
@@ -253,6 +328,30 @@ class ScreenshotStore:
         if not text:
             logger.debug("空译文不写入签名缓存")
             return False
+        if len(sig_bytes) == SIGNATURE_SIZE[0] * SIGNATURE_SIZE[1]:
+            return self._put_perceptual(
+                sig_bytes,
+                means,
+                text,
+                region_width,
+                region_height,
+                screenshot_id,
+                capacity,
+            )
+        return self._put_exact(
+            sig_bytes, text, region_width, region_height, screenshot_id, capacity
+        )
+    
+    def _put_exact(
+        self,
+        sig_bytes: bytes,
+        text: str,
+        region_width: int | None,
+        region_height: int | None,
+        screenshot_id: int | None,
+        capacity: int | None,
+    ) -> bool:
+        """精确哈希写入路径:同 digest 覆盖(SQL ``signature = ?``),否则新增。"""
         now = _now_ms()
         try:
             row = self._conn.execute(
@@ -282,6 +381,77 @@ class ScreenshotStore:
                     text,
                     None if region_width is None else int(region_width),
                     None if region_height is None else int(region_height),
+                    None if screenshot_id is None else int(screenshot_id),
+                    now,
+                    now,
+                ),
+            )
+            self._conn.commit()
+        except sqlite3.Error as exc:
+            self._degrade("写入签名缓存", exc)
+            return False
+        logger.info(
+            "签名缓存已写入(id=%s,译文 %d 字,现存 %d 条):%s",
+            cursor.lastrowid,
+            len(text),
+            self.signature_cache_count(),
+            self._db_path,
+        )
+        if capacity is not None:
+            self.prune_cold_random(int(capacity))
+        return True
+    
+    def _put_perceptual(
+        self,
+        sig_bytes: bytes,
+        means: tuple[int, ...] | None,
+        text: str,
+        region_width: int | None,
+        region_height: int | None,
+        screenshot_id: int | None,
+        capacity: int | None,
+    ) -> bool:
+        """感知签名写入路径:信息量护栏 + 相似去重覆盖,否则新增(带区均值列)。"""
+        if means is None:
+            logger.warning("感知签名写入缺少区均值(means=None),拒绝写入")
+            return False
+        if not signature_is_informative(bytes_to_signature(sig_bytes)):
+            logger.debug("空白签名不写入缓存(信息量不足)")
+            return False
+        now = _now_ms()
+        try:
+            rows = self._prescreen_rows(means)
+            hit_id: int | None = None
+            for row_id, blob, _existing in rows:
+                if signatures_match_for_cache(
+                    bytes_to_signature(bytes(blob)), bytes_to_signature(sig_bytes)
+                ):
+                    hit_id = int(row_id)
+                    break
+            if hit_id is not None:
+                self._conn.execute(
+                    "UPDATE screenshot_signature_cache SET translated = ?, updated_ts = ? "
+                    "WHERE id = ?",
+                    (text, now, hit_id),
+                )
+                self._conn.commit()
+                logger.info(
+                    "签名缓存相似条目已覆盖(id=%d,译文 %d 字)", hit_id, len(text)
+                )
+                return True
+            cursor = self._conn.execute(
+                "INSERT INTO screenshot_signature_cache ("
+                "signature, translated, region_width, region_height, "
+                "region_mean_0, region_mean_1, region_mean_2, region_mean_3, "
+                "region_mean_4, region_mean_5, region_mean_6, region_mean_7, "
+                "screenshot_id, created_ts, updated_ts) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                (
+                    bytes(sig_bytes),
+                    text,
+                    None if region_width is None else int(region_width),
+                    None if region_height is None else int(region_height),
+                    *(int(mean) for mean in means),
                     None if screenshot_id is None else int(screenshot_id),
                     now,
                     now,

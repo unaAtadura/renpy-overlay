@@ -35,6 +35,7 @@ from ..screenshot import (
     ScreenshotHistoryWindow,
     open_chat_store,
     open_store,
+    signature_scheme_for_algo,
 )
 from ..song_recognition import SongHistoryWindow
 from ..song_recognition.store import open_store as open_song_store
@@ -236,6 +237,10 @@ class StreamOverlayCore:
         self._remote_automation = RemoteAutomationController(
             interval=self._config.remote_screenshot_interval,
             cache_size=self._config.remote_cache_size_count,
+            # 画面签名算法(remote_signature_algo,1=精确哈希默认/2=感知签名):
+            # 启动时读取一次并构造期注入,运行中修改需重启生效(非法值在
+            # config 层与 scheme 工厂双重校验,降级回退精确哈希并记 WARNING)
+            scheme=signature_scheme_for_algo(self._config.remote_signature_algo),
             has_windows=lambda: self._remote_screenshot.windows_created,
             is_busy=self._is_translation_busy,
             display=self._display_remote_auto_text,

@@ -43,7 +43,7 @@ from .processing import (
     make_thumbnail,
     scale_to_percent,
 )
-from .remote_automation import RemoteAutomationController
+from .remote_automation import RemoteAutomationController, signature_scheme_for_algo
 from .remote_screenshot import RemoteScreenshotController
 from .store import ScreenshotStore, open_store
 from .viewer_window import ImageViewerWindow
@@ -62,6 +62,7 @@ __all__ = [
     "MouseLockRegionWindow",
     "RemoteAutomationController",
     "RemoteScreenshotController",
+    "signature_scheme_for_algo",
     "ScreenshotHistoryWindow",
     "ScreenshotStore",
     "ScreenshotWindow",

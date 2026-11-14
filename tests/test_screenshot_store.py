@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import random
 
+from renpy_overlay.screenshot.remote_automation import region_means
 from renpy_overlay.screenshot.store import open_store
 
 
@@ -197,9 +198,10 @@ def test_signature_put_dedup_overwrites_instead_of_insert(tmp_path):
 def test_legacy_signature_rows_never_match_digest_queries(tmp_path):
     """旧感知签名行（512 字节）与 digest（32 字节）长度天然不同、永不互命中。
 
-    兼容策略：旧数据无需迁移——新链路只发 32 字节 digest，与旧行字节
-    长度不同恒未命中（无害残留），随冷端随机水位淘汰自然清出；SQL 精确
-    匹配语义下旧行仅在查询恰为其完整 512 字节时才可命中（新链路不会发生）。
+    兼容策略：旧数据无需迁移——新链路（精确哈希）只发 32 字节 digest，与旧行
+    字节长度不同恒未命中（无害残留），随冷端随机水位淘汰自然清出；双算法
+    并存后 512B 查询一律按感知路径处理（需区均值），旧感知行由感知方案
+    （algo=2）原生复用，精确方案永不触碰。
     """
     store = open_store(str(tmp_path))
     legacy = bytes((i * 7) % 256 for i in range(512))  # 512B 感知签名形态
@@ -218,8 +220,8 @@ def test_legacy_signature_rows_never_match_digest_queries(tmp_path):
     digest = _digest(100)
     assert store.put_signature(digest, "新译文", None, None, None) is True
     assert store.lookup_signature(digest) == "新译文"  # 新旧互不干扰
-    # 恰等完整 512 字节才命中（SQL 精确匹配语义）；新链路永不发 512B 查询
-    assert store.lookup_signature(legacy) == "旧时代译文"
+    # 512B 查询（缺区均值）按感知路径防御性未命中，同样不会误复用精确行
+    assert store.lookup_signature(legacy) is None
     store.close()
 
 
@@ -281,12 +283,121 @@ def test_signature_prune_cold_random_watermark(tmp_path):
 
 
 def test_signature_store_degraded_short_circuits(tmp_path):
-    """降级短路：_broken 后 lookup/put/prune/count 全部安全返回空值。"""
+    """降级短路:_broken 后 lookup/put/prune/count 全部安全返回空值。"""
     store = open_store(str(tmp_path))
-    store._broken = True  # 白盒置位（真实路径由 sqlite 错误触发）
+    store._broken = True  # 白盒置位(真实路径由 sqlite 错误触发)
     sig = _digest(100)
     assert store.lookup_signature(sig) is None
     assert store.put_signature(sig, "译文", None, None, None) is False
     assert store.prune_cold_random(100) == 0
     assert store.signature_cache_count() == -1
+    store.close()
+
+
+# ---- 感知签名路径(算法 2;512B 网格 + 区均值预筛) ----------------------------------
+
+
+def _sig_phase(base: int, k: int) -> tuple[int, ...]:
+    """互不命中的 512 格网格签名族:6 格周期三正三负相位(区均值 = base±1.25)。"""
+    return tuple(base + (20 if (i + k) % 6 < 3 else -20) for i in range(512))
+
+
+def test_perceptual_put_and_lookup_roundtrip(tmp_path):
+    """感知路径:同网格命中、不同相位网格不命中(零超阈判据,与精确版互斥)。"""
+    store = open_store(str(tmp_path))
+    sig = _sig_phase(100, 0)
+    means = region_means(sig)
+    assert store.put_signature(bytes(sig), "缓存译文", 300, 200, 7, means=means) is True
+    assert store.lookup_signature(bytes(sig), means) == "缓存译文"
+    other = _sig_phase(100, 1)  # 同粗筛但零超阈判据下互不命中
+    assert store.lookup_signature(bytes(other), region_means(other)) is None
+    store.close()
+
+
+def test_perceptual_zero_tolerance_variant_hits(tmp_path):
+    """零超阈变体(全格差恰 8)与原签名互为命中(预筛阈值 9 内不误排斥)。"""
+    store = open_store(str(tmp_path))
+    sig = _sig_phase(100, 0)
+    variant = tuple(v + 8 for v in sig)
+    assert store.put_signature(
+        bytes(variant), "变体译文", None, None, None, means=region_means(variant)
+    ) is True
+    assert store.lookup_signature(bytes(sig), region_means(sig)) == "变体译文"
+    store.close()
+
+
+def test_perceptual_dedup_overwrites_instead_of_insert(tmp_path):
+    """感知路径去重:相似条目(预筛+零超阈)覆盖译文,不新增行。"""
+    store = open_store(str(tmp_path))
+    sig = _sig_phase(100, 0)
+    means = region_means(sig)
+    assert store.put_signature(bytes(sig), "旧译文", None, None, None, means=means) is True
+    assert store.put_signature(bytes(sig), "新译文", None, None, None, means=means) is True
+    assert store.signature_cache_count() == 1
+    assert store.lookup_signature(bytes(sig), means) == "新译文"
+    store.close()
+
+
+def test_perceptual_blank_signature_rejected(tmp_path):
+    """空白/纯色画面(网格极差 < 16)拒写:感知方案专属护栏(精确方案无护栏)。"""
+    store = open_store(str(tmp_path))
+    blank = tuple([128] * 512)
+    assert store.put_signature(
+        bytes(blank), "黑场", None, None, None, means=region_means(blank)
+    ) is False
+    assert store.signature_cache_count() == 0
+    store.close()
+
+
+def test_perceptual_missing_means_defensive(tmp_path):
+    """感知路径缺 means 防御:写入拒绝、查询未命中(调用方 signature_means 分派兜底)。"""
+    store = open_store(str(tmp_path))
+    sig = bytes(_sig_phase(100, 0))
+    assert store.put_signature(sig, "译文", None, None, None) is False
+    assert store.lookup_signature(sig) is None
+    assert store.signature_cache_count() == 0
+    store.close()
+
+
+def test_mixed_algo_rows_never_cross_hit(tmp_path):
+    """混存互不误命中:digest 行与网格行共存,两算法查询互不命中对方。
+
+    场景:同一画面在两算法下各写一行(切换算法后重复翻译的结果)。
+    精确查询(32B digest)永不匹配 512B 网格行;感知查询经 length=512
+    预筛永不触碰 digest 行;长度细比较(bytes_to_signature 后 32≠512)
+    作为第二重保险。
+    """
+    store = open_store(str(tmp_path))
+    grid = _sig_phase(100, 0)
+    digest = bytes(range(32))  # 任意 32B digest 形态
+    assert store.put_signature(digest, "精确", None, None, None) is True
+    assert store.put_signature(
+        bytes(grid), "感知", None, None, None, means=region_means(grid)
+    ) is True
+    assert store.signature_cache_count() == 2
+    assert store.lookup_signature(digest) == "精确"
+    assert store.lookup_signature(digest, region_means(grid)) == "精确"  # means 多余不影响精确路径
+    assert store.lookup_signature(bytes(grid), region_means(grid)) == "感知"
+    assert store.lookup_signature(bytes(grid), region_means(grid)) != "精确"
+    # 网格行 digest 查询:32B 参数 ≠ 512B 行,永不命中
+    assert store.lookup_signature(bytes(grid)[:32]) is None
+    store.close()
+
+
+def test_mixed_algo_dark_boundary_never_cross_hits(tmp_path):
+    """近黑边界:感知查询区均值趋 0(digest 行 region_mean=0 恰在预筛容差内),
+    仍不得命中 digest 行(length=512 预筛 + 长度细比较双保险)。"""
+    store = open_store(str(tmp_path))
+    digest = bytes(range(32))
+    assert store.put_signature(digest, "精确", None, None, None) is True
+    dark = tuple(30 if i % 10 == 0 else 2 for i in range(512))  # 极差 28 可写入;区均值 ≈5
+    assert store.put_signature(
+        bytes(dark), "暗场感知", None, None, None, means=region_means(dark)
+    ) is True
+    means = region_means(dark)
+    assert all(abs(m) <= 9 for m in means)  # 区均值确实落在 digest 行 0 的预筛容差内
+    assert store.lookup_signature(bytes(dark), means) == "暗场感知"
+    other_dark = _sig_phase(100, 0)  # 区均值 ≈100:与暗场行/digest 行预筛均互斥
+    assert store.lookup_signature(bytes(other_dark), region_means(other_dark)) is None
+    assert store.lookup_signature(digest) == "精确"  # digest 行未被感知查询污染
     store.close()
