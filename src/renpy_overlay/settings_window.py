@@ -422,11 +422,13 @@ _SECTIONS: tuple[tuple[str, tuple[SettingSpec, ...]], ...] = (
 #: 不在界面展示的键（记忆型 / 系统维护）：键冲突优先级测试钉住其存在。
 #: 副作用日志弹窗尺寸属于该弹窗自身的启动参数（choice_log_window.py），
 #: 不进入设置窗口（消费入口仅 injection_flow._toggle_choice_log）；
-#: 遥控器自动化持久化缓存两键（feat/remote-cache-persist）一期仅由
-#: config.json 手改（cli.py 已有说明），设置窗口暂不加 UI；稳定窗口帧数
-#:（remote_settle_frames）随构造注入（改后经重启生效），同口径登记；
-#: 快捷菜单锚点直径（future_右键快捷菜单_分离）属锚点自身启动参数，
-#: layout.json 记录值恢复时优先，同口径登记
+#: 遥控器自动化持久化缓存两键(feat/remote-cache-persist)一期仅由
+#: config.json 手改(cli.py 已有说明),设置窗口暂不加 UI;稳定窗口帧数
+#:(remote_settle_frames)随构造注入(改后经重启生效),同口径登记;
+#: 画面签名算法(remote_signature_algo)同族:双方案切换属技术性配置,
+#: 启动时构造期注入控制器(改后需重启生效),同口径登记;
+#: 快捷菜单锚点直径(future_右键快捷菜单_分离)属锚点自身启动参数,
+#: layout.json 记录值恢复时优先,同口径登记
 _HIDDEN_KEYS: frozenset[str] = frozenset(
     {
         "last_game_dir",
@@ -436,6 +438,7 @@ _HIDDEN_KEYS: frozenset[str] = frozenset(
         "remote_cache_persist_enable",
         "remote_cache_db_size_count",
         "remote_settle_frames",
+        "remote_signature_algo",
     }
 )
 

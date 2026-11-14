@@ -73,6 +73,7 @@ def test_missing_file_creates_defaults(tmp_path):
         "remote_cache_persist_enable": False,
         "remote_cache_db_size_count": 40000,
         "remote_settle_frames": 3,
+        "remote_signature_algo": 1,
         "remote_screenshot_diameterA": 100,
         "remote_screenshot_diameterB": 100,
         "max_concurrency": 8,
@@ -149,6 +150,7 @@ def test_default_file_key_order_matches_target(tmp_path):
         "remote_cache_persist_enable",
         "remote_cache_db_size_count",
         "remote_settle_frames",
+        "remote_signature_algo",
         "remote_screenshot_diameterA",
         "remote_screenshot_diameterB",
         "max_concurrency",
@@ -162,6 +164,24 @@ def test_default_file_key_order_matches_target(tmp_path):
         "last_game_dir",
         "quick_menu_anchor_diameter",
     ]
+
+
+def test_remote_signature_algo_legal_values(tmp_path):
+    """画面签名算法:1/2 及其整数等价形态生效(字符串数字/整值浮点同 translate_window_style 口径)。"""
+    target = tmp_path / "config.json"
+    for value, expected in ((1, 1), (2, 2), ("1", 1), ("2", 2), (2.0, 2)):
+        target.write_text(json.dumps({"remote_signature_algo": value}), encoding="utf-8")
+        assert config.load_config(target).remote_signature_algo == expected, f"{value!r} 应生效"
+
+
+def test_remote_signature_algo_illegal_falls_back(tmp_path, caplog):
+    """非整数 / 非 1/2 / bool 等非法值一律回退 1(精确哈希)并记警告日志。"""
+    target = tmp_path / "config.json"
+    for bad in (0, 3, -1, 1.5, "3", "abc", True, False, None, [2]):
+        target.write_text(json.dumps({"remote_signature_algo": bad}), encoding="utf-8")
+        loaded = config.load_config(target)
+        assert loaded.remote_signature_algo == 1, f"{bad!r} 应回退默认"
+        assert "remote_signature_algo" in caplog.text
 
 
 def test_api_defaults_loaded(tmp_path):
