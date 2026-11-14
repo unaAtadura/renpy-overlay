@@ -77,6 +77,10 @@ EPILOG = """\
               remote_cache_persist_enable（遥控器自动化持久化缓存开关，默认
               false；开启后自动化截图翻译跨会话两级命中——内存优先、数据库
               兜底；命中直接上屏不发 API 也不入历史，零差异画面才命中）/
+              remote_auto_store_enable（自动化截图成功后原图/缩略图是否
+              写入 game_screenshot，默认 false 不入库：持久化缓存命中已可
+              免 API，签名缓存写入与译文上屏不受影响；每次收尾现取，热重
+              载即时生效）/
               remote_cache_db_size_count（持久化缓存条数上限，默认 40000，
               超限时按冷端随机水位淘汰避免重玩旧章节整段未命中）/
               remote_settle_frames（稳定窗口帧数，默认 3：判变通过后连续 N

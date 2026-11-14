@@ -824,7 +824,9 @@ class _AutoHost(ScreenshotFlowMixin):
         self._recognizing = False
         self._chat_busy = False
         self._translation_seq = 1
-        self._config = SimpleNamespace(screenshot_compress_percent=50)
+        self._config = SimpleNamespace(
+            screenshot_compress_percent=50, remote_auto_store_enable=False
+        )
         self._queue = queue.Queue()
         self._screenshot_store = store
         self._remote_automation = _StubAutomation()
@@ -860,21 +862,87 @@ def _done_item(**overrides: object) -> dict:
     return item
 
 
-def test_auto_success_writes_exactly_one_record():
-    """成功路径：恰好入库一条，字段与手动同规则（13 位毫秒 ts/译文/两图）。"""
+def test_auto_success_does_not_store_by_default():
+    """成功收尾默认不入库(remote_auto_store_enable 默认 False,历史行为切换)。
+
+    原图/缩略图零写入 game_screenshot;译文上屏、标题、在途标记清除、
+    回执送达均不回归;record_id 为 None(签名缓存条目溯源列留空)。
+    """
     store = _StubStore()
     host = _AutoHost(store)
     host._handle_remote_auto_done(_done_item())
+    assert store.inserts == []  # game_screenshot 零写入(原图/缩略图不入库)
+    assert host.displayed == ["自动化译文\n"]  # 译文上屏不回归
+    assert host.titles == ["翻译完成"]
+    assert host._translating is False  # 在途标记清除
+    assert host._remote_automation.results == [(_AUTO_SIG, "自动化译文")]  # 回执送达
+    assert host._remote_automation.screenshot_ids == [None]  # 无记录 id 可溯源
+
+
+def test_auto_success_stores_when_enabled():
+    """开关放行(remote_auto_store_enable=True)恢复入库:字段规则与手动一致。
+
+    保留历史行为的验证价值:放行仅改开关取值,入库路径本身未删除。
+    """
+    store = _StubStore()
+    host = _AutoHost(store)
+    host._config.remote_auto_store_enable = True
+    host._handle_remote_auto_done(_done_item())
     assert len(store.inserts) == 1
     record = store.inserts[0]
-    assert record["ocr_text"] == "自动化译文"  # 视觉链路只返回译文：与手动一致存译文
+    assert record["ocr_text"] == "自动化译文"  # 视觉链路只返回译文:与手动一致存译文
     assert record["img_original"] == b"\xff\xd8original"
     assert record["img_thumbnail"] == b"\xff\xd8thumb"
     assert 1_000_000_000_000 <= record["ts"] < 10_000_000_000_000  # 13 位毫秒
     assert host.displayed == ["自动化译文\n"]
     assert host.titles == ["翻译完成"]
     assert host._translating is False
-    assert host._remote_automation.results == [(_AUTO_SIG, "自动化译文")]
+    assert host._remote_automation.screenshot_ids == [1]  # record_id 溯源恢复
+
+
+def test_auto_store_enabled_failure_still_writes_nothing():
+    """开关开启也不改变失败/中止语义:入库仅发生在成功收尾,依旧零写入。"""
+    store = _StubStore()
+    host = _AutoHost(store)
+    host._config.remote_auto_store_enable = True
+    host._handle_remote_auto_done(_done_item(text="", error="空译文"))
+    host._handle_remote_auto_done(_done_item(aborted=True, text=None))
+    assert store.inserts == []
+
+
+def test_manual_screenshot_done_stores_images():
+    """三条手动路径(单击/快捷键/遥控单击)共用的收尾仍写原图/缩略图。
+
+    三者全部汇聚 request_screenshot_translation → _screenshot_worker →
+    _handle_screenshot_done;remote_auto_store_enable 只作用于自动化专用的
+    _store_remote_auto_record,手动入口不读该开关(回归红线)。
+    """
+    store = _StubStore()
+    displayed: list[str] = []
+    titles: list[str] = []
+    host = SimpleNamespace(
+        _translation_seq=1,
+        _translating=True,
+        _screenshot_store=store,
+        _display_text=displayed.append,
+        _update_title=titles.append,
+    )
+    ScreenshotFlowMixin._handle_screenshot_done(
+        host,
+        {
+            "seq": 1,
+            "text": "手动译文",
+            "original_jpeg": b"\xff\xd8original",
+            "thumb_jpeg": b"\xff\xd8thumb",
+        },
+    )
+    assert len(store.inserts) == 1
+    record = store.inserts[0]
+    assert record["img_original"] == b"\xff\xd8original"
+    assert record["img_thumbnail"] == b"\xff\xd8thumb"
+    assert record["ocr_text"] == "手动译文"
+    assert displayed == ["手动译文\n"]
+    assert titles == ["翻译完成"]
 
 
 def test_auto_failure_and_abort_write_nothing():
@@ -1176,13 +1244,15 @@ def test_host_persistent_lookup_tolerates_incompatible_store():
 
 
 def test_auto_done_passes_record_id_to_controller(tmp_path):
-    """成功收尾链：落库 record_id 随回执透传控制器（持久化缓存溯源用）。"""
+    """成功收尾链:落库 record_id 随回执透传控制器(持久化缓存溯源用)。"""
     from renpy_overlay.screenshot.store import open_store as open_real_store
 
     store = open_real_store(str(tmp_path))
     host = _AutoHost(store)
     host._config = SimpleNamespace(
-        remote_cache_persist_enable=True, remote_cache_db_size_count=40000
+        remote_cache_persist_enable=True,
+        remote_cache_db_size_count=40000,
+        remote_auto_store_enable=True,  # 入库放行:才有 record_id 可透传
     )
     host._handle_remote_auto_done(_done_item())
     assert host._remote_automation.screenshot_ids == [1]  # 首条插入记录 id
