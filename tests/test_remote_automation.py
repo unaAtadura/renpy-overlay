@@ -1410,6 +1410,29 @@ def test_remote_cache_default_scheme_is_exact():
     assert cache.lookup("b" * 64) is None
 
 
+def test_no_change_tick_logs_debug_not_info(monkeypatch):
+    """无变化 tick 降回 DEBUG(实验合并后长期运行口径):静止画面不刷 INFO。
+
+    实验期曾升级 INFO 每帧留痕统计判变频率;合并后回归原感知签名的
+    DEBUG 静默口径,事件型行(change=y/decide/api/result)仍为 INFO。
+    """
+    h = _Harness()
+    h.controller.toggle_automation()
+    h.controller.on_trigger_clicked(_StubWindow("w"))
+    h.finish_flight()  # 清在途:下一 tick 与基准同图 → 走无变化分支
+    calls: list[str] = []
+    monkeypatch.setattr(
+        "renpy_overlay.screenshot.remote_automation.logger",
+        SimpleNamespace(
+            debug=lambda msg, *args: calls.append(f"DEBUG:{msg}"),
+            info=lambda msg, *args: calls.append(f"INFO:{msg}"),
+            warning=lambda msg, *args: calls.append(f"WARNING:{msg}"),
+        ),
+    )
+    h.tick()
+    assert any("change=n" in c for c in calls if c.startswith("DEBUG:"))
+    assert not any(c.startswith("INFO:") for c in calls)
+
 
 def test_auto_worker_success_encodes_original_and_thumbnail(monkeypatch):
     """worker 成功：随结果回传原图与缩略图 JPEG 编码（复用 processing 纯函数）。"""
