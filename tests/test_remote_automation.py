@@ -1,13 +1,13 @@
-"""遥控器自动化控制器的离线验证：纯函数 + stub 注入，不构造真实 QWidget。
+"""遥控器自动化控制器的离线验证:纯函数 + stub 注入,不构造真实 QWidget。
 
-覆盖：网格灰度感知签名（同图同签名、轻微噪点相似、大区域小字幕变化可检出）、
-变化格占比与判变阈值、RemoteAutoCache 循环队列（尾插/满淘汰队首/命中移尾）、
-控制器状态机（开启前提提示、A 点击首轮/重启轮、周期变化判定、忙碌挂起
-与恢复、本控制器在途不置挂起、B 离开/换区/目标销毁停止、菜单关闭保留
-单击语义、隐藏遥控器不停自动化、快捷键模式退出复位、宿主拒受保持挂起、
-结果回执清在途并回填缓存、装填期提示框压制、注入契约 fail-fast）；
-以及宿主侧「成功即落库」（stub ScreenshotStore：成功恰写一条，失败/中止/
-忙碌被拒/缓存命中零写入，store 降级/抛错不影响上屏与在途回执）。
+覆盖(experiment 精确哈希语义):像素精确哈希(同像素同哈希、噪点/单像素
+差必不同、mode+尺寸参与哈希)、RemoteAutoCache 循环队列(尾插/满淘汰队首/
+精确命中移尾)、控制器状态机(开启前提提示、A 点击首轮/重启轮、周期变化
+判定、忙碌挂起与恢复、本控制器在途不置挂起、B 离开/换区/目标销毁停止、
+菜单关闭保留单击语义、隐藏遥控器不停自动化、快捷键模式退出复位、宿主
+拒受保持挂起、结果回执清在途并回填缓存、装填期提示框压制、注入契约
+fail-fast);以及宿主侧「成功即落库」(stub ScreenshotStore:成功恰写一条,
+失败/中止/忙碌被拒/缓存命中零写入,store 降级/抛错不影响上屏与在途回执)。
 
 真实截图 / win32api / QTimer 均经构造注入替身；图像用 Pillow 现场生成；
 视觉 API 用 monkeypatch 替换（命中/中止用例一旦被调用即失败）。
@@ -31,22 +31,10 @@ from renpy_overlay.screenshot.remote_automation import (
     REMOTE_AUTO_ON_TEXT,
     REMOTE_HIDE_TEXT,
     REMOTE_SHOW_TEXT,
-    SIGNATURE_CACHE_HIT_RATIO,
-    SIGNATURE_CACHE_INFORMATIVE_SPREAD,
-    SIGNATURE_CACHE_PRESCREEN_TOLERANCE,
-    SIGNATURE_CACHE_QUERY_LIMIT,
-    SIGNATURE_CHANGE_RATIO,
-    SIGNATURE_SIZE,
     RemoteAutoCache,
     RemoteAutomationController,
-    bytes_to_signature,
-    grid_signature,
-    region_means,
-    signature_change_ratio,
-    signature_is_informative,
+    exact_signature,
     signature_to_bytes,
-    signatures_match_for_cache,
-    signatures_similar,
 )
 from renpy_overlay.stream import screenshot_flow as flow_module
 from renpy_overlay.stream.screenshot_flow import ScreenshotFlowMixin
@@ -109,149 +97,72 @@ def _subtitle_frame(text: str) -> Image.Image:
     return image
 
 
-# ---- 网格签名 / 变化格占比 / 相似判定（纯函数） ------------------------------------
+# ---- 像素精确哈希(纯函数) ------------------------------------------------------
 
 
-def test_grid_signature_deterministic_and_uniform():
-    assert grid_signature(_gradient_image()) == grid_signature(_gradient_image())
-    assert grid_signature(_solid_image(128)) == tuple([128] * (SIGNATURE_SIZE[0] * SIGNATURE_SIZE[1]))
+def test_exact_signature_deterministic_and_size_prefix():
+    """同像素必同哈希;mode/尺寸参与哈希(跨尺寸/跨模式不碰撞)。"""
+    assert exact_signature(_gradient_image()) == exact_signature(_gradient_image())
+    assert exact_signature(_gradient_image()) != exact_signature(
+        _gradient_image(size=(48, 64))
+    )  # 尺寸参与哈希
+    rgb = _gradient_image()
+    gray = rgb.convert("L")  # 同像素内容、不同 mode:字节流不同必不同哈希
+    assert exact_signature(rgb) != exact_signature(gray)
 
 
-def test_grid_signature_tolerates_tiny_noise():
+def test_exact_signature_noise_changes_hash():
+    """实验语义反转:轻微噪点(人眼难感知)也必产生不同哈希(不再容忍)。"""
     base = _subtitle_frame("Fata Morgana.")
-    assert signatures_similar(grid_signature(base), grid_signature(_noisy_variant(base)))
+    assert exact_signature(base) != exact_signature(_noisy_variant(base))
 
 
-def test_grid_signature_different_content_not_similar():
-    assert not signatures_similar(
-        grid_signature(_gradient_image()), grid_signature(_solid_image(200))
-    )
+def test_exact_signature_different_content_differs():
+    assert exact_signature(_gradient_image()) != exact_signature(_solid_image(200))
 
 
-def test_grid_signature_detects_subtitle_change_in_large_region():
-    """回归（真实漏检样本场景）：大横条区域仅角部字幕变化必须判为变化。
+def test_exact_signature_detects_subtitle_change_in_large_region():
+    """回归(真实漏检样本场景):大横条区域仅角部字幕变化必判变化。
 
-    真实样本（screenshot.db id=11/12，1878x288）dHash(9x8) 距离仅 1 而
-    漏检；网格签名同比例构造下变化格占比远超 1.5% 判变阈值。
+    dev 感知签名曾以此场景校准阈值(64bit dHash 距离仅 1 而漏检);
+    精确哈希下任何像素差异都直接体现为哈希不同,同帧重绘(背景/字幕
+    全同)才判同。
     """
-    first = grid_signature(_subtitle_frame("Fata Morgana."))
-    second = grid_signature(
+    first = exact_signature(_subtitle_frame("Fata Morgana."))
+    second = exact_signature(
         _subtitle_frame(
             "*chuckles* Sounds cool, but no way in hell I'm calling you that all the time."
         )
     )
-    ratio = signature_change_ratio(first, second)
-    assert ratio >= SIGNATURE_CHANGE_RATIO, f"变化格占比 {ratio:.2%} 应达判变阈值"
-    assert not signatures_similar(first, second)
-    # 同帧重绘（背景/字幕全同）必须判为无变化
-    assert signatures_similar(first, grid_signature(_subtitle_frame("Fata Morgana.")))
+    assert first != second
+    # 同帧重绘(背景/字幕全同)必须判为同一画面
+    assert first == exact_signature(_subtitle_frame("Fata Morgana."))
 
 
-def test_signature_change_ratio_and_thresholds():
-    """占比判据边界（合成签名，不依赖图像渲染）。"""
-    base = tuple([100] * 512)
-
-    def perturbed(cells: int, delta: int = 30) -> tuple[int, ...]:
-        signature = list(base)
-        for index in range(cells):
-            signature[index] += delta
-        return tuple(signature)
-
-    assert signature_change_ratio(base, base) == 0.0
-    assert signature_change_ratio(base, tuple([200] * 512)) == 1.0
-    assert signature_change_ratio(base, base[:256]) == 1.0  # 长度不一致保守判变化
-    # 8/512 = 1.56% ≥ 1.5% 判变阈值 → 变化；7/512 ≈ 1.37% → 无变化
-    assert not signatures_similar(base, perturbed(8))
-    assert signatures_similar(base, perturbed(7))
-
-
-# ---- 持久化缓存纯函数：命中判定 / 区均值预筛 / 信息量护栏 / 序列化 ------------------
-
-
-def test_signatures_match_for_cache_zero_tolerance():
-    """零超阈格判据：逐格差恰 8 命中、恰 9 不命中（与判变阈值完全解耦）。"""
-    base = tuple([100] * 512)
-    at_threshold = tuple(v + 8 for v in base)  # 全部格 |Δ|=8：不超阈
-    over_threshold = tuple(v + 9 for v in base)  # 全部格 |Δ|=9：全超阈
-    assert signatures_match_for_cache(base, at_threshold) is True
-    assert signatures_match_for_cache(base, over_threshold) is False
-    assert signatures_match_for_cache(base, base) is True
-    # 长度不一致保守不命中（与 signature_change_ratio 的 1.0 语义一致）
-    assert signatures_match_for_cache(base, base[:256]) is False
-
-
-def test_region_means_partition_order_and_uniform():
-    """分区顺序：上排四区（区 0-3）后下排四区（区 4-7）；恒色签名各区等于该色。"""
-    uniform = tuple([128] * 512)
-    assert region_means(uniform) == (128,) * 8
-    # 区 k = row*4 + col（row/col 为 8 格分块的行/列）；行主序存储下每行
-    # 前 8 格属同一区，跨 8 行共 64 格/区
-    segmented = tuple(
-        ((y // 8) * 4 + (x // 8)) * 10 for y in range(16) for x in range(32)
-    )
-    assert region_means(segmented) == tuple(k * 10 for k in range(8))
-
-
-def test_region_means_prescreen_is_lossless_for_matches():
-    """无损性正向：零超阈命中对的全部区均值差 ≤ 预筛阈值（不会被误排斥）。"""
-    rng = random.Random(2026)
-    for _ in range(32):
-        base = tuple(rng.randrange(0, 256) for _ in range(512))
-        near = tuple(
-            max(0, min(255, v + rng.randint(-8, 8))) for v in base
-        )
-        assert signatures_match_for_cache(base, near)
-        for a_mean, b_mean in zip(region_means(base), region_means(near), strict=True):
-            assert abs(a_mean - b_mean) <= SIGNATURE_CACHE_PRESCREEN_TOLERANCE
-
-
-def test_region_means_prescreen_excludes_distant_pairs():
-    """无损性逆否：区均值差超预筛阈值的对必然不命中（排除是安全的）。"""
-    blank = tuple([10] * 512)
-    bright = tuple([250] * 512)
-    for a_mean, b_mean in zip(region_means(blank), region_means(bright), strict=True):
-        assert abs(a_mean - b_mean) > SIGNATURE_CACHE_PRESCREEN_TOLERANCE
-    assert not signatures_match_for_cache(blank, bright)
-
-
-def test_signature_is_informative_boundaries():
-    """信息量护栏：极差恰阈值可写入、低一档拒写、恒色拒写、空签名拒写。"""
-    informative = tuple([100] * 256 + [100 + SIGNATURE_CACHE_INFORMATIVE_SPREAD] * 256)
-    barely_blank = tuple([100] * 256 + [100 + SIGNATURE_CACHE_INFORMATIVE_SPREAD - 1] * 256)
-    assert signature_is_informative(informative)
-    assert not signature_is_informative(barely_blank)
-    assert not signature_is_informative(tuple([128] * 512))
-    assert not signature_is_informative(())
+# ---- 持久化缓存纯函数:序列化 / 水位淘汰常量 --------------------------------------
 
 
 def test_signature_bytes_roundtrip():
-    """序列化往返无损：512 格签名 → bytes → 签名完全相等。"""
-    rng = random.Random(7)
-    signature = tuple(rng.randrange(0, 256) for _ in range(512))
+    """序列化往返无损:64 字符 hex → 32 字节 digest → hex 完全还原。"""
+    signature = exact_signature(_gradient_image())
     payload = signature_to_bytes(signature)
-    assert len(payload) == 512
-    assert bytes_to_signature(payload) == signature
-
-
-def test_cache_hit_ratio_is_stricter_than_change_ratio():
-    """命中阈值（0.0）必须严格严于判变阈值（0.015）：缓存宁漏命中不误命中。"""
-    assert SIGNATURE_CACHE_HIT_RATIO < SIGNATURE_CHANGE_RATIO
+    assert len(payload) == 32  # SHA-256 digest
+    assert payload.hex() == signature
 
 
 def test_cache_prune_constants_in_range():
-    """水位与冷端候选比例的取值约束：水位 0<ratio<1、候选 0<ratio<=1。"""
+    """水位与冷端候选比例的取值约束:水位 0<ratio<1、候选 0<ratio<=1。"""
     assert 0 < CACHE_PRUNE_WATERMARK_RATIO < 1
     assert 0 < CACHE_PRUNE_CANDIDATE_FRACTION <= 1
-    assert SIGNATURE_CACHE_QUERY_LIMIT > 0
 
 
 # ---- RemoteAutoCache：循环队列语义 -------------------------------------------------
 
-#: 测试签名常量：恒色网格两两逐格差 ≥50，变化格占比 100%（互不相似）
-_SIG_A = tuple([100] * 512)
-_SIG_B = tuple([200] * 512)
-_SIG_C = tuple([50] * 512)
-_SIG_D = tuple([0] * 512)
+#: 测试签名常量:恒色画面精确哈希,两两互不相同(恒色像素不同必不同哈希)
+_SIG_A = exact_signature(_solid_image(100))
+_SIG_B = exact_signature(_solid_image(200))
+_SIG_C = exact_signature(_solid_image(50))
+_SIG_D = exact_signature(_solid_image(0))
 
 
 def test_cache_put_lookup_and_capacity_eviction():
@@ -276,13 +187,13 @@ def test_cache_lookup_hit_moves_entry_to_tail():
     assert cache.lookup(_SIG_A) == "A"
 
 
-def test_cache_lookup_near_signature_hits():
-    """近似命中：单格超阈（占比 1/512 < 1.5%）视为同一画面。"""
+def test_cache_lookup_requires_exact_match():
+    """实验语义反转:近似哈希(感知签名时代的单格超阈变体)不命中。"""
     cache = RemoteAutoCache(2)
     cache.put(_SIG_A, "A")
-    near = list(_SIG_A)
-    near[0] += 30
-    assert cache.lookup(tuple(near)) == "A"
+    assert cache.lookup(_SIG_A) == "A"  # 完全一致才命中
+    variant = _SIG_A[:-1] + ("0" if _SIG_A[-1] != "0" else "1")
+    assert cache.lookup(variant) is None  # 任一 hex 位不同都不命中
 
 
 def test_cache_lookup_miss_returns_none_and_capacity_one():
@@ -455,7 +366,7 @@ def test_first_click_submits_and_starts_cycle():
 def test_first_click_cache_hit_displays_without_api():
     h = _Harness()
     h.controller.toggle_automation()
-    signature_a = grid_signature(h.image)
+    signature_a = exact_signature(h.image)
     h.controller.on_translation_result(signature_a, "预存译文")  # 预填缓存
     h.controller.on_trigger_clicked(_StubWindow("w"))
     assert h.displayed == ["预存译文"]  # 命中直接上屏
@@ -761,7 +672,7 @@ class _AutoHost(ScreenshotFlowMixin):
         return self._queue.get(timeout=5)[1]
 
 
-_AUTO_SIG = tuple([100] * 512)
+_AUTO_SIG = exact_signature(_gradient_image())
 
 
 def _done_item(**overrides: object) -> dict:
@@ -861,7 +772,7 @@ def test_auto_cache_hit_writes_nothing(monkeypatch):
         timer_factory=lambda interval_ms, on_tick: _StubTimer(),
     )
     controller.toggle_automation()
-    controller.on_translation_result(grid_signature(_gradient_image()), "预存译文")
+    controller.on_translation_result(exact_signature(_gradient_image()), "预存译文")
     controller.on_trigger_clicked(_StubWindow("w"))
     assert host.displayed == ["预存译文\n"]
     assert store.inserts == []
@@ -948,7 +859,7 @@ def test_persistent_hit_displays_without_api_and_restart_forces_api(monkeypatch)
     """
 
     displayed, submitted, lookups = [], [], []
-    sig = grid_signature(_gradient_image())
+    sig = exact_signature(_gradient_image())
     controller, _ = _make_controller(
         displayed,
         submitted,
@@ -971,7 +882,7 @@ def test_persistent_hit_displays_without_api_and_restart_forces_api(monkeypatch)
 def test_persistent_miss_submits_then_put_with_region_and_screenshot_id():
     """未命中：正常提交 API；成功回执触发恰一次持久化写入（含 region 与溯源 id）。"""
     displayed, submitted, puts, lookups = [], [], [], []
-    sig = grid_signature(_gradient_image())
+    sig = exact_signature(_gradient_image())
     controller, _ = _make_controller(
         displayed,
         submitted,
@@ -993,7 +904,7 @@ def test_persistent_miss_submits_then_put_with_region_and_screenshot_id():
 def test_persistent_put_skipped_on_abort_or_missing_text():
     """中止/失败回执（text=None）：不触发持久化写入，pending_region 清空。"""
     submitted, puts = [], []
-    sig = grid_signature(_gradient_image())
+    sig = exact_signature(_gradient_image())
     controller, _ = _make_controller(
         [],
         submitted,
@@ -1012,7 +923,7 @@ def test_persistent_put_skipped_on_abort_or_missing_text():
 def test_pending_region_not_left_on_rejected_submit():
     """提交被拒：不残留区域尺寸；后续防御性回执 region 兜底 None。"""
     submitted, puts = [], []
-    sig = grid_signature(_gradient_image())
+    sig = exact_signature(_gradient_image())
     controller, _ = _make_controller(
         [],
         submitted,
@@ -1070,7 +981,7 @@ def test_host_persistent_callbacks_short_circuit_and_passthrough(tmp_path):
     host._config = SimpleNamespace(
         remote_cache_persist_enable=False, remote_cache_db_size_count=40000
     )
-    sig = grid_signature(_gradient_image())
+    sig = exact_signature(_gradient_image())
     assert host._lookup_persistent_cache(sig) is None  # 关闭：恒未命中
     host._put_persistent_cache(sig, "译文", 10, 20, None)  # 关闭：跳过写入
     assert store.signature_cache_count() == 0
@@ -1088,8 +999,8 @@ def test_host_persistent_lookup_tolerates_incompatible_store():
     host._config = SimpleNamespace(
         remote_cache_persist_enable=True, remote_cache_db_size_count=40000
     )
-    assert host._lookup_persistent_cache(grid_signature(_gradient_image())) is None
-    host._put_persistent_cache(grid_signature(_gradient_image()), "译文", 1, 1, None)
+    assert host._lookup_persistent_cache(exact_signature(_gradient_image())) is None
+    host._put_persistent_cache(exact_signature(_gradient_image()), "译文", 1, 1, None)
 
 
 def test_auto_done_passes_record_id_to_controller(tmp_path):
@@ -1131,7 +1042,7 @@ def test_manual_screenshot_path_never_touches_persistent_cache():
 
 def test_settle_window_delays_submit_until_stable():
     """settle_frames=3：首轮进入观察不提交；连续相似 tick 达 3 帧后提交。"""
-    sig = grid_signature(_gradient_image())
+    sig = exact_signature(_gradient_image())
     displayed, submitted = [], []
     controller, timer = _make_controller(displayed, submitted, settle_frames=3)
     controller.toggle_automation()
@@ -1178,15 +1089,15 @@ def test_settle_frames_one_keeps_legacy_immediate_submit():
     controller, timer = _make_controller(displayed, submitted, settle_frames=1)
     controller.toggle_automation()
     controller.on_trigger_clicked(_StubWindow("w"))  # 首轮直接提交
-    assert submitted == [grid_signature(_gradient_image())]
+    assert submitted == [exact_signature(_gradient_image())]
     assert controller._settle_pending is False
     timer.on_tick()  # 无变化：不重复提交
-    assert submitted == [grid_signature(_gradient_image())]
+    assert submitted == [exact_signature(_gradient_image())]
 
 
 def test_settle_observation_frozen_while_busy():
     """busy 冻结：观察计数不推进、不丢失；恢复后继续计数直到达标。"""
-    sig = grid_signature(_gradient_image())
+    sig = exact_signature(_gradient_image())
     displayed, submitted = [], []
     controller, timer = _make_controller(displayed, submitted, settle_frames=3)
     controller.toggle_automation()
@@ -1203,7 +1114,7 @@ def test_settle_observation_frozen_while_busy():
 
 def test_restart_round_during_settle_forces_submit_and_clears():
     """观察中再次点击 A：跳过观察与缓存强制提交，观察态清空（人工兜底）。"""
-    sig = grid_signature(_gradient_image())
+    sig = exact_signature(_gradient_image())
     displayed, submitted = [], []
     controller, _ = _make_controller(displayed, submitted, settle_frames=3)
     controller.toggle_automation()
@@ -1230,7 +1141,7 @@ def test_stop_cycle_clears_settle_state():
 
 def test_settle_callback_notified_on_enter_and_exit():
     """停顿回调链：进入观察通知 True；稳定达标提交/重启轮/停止周期通知 False。"""
-    sig = grid_signature(_gradient_image())
+    sig = exact_signature(_gradient_image())
     displayed, submitted = [], []
     settle_events: list[bool] = []
     controller, timer = _make_controller(

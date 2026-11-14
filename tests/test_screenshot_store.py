@@ -1,10 +1,14 @@
-"""截图数据库的离线验证：建库、插入、时间戳范围、升序列表与降级。"""
+"""截图数据库的离线验证：建库、插入、时间戳范围、升序列表与降级。
+
+experiment 精确哈希语义：签名缓存命中为 SQL ``signature = ?`` 精确匹配
+（32 字节 SHA-256 digest）；旧感知签名行（512 字节）与新 digest 长度天然
+不同、永不互命中；region_mean 预筛列为遗留列，新行填 0、不再参与查询。
+"""
 
 from __future__ import annotations
 
 import random
 
-from renpy_overlay.screenshot.remote_automation import region_means
 from renpy_overlay.screenshot.store import open_store
 
 
@@ -19,20 +23,16 @@ def _insert(store, ts: int, text: str = "译文") -> int:
     return record_id
 
 
-def _sig_phase(base: int, k: int) -> tuple[int, ...]:
-    """同粗筛互不命中的签名族：6 格周期三正三负相位（区均值 = base±1.25）。
-
-    不同 k 的两签名多数格差 40（超阈）→ 零超阈判据下互不命中；区均值
-    偏差 ≤2（预筛阈值 9 内）→ 全部通过 SQL 预筛，适合验证截断与淘汰。
-    """
-    return tuple(base + (20 if (i + k) % 6 < 3 else -20) for i in range(512))
+def _digest(seed: int) -> bytes:
+    """确定性测试 digest：任意互不相同的 32 字节（模拟 SHA-256 摘要）。"""
+    return bytes(((seed * 37 + i * 11) % 256) for i in range(32))
 
 
-def _set_updated_ts(store, sig: tuple[int, ...], ts: int) -> None:
+def _set_updated_ts(store, sig: bytes, ts: int) -> None:
     """白盒：直接改写指定签名的 updated_ts（控制淘汰顺序用）。"""
     store._conn.execute(
         "UPDATE screenshot_signature_cache SET updated_ts = ? WHERE signature = ?",
-        (int(ts), bytes(sig)),
+        (int(ts), sig),
     )
     store._conn.commit()
 
@@ -136,18 +136,16 @@ def test_schema_matches_specification(tmp_path):
     }
 
 
-# ---- 签名缓存（遥控器自动化持久化两级命中） ---------------------------------------
+# ---- 签名缓存（遥控器自动化持久化两级命中；experiment 精确哈希） ---------------------
 
 
 def test_signature_cache_schema_and_autoincrement(tmp_path):
-    """新表列集合固定；AUTOINCREMENT 保证 rowid 不复用（取模采样均匀性前提）。"""
+    """表列集合固定（含感知签名时代的遗留预筛列）；AUTOINCREMENT 不复用 rowid。"""
     import sqlite3
 
     store = open_store(str(tmp_path))
-    sig = _sig_phase(100, 0)
-    assert store.put_signature(bytes(sig), region_means(sig), "甲", 100, 50, None) is True
-    sig_b = _sig_phase(140, 1)
-    assert store.put_signature(bytes(sig_b), region_means(sig_b), "乙", None, None, None) is True
+    assert store.put_signature(_digest(1), "甲", 100, 50, None) is True
+    assert store.put_signature(_digest(2), "乙", None, None, None) is True
     assert store.signature_cache_count() == 2
     connection = sqlite3.connect(tmp_path / "renpy_overlay_cache" / "screenshot.db")
     columns = {
@@ -157,6 +155,9 @@ def test_signature_cache_schema_and_autoincrement(tmp_path):
     sequence = connection.execute(
         "SELECT seq FROM sqlite_sequence WHERE name = 'screenshot_signature_cache'"
     ).fetchone()
+    means = connection.execute(
+        "SELECT region_mean_0 FROM screenshot_signature_cache"
+    ).fetchall()
     connection.close()
     assert columns == {
         "id": "INTEGER",
@@ -170,58 +171,75 @@ def test_signature_cache_schema_and_autoincrement(tmp_path):
         "updated_ts": "BIGINT",
     }
     assert sequence is not None  # AUTOINCREMENT 已登记（rowid 不复用）
+    assert all(row[0] == 0 for row in means)  # 遗留预筛列新行统一填 0
     store.close()
 
 
 def test_signature_put_and_lookup_roundtrip(tmp_path):
     store = open_store(str(tmp_path))
-    sig = _sig_phase(100, 0)
-    assert store.put_signature(bytes(sig), region_means(sig), "缓存译文", 300, 200, 7) is True
-    assert store.lookup_signature(bytes(sig), region_means(sig)) == "缓存译文"
-    other = _sig_phase(100, 1)  # 同粗筛但零超阈判据下互不命中
-    assert store.lookup_signature(bytes(other), region_means(other)) is None
+    sig = _digest(100)
+    assert store.put_signature(sig, "缓存译文", 300, 200, 7) is True
+    assert store.lookup_signature(sig) == "缓存译文"
+    assert store.lookup_signature(_digest(101)) is None  # 不同 digest 不命中
     store.close()
 
 
 def test_signature_put_dedup_overwrites_instead_of_insert(tmp_path):
     store = open_store(str(tmp_path))
-    sig = _sig_phase(100, 0)
-    assert store.put_signature(bytes(sig), region_means(sig), "旧译文", None, None, None) is True
-    assert store.put_signature(bytes(sig), region_means(sig), "新译文", None, None, None) is True
-    assert store.signature_cache_count() == 1  # 相似条目覆盖不新增
-    assert store.lookup_signature(bytes(sig), region_means(sig)) == "新译文"
+    sig = _digest(100)
+    assert store.put_signature(sig, "旧译文", None, None, None) is True
+    assert store.put_signature(sig, "新译文", None, None, None) is True
+    assert store.signature_cache_count() == 1  # 同哈希条目覆盖不新增
+    assert store.lookup_signature(sig) == "新译文"
     store.close()
 
 
-def test_signature_lookup_matches_within_cell_threshold(tmp_path):
-    """零超阈命中：全格差恰 8 的变体与原签名互为命中（预筛阈值 9 内不误排斥）。"""
+def test_legacy_signature_rows_never_match_digest_queries(tmp_path):
+    """旧感知签名行（512 字节）与 digest（32 字节）长度天然不同、永不互命中。
+
+    兼容策略：旧数据无需迁移——新链路只发 32 字节 digest，与旧行字节
+    长度不同恒未命中（无害残留），随冷端随机水位淘汰自然清出；SQL 精确
+    匹配语义下旧行仅在查询恰为其完整 512 字节时才可命中（新链路不会发生）。
+    """
     store = open_store(str(tmp_path))
-    sig = _sig_phase(100, 0)
-    variant = tuple(v + 8 for v in sig)
-    assert store.put_signature(bytes(variant), region_means(variant), "变体译文", None, None, None) is True
-    assert store.lookup_signature(bytes(sig), region_means(sig)) == "变体译文"
+    legacy = bytes((i * 7) % 256 for i in range(512))  # 512B 感知签名形态
+    store._conn.execute(
+        "INSERT INTO screenshot_signature_cache ("
+        "signature, translated, region_width, region_height, "
+        "region_mean_0, region_mean_1, region_mean_2, region_mean_3, "
+        "region_mean_4, region_mean_5, region_mean_6, region_mean_7, "
+        "screenshot_id, created_ts, updated_ts) "
+        "VALUES (?, ?, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, NULL, 1, 1)",
+        (legacy, "旧时代译文"),
+    )
+    store._conn.commit()
+    assert store.signature_cache_count() == 1
+    assert store.lookup_signature(legacy[:32]) is None  # 32B digest 与旧行长度不同恒未命中
+    digest = _digest(100)
+    assert store.put_signature(digest, "新译文", None, None, None) is True
+    assert store.lookup_signature(digest) == "新译文"  # 新旧互不干扰
+    # 恰等完整 512 字节才命中（SQL 精确匹配语义）；新链路永不发 512B 查询
+    assert store.lookup_signature(legacy) == "旧时代译文"
     store.close()
 
 
-def test_signature_blank_and_empty_translated_rejected(tmp_path):
+def test_signature_empty_translated_rejected(tmp_path):
+    """空白译文拒写（精确哈希无量化碰撞，空白画面准入护栏已随实验移除）。"""
     store = open_store(str(tmp_path))
-    blank = tuple([128] * 512)  # 恒色：极差 0 低于信息量阈值
-    assert store.put_signature(bytes(blank), region_means(blank), "黑场", None, None, None) is False
-    sig = _sig_phase(100, 0)
-    assert store.put_signature(bytes(sig), region_means(sig), "   ", None, None, None) is False
+    assert store.put_signature(_digest(100), "   ", None, None, None) is False
     assert store.signature_cache_count() == 0
     store.close()
 
 
 def test_signature_lookup_refreshes_updated_ts(tmp_path):
     store = open_store(str(tmp_path))
-    sig = _sig_phase(100, 0)
-    assert store.put_signature(bytes(sig), region_means(sig), "译文", None, None, None) is True
+    sig = _digest(100)
+    assert store.put_signature(sig, "译文", None, None, None) is True
     _set_updated_ts(store, sig, 1000)
-    assert store.lookup_signature(bytes(sig), region_means(sig)) == "译文"
+    assert store.lookup_signature(sig) == "译文"
     row = store._conn.execute(
         "SELECT updated_ts FROM screenshot_signature_cache WHERE signature = ?",
-        (bytes(sig),),
+        (sig,),
     ).fetchone()
     assert row is not None and int(row[0]) > 1000  # LRU 活性已刷新
     store.close()
@@ -229,40 +247,22 @@ def test_signature_lookup_refreshes_updated_ts(tmp_path):
 
 def test_signature_lookup_persists_after_reopen(tmp_path):
     store = open_store(str(tmp_path))
-    sig = _sig_phase(100, 2)
-    assert store.put_signature(bytes(sig), region_means(sig), "跨会话", None, None, None) is True
+    sig = _digest(102)
+    assert store.put_signature(sig, "跨会话", None, None, None) is True
     store.close()
     reopened = open_store(str(tmp_path))
-    assert reopened.lookup_signature(bytes(sig), region_means(sig)) == "跨会话"
+    assert reopened.lookup_signature(sig) == "跨会话"
     reopened.close()
-
-
-def test_signature_query_limit_truncates_safely(tmp_path, monkeypatch):
-    """细比较候选上限：最旧候选被截断后不命中（漏命中=安全方向），新候选仍命中。"""
-    from renpy_overlay.screenshot import store as store_module
-
-    store = open_store(str(tmp_path))
-    sigs = {k: _sig_phase(100, k) for k in range(5)}
-    for k, sig in sigs.items():
-        assert store.put_signature(bytes(sig), region_means(sig), f"v{k}", None, None, None) is True
-        _set_updated_ts(store, sig, 1000 + k)  # 递增：k4 最新、k0 最旧
-    monkeypatch.setattr(store_module, "SIGNATURE_CACHE_QUERY_LIMIT", 3)
-    assert store.lookup_signature(bytes(sigs[4]), region_means(sigs[4])) == "v4"  # 前三候选可命中
-    assert store.lookup_signature(bytes(sigs[0]), region_means(sigs[0])) is None  # 最旧被截断
-    store.close()
 
 
 def test_signature_prune_cold_random_watermark(tmp_path):
     """水位淘汰：超上限后仅冷端（最旧一半）采样删除，热端条目全部存活。"""
     store = open_store(str(tmp_path))
     store._rng = random.Random(42)  # 固定随机源保证确定性
-    # 基准步长 2：任意两签名互不零超阈命中（同相位 base 差 = 2|d|，|d|≥5 时
-    # ≥10 全超阈；|d|<5 时相位差≠0，异段格差 ≥ 40-2|d| ≥ 32 → 超阈占比 ≥4/6）；
-    # 格值范围 [1, 249] 不溢出
-    sigs = {k: _sig_phase(21 + 2 * k, k) for k in range(105)}
+    sigs = {k: _digest(k) for k in range(105)}
     for k in range(105):
         assert store.put_signature(
-            bytes(sigs[k]), region_means(sigs[k]), f"v{k}", None, None, None, capacity=100
+            sigs[k], f"v{k}", None, None, None, capacity=100
         ) is True
         _set_updated_ts(store, sigs[k], 1000 + k)  # 递增：淘汰顺序稳定可控
     # k=100 写入后 count=101 触发淘汰：删 6 条至水位 95；采样仅在
@@ -276,9 +276,7 @@ def test_signature_prune_cold_random_watermark(tmp_path):
     ).fetchone()[0]
     assert int(survived_cold) == 44  # 冷端 50 条被采样删除 6 条
     assert int(survived_hot) == 55  # 热端（k50..k104）结构性零淘汰
-    assert (
-        store.lookup_signature(bytes(sigs[104]), region_means(sigs[104])) == "v104"
-    )  # 最新条目免疫淘汰且可命中
+    assert store.lookup_signature(sigs[104]) == "v104"  # 最新条目免疫淘汰且可命中
     store.close()
 
 
@@ -286,9 +284,9 @@ def test_signature_store_degraded_short_circuits(tmp_path):
     """降级短路：_broken 后 lookup/put/prune/count 全部安全返回空值。"""
     store = open_store(str(tmp_path))
     store._broken = True  # 白盒置位（真实路径由 sqlite 错误触发）
-    sig = _sig_phase(100, 0)
-    assert store.lookup_signature(bytes(sig), region_means(sig)) is None
-    assert store.put_signature(bytes(sig), region_means(sig), "译文", None, None, None) is False
+    sig = _digest(100)
+    assert store.lookup_signature(sig) is None
+    assert store.put_signature(sig, "译文", None, None, None) is False
     assert store.prune_cold_random(100) == 0
     assert store.signature_cache_count() == -1
     store.close()
