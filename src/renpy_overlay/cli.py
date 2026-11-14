@@ -76,7 +76,9 @@ EPILOG = """\
               空则自动发现首个可用模型，需 vision 多模态能力）/
               remote_cache_persist_enable（遥控器自动化持久化缓存开关，默认
               false；开启后自动化截图翻译跨会话两级命中——内存优先、数据库
-              兜底；命中直接上屏不发 API 也不入历史，零差异画面才命中）/
+              兜底；命中直接上屏不发 API 也不入历史；命中判据按
+              remote_signature_algo 分派——精确哈希为像素全等、感知签名为
+              零超阈格，宁漏命中不误命中）/
               remote_cache_db_size_count（持久化缓存条数上限，默认 40000，
               超限时按冷端随机水位淘汰避免重玩旧章节整段未命中）/
               remote_settle_frames（稳定窗口帧数，默认 3：判变通过后连续 N

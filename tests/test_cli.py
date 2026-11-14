@@ -288,3 +288,19 @@ def test_run_overlay_mode_passes_restart_args(monkeypatch):
 
     assert session._run_overlay_mode() == cli.EXIT_OK
     assert captured["restart_args"] == ["--pid", "1234"]
+
+
+# ---- EPILOG 帮助文案与双算法语义同步 ---------------------------------------------
+
+
+def test_epilog_documents_signature_algo_semantics():
+    """EPILOG「截图配置」段与双算法语义同步:算法键存在、命中判据按算法分派。
+
+    原笼统表述「零差异画面才命中」在感知方案下不准确(实为「零超阈格」),
+    精确方案为「像素全等」——文案随双算法并存(feat/exact-hash-experiment)
+    同步,并钉住防止回退。
+    """
+    assert "remote_signature_algo" in cli.EPILOG
+    assert "像素全等" in cli.EPILOG  # 精确方案命中判据
+    assert "零超阈格" in cli.EPILOG  # 感知方案命中判据
+    assert "零差异画面才命中" not in cli.EPILOG  # 旧笼统表述不回退
