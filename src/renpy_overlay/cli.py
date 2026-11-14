@@ -76,7 +76,9 @@ EPILOG = """\
               空则自动发现首个可用模型，需 vision 多模态能力）/
               remote_cache_persist_enable（遥控器自动化持久化缓存开关，默认
               false；开启后自动化截图翻译跨会话两级命中——内存优先、数据库
-              兜底；命中直接上屏不发 API 也不入历史，零差异画面才命中）/
+              兜底；命中直接上屏不发 API 也不入历史；命中判据按
+              remote_signature_algo 分派——精确哈希为像素全等、感知签名为
+              零超阈格，宁漏命中不误命中）/
               remote_auto_store_enable（自动化截图成功后原图/缩略图是否
               写入 game_screenshot，默认 false 不入库：持久化缓存命中已可
               免 API，签名缓存写入与译文上屏不受影响；每次收尾现取，热重

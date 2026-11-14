@@ -784,9 +784,11 @@ class RemoteAutomationController:
             self._process_change(image, current)
             return
         # 无变化(基准不随无变化的 tick 前移;精确哈希下仅像素完全一致判同,
-        # 任何噪点/动画都算变化——实验核心观测点,原感知签名为 debug 静默);
-        # 实验期升级 INFO:每 tick 均留痕,便于统计判变频率与哈希复现
-        logger.info(
+        # 任何噪点/动画都算变化);
+        # DEBUG 静默(与原感知签名同口径):静止画面每 tick 一条 INFO 会刷屏
+        # (实验期曾升级 INFO 留痕,合并后回归长期运行口径;统计需求可临时
+        # 调级别或 grep DEBUG 足迹)
+        logger.debug(
             "[hash-exp] tick seq=%d change=n api=none %s", self._exp_seq, tag
         )
 
