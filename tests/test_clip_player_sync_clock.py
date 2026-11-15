@@ -81,3 +81,30 @@ class TestPacing:
     def test_wall_clock_monotonic(self):
         assert sc.wall_clock_ms(500, 100.0, 250.0) == 650
         assert sc.wall_clock_ms(500, 100.0, 50.0) == 500  # 时钟回拨钳零推进
+
+
+class TestRendererClock:
+    """渲染主时钟回退基线选择（音频断供致基准失效时的墙钟策略）。
+
+    回归背景：旧实现回退 play 时刻基准——断供期墙钟迅速超前帧 pts，
+    渲染持续弃帧（画面冻结）；跟随最后上屏帧后回退期按实际进度节流。
+    """
+
+    def test_audio_clock_priority(self):
+        assert sc.renderer_clock_ms(1234.0, 5000, 1000.0, 0, 0.0, 2000.0) == 1234
+
+    def test_fallback_follows_last_presented_frame(self):
+        # 时钟失效：墙钟 = 最后上屏帧 pts + 距上屏的流逝
+        assert sc.renderer_clock_ms(None, 5000, 1000.0, 0, 0.0, 1041.5) == 5041
+
+    def test_fallback_before_first_present_uses_play_base(self):
+        # 首帧未上屏：保持 play 基准（初始回退形态）
+        assert sc.renderer_clock_ms(None, None, 0.0, 250, 200.0, 250.0) == 300
+
+    def test_following_baseline_never_runs_ahead(self):
+        # 断供 10s：跟随基线推进 1s（实际渲染进度），而非 play 基准的 10s
+        assert sc.renderer_clock_ms(None, 1000, 10_000.0, 0, 0.0, 20_000.0) == 11_000
+
+    def test_zero_present_wall_falls_back_to_play_base(self):
+        # 上屏时刻未记录（0 初始值）：不可作为基线，退 play 基准
+        assert sc.renderer_clock_ms(None, 5000, 0.0, 100, 0.0, 150.0) == 250
