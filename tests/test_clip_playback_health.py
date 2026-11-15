@@ -32,7 +32,7 @@ from renpy_overlay.video.clip.player.sync_clock import (
 RATE = 48_000
 FRAME_SIZE = 4  # s16 × stereo
 CALLBACK_BYTES = 1024 * FRAME_SIZE  # ≈21.3ms（与 SDL 默认一致）
-CALLBACK_PERIOD_S = CALLBACK_BYTES / (RATE * FRAME_SIZE) / 1000.0
+CALLBACK_PERIOD_S = CALLBACK_BYTES / (RATE * FRAME_SIZE)  # 4096/192000 = 21.3ms
 FPS = 30
 SECONDS = 4
 
