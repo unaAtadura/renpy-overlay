@@ -19,6 +19,13 @@ pts 换算，两侧同一换算函数，衔接误差 ≤1 tick；跨段累计连
 ``pts=None`` 自动时间戳不可靠、``time_base`` 不可赋 None、AVRational
 不支持 int()，均见 git 历史）。
 
+mux 交错策略：重编码/吸附路径的音视频包经双生成器按 dts 时间归并后
+mux（``_mux_interleaved``）。按片段先后整体写流（先全部视频后全部
+音频）会使产物开头出现大段纯视频前置（实测 new.mp4 首音频包在第 26
+包 ≈1.1s 处），播放器 demux 音频滞后越过预填充余量 → 断供 → 音频时钟
+基准重跳 → 渲染弃帧风暴（画面冻结、音频周期性断续）——流级 pts 元数
+据正常，缺陷在包物理布局。
+
 流程（future_*.txt 应用章节）：二次弹窗确认（UI 侧）→「原名new.扩展名」
 同目录落盘；确认后一律执行并清空命令流（UI 侧）。``should_abort`` 供
 后台 worker 响应中断（抛 :class:`ExportAborted`，半成品由调用方清理）。
@@ -31,6 +38,7 @@ pts 换算，两侧同一换算函数，衔接误差 ≤1 tick；跨段累计连
 from __future__ import annotations
 
 import bisect
+import heapq
 import logging
 from dataclasses import dataclass
 from fractions import Fraction
@@ -486,31 +494,40 @@ def export_clips(
                         )
                         if not audio_copy:
                             a_out.layout = "stereo"
-                    sample_counter = 0
-                    for seg in snap_plans:
-                        _abort(should_abort)
-                        _copy_video_range(
-                            src, seg, v_in, out, v_out, fps_frac, emit,
-                            should_abort,
-                        )
-                    if a_in is not None:
-                        # 音频遍历吸附段（seg 与 TrackClip 同字段，duck-type）：
-                        # 与视频完全同区间同轴——吸附起点偏移若仍按模型原始
-                        # timeline 重基音频，音画时间轴错位（实测：开头静音
-                        # 直到吸附偏移累积点才恢复并伴随视频卡顿）
-                        for seg in snap_plans:
-                            _abort(should_abort)
+                    # 音视频独立容器句柄：归并 mux 下两流生成器交替拉取，
+                    # 共享容器会互相踩踏流位置（decoder 前代实测教训）
+                    v_src = av.open(src_path)
+                    a_src = av.open(src_path) if a_out is not None else None
+                    try:
+                        streams = [
+                            (
+                                _as_fraction(v_out.time_base) or Fraction(1, 30),
+                                _iter_copied_video(
+                                    v_src, snap_plans, v_in, v_out, fps_frac,
+                                    emit, should_abort,
+                                ),
+                            )
+                        ]
+                        if a_out is not None:
+                            a_in_src = a_src.streams.audio[0]
                             if audio_copy:
-                                sample_counter = _copy_audio_range(
-                                    src, seg, a_in, a_out, out, emit,
-                                    should_abort, sample_counter,
+                                audio_iter = _iter_copied_audio(
+                                    a_src, snap_plans, a_in_src, a_out,
+                                    emit, should_abort,
                                 )
                             else:
-                                sample_counter = _encode_audio_range(
-                                    src, seg, a_in, a_out, out, emit,
-                                    should_abort, sample_counter,
+                                audio_iter = _iter_encoded_audio(
+                                    a_src, snap_plans, a_out, should_abort,
                                 )
-                        emit(sample_counter // 48, "音频处理完成")
+                            streams.append(
+                                (_as_fraction(a_out.time_base) or Fraction(1, 48_000),
+                                 audio_iter)
+                            )
+                        _mux_interleaved(streams, out)
+                    finally:
+                        v_src.close()
+                        if a_src is not None:
+                            a_src.close()
                 finally:
                     out.close()
                 logger.info("吸附导出完成（零重编码损耗）→ %s", out_path)
@@ -522,6 +539,8 @@ def export_clips(
         # （avcodec_send_packet Invalid data）——已由用户在导出弹窗选择
         # 关键帧吸附（零代损，精度换）或重编码（帧精确）规避
         out = av.open(str(out_path), "w")
+        v_src = None
+        a_src = None
         try:
             v_out = out.add_stream(encoder, rate=fps_frac)
             v_out.width = width
@@ -539,94 +558,132 @@ def export_clips(
             if a_in is not None:
                 a_out = out.add_stream("aac", rate=48_000)
                 a_out.layout = "stereo"
-
-            frame_counter = 0  # 跨段累计帧序（pts 单位 1/fps，拼接连续）
-            sample_counter = 0  # 音频重编码段累计样本序（1/48000）
-            for clip in sorted(clips, key=lambda c: c.timeline_start_ms):
-                _abort(should_abort)
-                frame_counter, sample_counter = _reencode_clip(
-                    src, clip, out, v_out, a_out, fps_frac, emit, should_abort,
-                    frame_counter, sample_counter,
-                )
-                emit(
-                    frame_counter,
-                    f"已完成片段（源区间 {clip.source_start_ms}-{clip.source_end_ms}ms）",
-                )
-            # flush 只能整次导出做一次：编码器 flush 后进入 EOF 态，
-            # 再 send_frame 会报 AVERROR_EOF（实测）
-            for packet in v_out.encode(None):
-                out.mux(packet)
+            # 音视频独立容器句柄（同吸附路径：归并 mux 下生成器交替拉取）
+            v_src = av.open(src_path)
             if a_out is not None:
-                for packet in a_out.encode(None):
-                    out.mux(packet)
+                a_src = av.open(src_path)
+            streams = [
+                (
+                    _as_fraction(v_out.time_base) or Fraction(1, 30),
+                    _iter_reencoded_video(
+                        v_src, clips, v_out, fps_frac, emit, should_abort
+                    ),
+                )
+            ]
+            if a_out is not None:
+                streams.append(
+                    (
+                        Fraction(1, 48_000),
+                        _iter_reencoded_audio(a_src, clips, a_out, should_abort),
+                    )
+                )
+            _mux_interleaved(streams, out)
         finally:
             out.close()
+            if v_src is not None:
+                v_src.close()
+            if a_src is not None:
+                a_src.close()
     logger.info("导出完成：%s（%d 片段）", out_path, len(clips))
     return Path(out_path)
 
 
-def _reencode_clip(
-    src, clip: TrackClip, out, v_out, a_out, fps_frac: Fraction, emit,
-    should_abort, frame_counter: int, sample_counter: int,
-) -> tuple[int, int]:
-    """单片段重编码：视频 seek → 解码（pts 裁剪）→ 帧序时间戳 → 编码；
-    音频重采样 48k 立体声 → 样本序时间戳 → aac。
+def _mux_interleaved(packet_streams, out) -> int:
+    """多流编码包按 dts 媒体时间归并 mux（音视频交错产物）。
 
-    时间戳策略（实测结论）：``pts=None`` 时 PyAV 并不会可靠地自动打时间
-    戳（重复 pts 帧被编码器丢弃，输出只剩 1 帧），``time_base`` 亦不可赋
-    None——故显式按帧序/样本序打时间戳（time_base 用 Fraction），
-    frame_counter/sample_counter 跨片段累计保证拼接时间戳连续。
-    返回更新后的累计计数器。"""
-    import av
+    ``packet_streams``: ``[(time_base, iterator)]``，各流内包 dts 单调。
+    同一时刻视频流优先（heapq.merge 稳定序）；单流直通等价顺序 mux。
+    分阶段写流（先全部视频后全部音频）会让 muxer 交错缓冲被单流独占，
+    产物开头出现纯视频前置（播放断供缺陷根因，见模块 docstring）。
+    返回 mux 总包数。
+    """
 
+    def _keyed(time_base, packets):
+        for packet in packets:
+            ts = packet.dts if packet.dts is not None else packet.pts
+            yield (ts or 0) * float(time_base), packet
+
+    merged = heapq.merge(
+        *(_keyed(tb, it) for tb, it in packet_streams),
+        key=lambda item: item[0],
+    )
+    muxed = 0
+    for _, packet in merged:
+        out.mux(packet)
+        muxed += 1
+    return muxed
+
+
+def _iter_reencoded_video(src, clips, v_out, fps_frac, emit, should_abort):
+    """全部片段的视频重编码包流（生成器；按 dts 序产出）。
+
+    逐片段 seek → 解码（pts 裁剪）→ 帧序时间戳 → 编码；编码器 flush
+    在生成器尾部统一做一次（flush 后 EOF 态，只能整体一次）。
+    """
     # 帧时基 = 精确帧率的倒数（23.976fps → 1001/24000）：round 到整数
     # fps（1/24）会与 muxer 时基（1001/24000）非整除，编码器输出 dts
     # rescale 舍入碰撞（相邻包 dts 相等 → mp4 拒绝，实测 EINVAL）；
     # 精确倒数与 muxer tb 恒等，帧距整除无舍入
     frame_time_base = Fraction(1) / (_as_fraction(fps_frac) or Fraction(30))
     target_fmt = v_out.pix_fmt or "yuv420p"
-    s_ms, e_ms = clip.source_start_ms, clip.source_end_ms
-    start_s = s_ms / 1000.0
     v_in = src.streams.video[0]
-    src.seek(int(start_s / float(v_in.time_base)), stream=v_in, backward=True)
-    for frame in src.decode(v_in):
+    frame_counter = 0
+    for clip in sorted(clips, key=lambda c: c.timeline_start_ms):
         _abort(should_abort)
-        if frame.time is not None and frame.time < start_s - 0.001:
-            continue
-        src_ms = frame.time * 1000 if frame.time is not None else None
-        if src_ms is not None and src_ms >= e_ms:
-            break
-        if frame.format.name != target_fmt:
-            # 10bit 源（Hi10P mkv）等帧格式与编码器目标不一致：PyAV 不会
-            # 自动转换，10bit 帧直喂 8bit x264 产生坏包 → mux EINVAL（实测）
-            frame = frame.reformat(format=target_fmt)
-        frame.pts = frame_counter
-        frame.time_base = frame_time_base
-        frame_counter += 1
-        for packet in v_out.encode(frame):
-            out.mux(packet)
-        emit(frame_counter)
-    # flush 由 export_clips 在全部片段结束后统一做一次
-    if a_out is None:
-        return frame_counter, sample_counter
-    # 音频：重采样 48k 立体声 → 样本序时间戳 → aac
-    a_in = src.streams.audio[0]
+        s_ms, e_ms = clip.source_start_ms, clip.source_end_ms
+        start_s = s_ms / 1000.0
+        src.seek(int(start_s / float(v_in.time_base)), stream=v_in, backward=True)
+        for frame in src.decode(v_in):
+            _abort(should_abort)
+            if frame.time is not None and frame.time < start_s - 0.001:
+                continue
+            src_ms = frame.time * 1000 if frame.time is not None else None
+            if src_ms is not None and src_ms >= e_ms:
+                break
+            if frame.format.name != target_fmt:
+                # 10bit 源（Hi10P mkv）等帧格式与编码器目标不一致：PyAV 不会
+                # 自动转换，10bit 帧直喂 8bit x264 产生坏包 → mux EINVAL（实测）
+                frame = frame.reformat(format=target_fmt)
+            frame.pts = frame_counter
+            frame.time_base = frame_time_base
+            frame_counter += 1
+            for packet in v_out.encode(frame):
+                emit(frame_counter)
+                yield packet
+        emit(
+            frame_counter,
+            f"已完成片段（源区间 {s_ms}-{e_ms}ms）",
+        )
+    for packet in v_out.encode(None):
+        yield packet
+
+
+def _iter_reencoded_audio(src, clips, a_out, should_abort):
+    """全部片段的音频重编码包流（生成器）：重采样 48k 立体声 →
+    样本序时间戳 → aac；尾部统一 flush。"""
+    import av
+
     resampler = av.AudioResampler(format="fltp", layout="stereo", rate=48_000)
-    src.seek(int(start_s / float(a_in.time_base)), stream=a_in, backward=True)
-    for frame in src.decode(a_in):
+    a_in = src.streams.audio[0]
+    sample_counter = 0
+    for clip in sorted(clips, key=lambda c: c.timeline_start_ms):
         _abort(should_abort)
-        if frame.time is not None and frame.time < start_s - 0.001:
-            continue
-        src_ms = frame.time * 1000 if frame.time is not None else None
-        if src_ms is not None and src_ms >= e_ms:
-            break
-        for piece in resampler.resample(frame):
-            piece.pts = sample_counter
-            piece.time_base = Fraction(1, 48_000)
-            sample_counter += piece.samples
-            for packet in a_out.encode(piece):
-                out.mux(packet)
-    return frame_counter, sample_counter
+        s_ms, e_ms = clip.source_start_ms, clip.source_end_ms
+        start_s = s_ms / 1000.0
+        src.seek(int(start_s / float(a_in.time_base)), stream=a_in, backward=True)
+        for frame in src.decode(a_in):
+            _abort(should_abort)
+            if frame.time is not None and frame.time < start_s - 0.001:
+                continue
+            src_ms = frame.time * 1000 if frame.time is not None else None
+            if src_ms is not None and src_ms >= e_ms:
+                break
+            for piece in resampler.resample(frame):
+                piece.pts = sample_counter
+                piece.time_base = Fraction(1, 48_000)
+                sample_counter += piece.samples
+                yield from a_out.encode(piece)
+    yield from a_out.encode(None)
 
 
 def _pts_units(out_ms: int, time_base: Fraction) -> int:
@@ -634,11 +691,11 @@ def _pts_units(out_ms: int, time_base: Fraction) -> int:
     return int(round(out_ms / 1000.0 / float(time_base)))
 
 
-def _copy_video_range(
-    src, seg: _CutSegment, v_in, out, v_out, fps_frac: Fraction,
+def _iter_copied_video(
+    src, segs: list[_CutSegment], v_in, v_out, fps_frac: Fraction,
     emit, should_abort,
-) -> None:
-    """视频子区间 packet 级流拷贝：起点吸附关键帧，终点帧精确。
+):
+    """全部吸附段的视频子区间 packet 流拷贝包流（生成器）。
 
     时间戳策略（实测修正）：pts 按段起点归零（首帧 pts=ts，否则首帧
     pts 会带上 B 帧延迟偏移，实测产物首帧 pts 漂移至源 8.5s 处导致
@@ -648,104 +705,110 @@ def _copy_video_range(
     """
     src_tb = _as_fraction(v_in.time_base)
     out_tb = _as_fraction(v_out.time_base) or Fraction(1, 30)
-    s_ms, e_ms, ts = (
-        seg.src_start_ms, seg.src_end_ms, seg.timeline_start_ms,
-    )
-    copied = 0
-    dts_zero_ms = None  # 段内公共零点 = 段内最小 dts（通常为首包，可为负）；
-    # pts 与 dts 都减去该零点：整体平移使 dts ≥ 0（mp4 拒负 dts，实测
-    # EINVAL）且每包 pts-dts 差保持（B 帧重排语义不变）
-    last_dts_out = None  # 已 mux 包的最大 dts（单调锥制下限，防御性）
-    src.seek(int(s_ms / 1000.0 / float(src_tb)), stream=v_in)
-    for packet in src.demux(v_in):
+    for seg in segs:
         _abort(should_abort)
-        if packet.pts is None or packet.dts is None:
-            continue
-        pts_ms = packet.pts * float(src_tb) * 1000.0
-        dts_ms = packet.dts * float(src_tb) * 1000.0
-        if pts_ms < s_ms - 1:
-            continue  # seek 提前量（关键帧对齐时通常为 0）
-        if pts_ms >= e_ms:
-            break
-        if dts_zero_ms is None:
-            dts_zero_ms = dts_ms  # demux 序单调 → 首包 dts 即段内最小
-        pts_out = _pts_units(ts + (pts_ms - dts_zero_ms), out_tb)
-        dts_out = _pts_units(ts + (dts_ms - dts_zero_ms), out_tb)
-        if last_dts_out is not None and dts_out <= last_dts_out:
-            dts_out = last_dts_out + 1  # 防御性单调（源 dts 已保证，仅兑底）
-        last_dts_out = dts_out
-        packet.pts = pts_out
-        packet.dts = dts_out
-        packet.time_base = out_tb
-        packet.stream = v_out
-        out.mux(packet)
-        copied += 1
-        if copied % 512 == 0:
-            # 进度帧当量：copy 段与 encode 段统一折算（与 total_units 同口径）
-            done_equiv = int((ts + (pts_ms - dts_zero_ms)) * float(fps_frac) / 1000)
-            emit(done_equiv, f"已复制 {copied} 包（流拷贝）")
+        s_ms, e_ms, ts = (
+            seg.src_start_ms, seg.src_end_ms, seg.timeline_start_ms,
+        )
+        copied = 0
+        dts_zero_ms = None  # 段内公共零点 = 段内最小 dts（通常为首包，可为负）；
+        # pts 与 dts 都减去该零点：整体平移使 dts ≥ 0（mp4 拒负 dts，实测
+        # EINVAL）且每包 pts-dts 差保持（B 帧重排语义不变）
+        last_dts_out = None  # 已 mux 包的最大 dts（单调锥制下限，防御性）
+        src.seek(int(s_ms / 1000.0 / float(src_tb)), stream=v_in)
+        for packet in src.demux(v_in):
+            _abort(should_abort)
+            if packet.pts is None or packet.dts is None:
+                continue
+            pts_ms = packet.pts * float(src_tb) * 1000.0
+            dts_ms = packet.dts * float(src_tb) * 1000.0
+            if pts_ms < s_ms - 1:
+                continue  # seek 提前量（关键帧对齐时通常为 0）
+            if pts_ms >= e_ms:
+                break
+            if dts_zero_ms is None:
+                dts_zero_ms = dts_ms  # demux 序单调 → 首包 dts 即段内最小
+            pts_out = _pts_units(ts + (pts_ms - dts_zero_ms), out_tb)
+            dts_out = _pts_units(ts + (dts_ms - dts_zero_ms), out_tb)
+            if last_dts_out is not None and dts_out <= last_dts_out:
+                dts_out = last_dts_out + 1  # 防御性单调（源 dts 已保证，仅兑底）
+            last_dts_out = dts_out
+            packet.pts = pts_out
+            packet.dts = dts_out
+            packet.time_base = out_tb
+            packet.stream = v_out
+            copied += 1
+            if copied % 512 == 0:
+                # 进度帧当量：copy 段与 encode 段统一折算（与 total_units 同口径）
+                done_equiv = int((ts + (pts_ms - dts_zero_ms)) * float(fps_frac) / 1000)
+                emit(done_equiv, f"已复制 {copied} 包（流拷贝）")
+            yield packet
 
 
-def _copy_audio_range(
-    src, clip: TrackClip, a_in, a_out, out, emit, should_abort,
-    sample_counter: int,
-) -> int:
-    """音频片段 packet 级直拷（源 AAC；AAC 帧粒度 ±21ms 边界，无二次编码）。
+def _iter_copied_audio(
+    src, segs: list[_CutSegment], a_in, a_out, emit, should_abort,
+):
+    """全部吸附段的音频 packet 级直拷包流（源 AAC；生成器）。
 
     起点跳过 pts < 片段起点的帧（避免与上一片段输出重叠破坏单调性，
     内容缺口 ≤1 个 AAC 帧约 21ms）；终点止于 pts ≥ 片段终点前。
+    吸附段与视频完全同区间同轴——吸附起点偏移若仍按模型原始 timeline
+    重基音频，音画时间轴错位（实测：开头静音直到吸附偏移累积点才恢复
+    并伴随视频卡顿）。
     """
     src_tb = _as_fraction(a_in.time_base)
     out_tb = _as_fraction(a_out.time_base) or Fraction(1, 48_000)
-    s_ms, e_ms, ts = (
-        clip.source_start_ms, clip.source_end_ms, clip.timeline_start_ms,
-    )
-    src.seek(int(s_ms / 1000.0 / float(src_tb)), stream=a_in)
-    for packet in src.demux(a_in):
+    sample_counter = 0  # AAC 帧样本数累计（仅用于进度当量）
+    for seg in segs:
         _abort(should_abort)
-        pts = packet.pts
-        if pts is None:
-            continue
-        pts_ms = pts * float(src_tb) * 1000.0
-        if pts_ms < s_ms:
-            continue  # 起点 AAC 帧粒度让位：不与上一片段重叠
-        if pts_ms >= e_ms:
-            break
-        base_ms = ts + (pts_ms - s_ms)
-        pts_out = _pts_units(base_ms, out_tb)
-        packet.pts = pts_out
-        packet.dts = pts_out if packet.dts is not None else None
-        packet.time_base = out_tb
-        packet.stream = a_out
-        out.mux(packet)
-        sample_counter += 1024  # AAC 帧样本数（仅用于进度当量）
-        if sample_counter % 4800 == 0:
-            emit(sample_counter // 48)
-    return sample_counter
+        s_ms, e_ms, ts = (
+            seg.src_start_ms, seg.src_end_ms, seg.timeline_start_ms,
+        )
+        src.seek(int(s_ms / 1000.0 / float(src_tb)), stream=a_in)
+        for packet in src.demux(a_in):
+            _abort(should_abort)
+            pts = packet.pts
+            if pts is None:
+                continue
+            pts_ms = pts * float(src_tb) * 1000.0
+            if pts_ms < s_ms:
+                continue  # 起点 AAC 帧粒度让位：不与上一片段重叠
+            if pts_ms >= e_ms:
+                break
+            base_ms = ts + (pts_ms - s_ms)
+            pts_out = _pts_units(base_ms, out_tb)
+            packet.pts = pts_out
+            packet.dts = pts_out if packet.dts is not None else None
+            packet.time_base = out_tb
+            packet.stream = a_out
+            sample_counter += 1024  # AAC 帧样本数（仅用于进度当量）
+            if sample_counter % 4800 == 0:
+                emit(sample_counter // 48)
+            yield packet
+    emit(sample_counter // 48, "音频处理完成")
 
 
-def _encode_audio_range(
-    src, clip: TrackClip, a_in, a_out, out, emit, should_abort,
-    sample_counter: int,
-) -> int:
-    """音频片段重编码：重采样 48k 立体声 → 样本序时间戳 → aac。"""
+def _iter_encoded_audio(src, segs: list[_CutSegment], a_out, should_abort):
+    """吸附段音频重编码包流（生成器）：重采样 48k 立体声 → 样本序时间戳。"""
     import av
 
     resampler = av.AudioResampler(format="fltp", layout="stereo", rate=48_000)
-    s_ms, e_ms = clip.source_start_ms, clip.source_end_ms
-    start_s = s_ms / 1000.0
-    src.seek(int(start_s / float(a_in.time_base)), stream=a_in, backward=True)
-    for frame in src.decode(a_in):
+    a_in = src.streams.audio[0]
+    sample_counter = 0
+    for seg in segs:
         _abort(should_abort)
-        if frame.time is not None and frame.time < start_s - 0.001:
-            continue
-        src_ms = frame.time * 1000 if frame.time is not None else None
-        if src_ms is not None and src_ms >= e_ms:
-            break
-        for piece in resampler.resample(frame):
-            piece.pts = sample_counter
-            piece.time_base = Fraction(1, 48_000)
-            sample_counter += piece.samples
-            for packet in a_out.encode(piece):
-                out.mux(packet)
-    return sample_counter
+        s_ms, e_ms = seg.src_start_ms, seg.src_end_ms
+        start_s = s_ms / 1000.0
+        src.seek(int(start_s / float(a_in.time_base)), stream=a_in, backward=True)
+        for frame in src.decode(a_in):
+            _abort(should_abort)
+            if frame.time is not None and frame.time < start_s - 0.001:
+                continue
+            src_ms = frame.time * 1000 if frame.time is not None else None
+            if src_ms is not None and src_ms >= e_ms:
+                break
+            for piece in resampler.resample(frame):
+                piece.pts = sample_counter
+                piece.time_base = Fraction(1, 48_000)
+                sample_counter += piece.samples
+                yield from a_out.encode(piece)
