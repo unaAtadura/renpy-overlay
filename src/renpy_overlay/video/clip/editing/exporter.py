@@ -24,7 +24,10 @@ mux（``_mux_interleaved``）。按片段先后整体写流（先全部视频后
 音频）会使产物开头出现大段纯视频前置（实测 new.mp4 首音频包在第 26
 包 ≈1.1s 处），播放器 demux 音频滞后越过预填充余量 → 断供 → 音频时钟
 基准重跳 → 渲染弃帧风暴（画面冻结、音频周期性断续）——流级 pts 元数
-据正常，缺陷在包物理布局。
+据正常，缺陷在包物理布局。归并键必须按每包自带的 time_base 换算
+（header 写出前输出流 time_base 未定稿，fallback 会与 23.976fps 等
+非整帧率的实际帧时基错位 ~25%，产物中段残留大区间交错断裂，实测
+crf18 产物 42s 起播放断供——详见 _mux_interleaved docstring）。
 
 流程（future_*.txt 应用章节）：二次弹窗确认（UI 侧）→「原名new.扩展名」
 同目录落盘；确认后一律执行并清空命令流（UI 侧）。``should_abort`` 供
@@ -499,13 +502,10 @@ def export_clips(
                     v_src = av.open(src_path)
                     a_src = av.open(src_path) if a_out is not None else None
                     try:
-                        streams = [
-                            (
-                                _as_fraction(v_out.time_base) or Fraction(1, 30),
-                                _iter_copied_video(
-                                    v_src, snap_plans, v_in, v_out, fps_frac,
-                                    emit, should_abort,
-                                ),
+                        packet_iters = [
+                            _iter_copied_video(
+                                v_src, snap_plans, v_in, v_out, fps_frac,
+                                emit, should_abort,
                             )
                         ]
                         if a_out is not None:
@@ -519,11 +519,8 @@ def export_clips(
                                 audio_iter = _iter_encoded_audio(
                                     a_src, snap_plans, a_out, should_abort,
                                 )
-                            streams.append(
-                                (_as_fraction(a_out.time_base) or Fraction(1, 48_000),
-                                 audio_iter)
-                            )
-                        _mux_interleaved(streams, out)
+                            packet_iters.append(audio_iter)
+                        _mux_interleaved(packet_iters, out)
                     finally:
                         v_src.close()
                         if a_src is not None:
@@ -562,22 +559,16 @@ def export_clips(
             v_src = av.open(src_path)
             if a_out is not None:
                 a_src = av.open(src_path)
-            streams = [
-                (
-                    _as_fraction(v_out.time_base) or Fraction(1, 30),
-                    _iter_reencoded_video(
-                        v_src, clips, v_out, fps_frac, emit, should_abort
-                    ),
+            packet_iters = [
+                _iter_reencoded_video(
+                    v_src, clips, v_out, fps_frac, emit, should_abort
                 )
             ]
             if a_out is not None:
-                streams.append(
-                    (
-                        Fraction(1, 48_000),
-                        _iter_reencoded_audio(a_src, clips, a_out, should_abort),
-                    )
+                packet_iters.append(
+                    _iter_reencoded_audio(a_src, clips, a_out, should_abort)
                 )
-            _mux_interleaved(streams, out)
+            _mux_interleaved(packet_iters, out)
         finally:
             out.close()
             if v_src is not None:
@@ -588,28 +579,38 @@ def export_clips(
     return Path(out_path)
 
 
-def _mux_interleaved(packet_streams, out) -> int:
+def _mux_interleaved(packet_iters, out) -> int:
     """多流编码包按 dts 媒体时间归并 mux（音视频交错产物）。
 
-    ``packet_streams``: ``[(time_base, iterator)]``，各流内包 dts 单调。
-    同一时刻视频流优先（heapq.merge 稳定序）；单流直通等价顺序 mux。
-    分阶段写流（先全部视频后全部音频）会让 muxer 交错缓冲被单流独占，
-    产物开头出现纯视频前置（播放断供缺陷根因，见模块 docstring）。
-    返回 mux 总包数。
+    ``packet_iters``: 各流包生成器（流内包 dts 单调）。归并键按**每包
+    自带的 ``packet.time_base``** 换算为秒——严禁用输出流的 time_base：
+    header 写出前 ``v_out.time_base`` 未定稿（fallback 1/30 而重编码
+    帧时基是 1/23.976），键整体偏小 ~25%，音视频在归并中系统性错位
+    （实测输出序最大滞后 19.8s，muxer 纠错后产物仍从 ~42s 起残留
+    1124 个包的交错断裂，播放到该区间即断供→时钟重跳→弃帧停滞）。
+    吸附路径正常正因 copy 包 time_base 与键自洽——本修复使重编码路径
+    同样自洽。
+
+    同一时刻视频流优先（heapq.merge 稳定序）；分阶段写流（先全部
+    视频后全部音频）会让 muxer 交错缓冲被单流独占，产物开头出现
+    纯视频前置（同见模块 docstring）。返回 mux 总包数。
+
+    写入用 ``mux_one``：喂入已全局按 dts 有序，无需 muxer 再缓冲。
     """
 
-    def _keyed(time_base, packets):
+    def _keyed(packets):
         for packet in packets:
             ts = packet.dts if packet.dts is not None else packet.pts
-            yield (ts or 0) * float(time_base), packet
+            tb = packet.time_base or Fraction(1, 30)
+            yield (ts or 0) * float(tb), packet
 
     merged = heapq.merge(
-        *(_keyed(tb, it) for tb, it in packet_streams),
+        *(_keyed(it) for it in packet_iters),
         key=lambda item: item[0],
     )
     muxed = 0
     for _, packet in merged:
-        out.mux(packet)
+        out.mux_one(packet)
         muxed += 1
     return muxed
 

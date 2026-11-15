@@ -505,11 +505,12 @@ def _make_av_media(tmp_path, *, seconds=SECONDS, rate=RATE, gop=False) -> str:
     v.height = 64
     v.pix_fmt = "yuv420p"
     if gop:
-        v.gop_size = rate
+        v.gop_size = int(float(rate))  # 帧粒度 keyint（Fraction rate 下向上取）
     a = container.add_stream("aac", rate=48_000)
     a.layout = "stereo"
-    samples_per_frame = 48_000 // rate  # 1600 @ 30fps
-    for _ in range(rate * seconds):
+    samples_per_frame = 48_000 // rate  # 1600 @ 30fps；2002 @ 23.976fps
+    total_frames = int(rate * seconds)
+    for _ in range(total_frames):
         for packet in v.encode(av.VideoFrame(64, 64, "yuv420p")):
             container.mux(packet)
         frame = av.AudioFrame(format="fltp", layout="stereo", samples=samples_per_frame)
@@ -558,6 +559,40 @@ class TestInterleavedMux:
             audio = c.streams.audio
             assert audio, "导出产物丢失音频流"
             assert c.duration is not None
+
+    def test_reencode_full_file_interleave_ntsc_rate(self, tmp_path):
+        """23.976fps 源全文件交错回归（时基错位缺陷）。
+
+        缺陷背景（实测 new-crf18.mp4）：归并键用输出流 time_base，
+        header 写出前未定稿回退 1/30，而重编码帧时基是 1/23.976——
+        键整体偏小 ~25%，音视频在归并中系统性错位，muxer 纠错后产物
+        仍从 ~42s 起残留 1124 个包的交错断裂（滞后最大 1229ms），
+        播放到该区间即断供 → 时钟重跳 → 弃帧停滞。修复后归并键按
+        每包自带 time_base 换算，全文件滞后应恒在帧级水平。
+
+        23.976fps 是触发器：30fps 下 fallback 1/30 恰好正确，缺陷
+        不可见（既有合成媒体未覆盖的原因）。
+        """
+        from fractions import Fraction
+
+        rate = Fraction(24_000, 1_001)  # 23.976
+        src = _make_av_media(tmp_path, rate=rate)
+        out = tmp_path / "out_ntsc.mp4"
+        export_clips([TrackClip(1, src, 2_000, 4_000, 0)], out)
+        with av.open(str(out)) as c:
+            last_a = None
+            worst = 0.0
+            for packet in c.demux():
+                if packet.pts is None:
+                    continue
+                ms = packet.pts * float(packet.stream.time_base) * 1000
+                if packet.stream.type == "audio":
+                    last_a = ms
+                elif last_a is not None:
+                    worst = max(worst, abs(ms - last_a))
+        assert worst <= 500, (
+            f"全文件音视最大滞后 {worst:.0f}ms（>500ms 即归并时基错位复发）"
+        )
 
     def test_snap_interleaves(self, tmp_path):
         src = _make_av_media(tmp_path, gop=True)
