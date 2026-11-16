@@ -6,6 +6,8 @@
 """
 
 import io
+import threading
+import time
 import wave as wave_module
 from pathlib import Path
 
@@ -248,15 +250,25 @@ class TestCollectSentences:
         _FakeAsrClient.pending = []
         _FakeAsrClient.pending_error = None
 
-    def _collect(self, wav=None, is_stopped=None, on_progress=None):
+    def _collect(
+        self,
+        wav=None,
+        is_stopped=None,
+        on_progress=None,
+        sleep_fn=None,
+        finish_poll_s=None,
+        client_factory=None,
+    ):
         return collect_sentences(
             wav if wav is not None else _make_wav(1.0),
             base_url="https://asr.example/compatible-mode/v1",
             api_key="sk",
             model="fun-asr-realtime-2026-02-28",
-            client_factory=_FakeAsrClient,
+            client_factory=client_factory or _FakeAsrClient,
             on_progress=on_progress,
             is_stopped=is_stopped,
+            sleep_fn=sleep_fn,
+            finish_poll_s=finish_poll_s,
         )
 
     def test_collects_sentences_in_order(self):
@@ -290,12 +302,74 @@ class TestCollectSentences:
         with pytest.raises(RuntimeError, match="配额不足"):
             self._collect()
 
-    def test_progress_reports_seconds(self):
-        calls: list[tuple[float, float]] = []
-        self._collect(on_progress=lambda sent, total: calls.append((sent, total)))
+    def test_progress_reports_seconds_and_sentence_count(self):
+        _FakeAsrClient.pending = [AsrSentence(0, 100, "x")]
+        calls: list[tuple[float, float, int]] = []
+        self._collect(on_progress=lambda sent, total, n: calls.append((sent, total, n)))
         assert calls
         assert calls[-1][0] == pytest.approx(1.0)
         assert calls[-1][1] == pytest.approx(1.0)
+        assert calls[-1][2] == 1  # 心跳携带已识别句数
+
+    def test_feed_paced_by_realtime_factor(self):
+        # 倍速节奏喂入：1s 音频 / 5× → 每片等待约 0.04s（防服务端积压，
+        # 停止请求始终能在分片间隔内被检查）
+        sleeps: list[float] = []
+        sentences, stopped = self._collect(sleep_fn=sleeps.append)
+        assert (sentences, stopped) == ([], False)
+        assert len(sleeps) == 5
+        assert sleeps[0] == pytest.approx(0.04, abs=0.02)
+        assert sleeps[-1] == pytest.approx(0.20, abs=0.05)
+
+    def test_finish_wait_heartbeat_then_abandon_within_two_seconds(self):
+        # 收尾 stop 阻塞期间：等待心跳持续上报（sent==total 区分「请求
+        # 在途等待」）；停止请求在轮询粒度内放弃收尾（≤2 秒）
+        release = threading.Event()
+        stops = {"n": 0}
+
+        class _StuckStopClient(_FakeAsrClient):
+            def stop(self):
+                stops["n"] += 1
+                release.wait(2.0)
+
+        _FakeAsrClient.pending = [AsrSentence(0, 100, "x")]
+        state = {"checks": 0}
+
+        def stop_after_ten():
+            state["checks"] += 1
+            return state["checks"] > 10
+
+        heartbeats: list[tuple[float, float, int]] = []
+        started = time.monotonic()
+        sentences, stopped = collect_sentences(
+            _make_wav(1.0),
+            base_url="u",
+            api_key="k",
+            model="m",
+            client_factory=_StuckStopClient,
+            on_progress=lambda sent, total, n: heartbeats.append((sent, total, n)),
+            is_stopped=stop_after_ten,
+            finish_poll_s=0.05,
+        )
+        elapsed = time.monotonic() - started
+        release.set()
+        assert (sentences, stopped) == ([], True)
+        assert stops["n"] == 1  # 收尾 stop 在看门狗线程执行
+        assert elapsed < 2.0  # 停止响应目标 ≤2 秒
+        waiting = [h for h in heartbeats if abs(h[0] - 1.0) < 1e-6 and abs(h[1] - 1.0) < 1e-6]
+        assert waiting  # 等待识别服务返回阶段的心跳已上报
+        assert all(h[2] == 1 for h in waiting)
+
+    def test_start_failure_raises_readable(self):
+        class _FailStart:
+            def __init__(self, base_url, api_key, model):
+                pass
+
+            def start(self):
+                raise RuntimeError("websocket handshake timeout")
+
+        with pytest.raises(RuntimeError, match="语音识别连接失败"):
+            self._collect(client_factory=_FailStart)
 
 
 # ---------------------------------------------------------------------------
@@ -484,7 +558,7 @@ class TestRunOneClick:
         )
         assert written == 2
         assert any("识别完成" in line for line in stages)
-        assert notes[-1] == (2, 2, "已翻译并落盘")
+        assert notes[-1] == (2, 2, "已写入 2 行")  # done/total 均为句子数，note 带行数
         text = Path(sub).read_text(encoding="utf-8")
         assert text.count("[Events]") == 1  # 头段一次
         entries = parse_ass(text)
@@ -492,18 +566,29 @@ class TestRunOneClick:
         assert entries[0].text_zh == "hello world"
         assert entries[0].text_src == "hello world"  # 双语原文与中文对应
 
-    def test_empty_recognition_raises(self, tmp_path):
+    def test_empty_recognition_raises_with_header_only_file(self, tmp_path):
+        sub = str(tmp_path / "video.ass")
         with pytest.raises(RuntimeError, match="未识别到语音内容"):
             self._run(tmp_path, sentences=[])
+        # 早期落盘：字幕头已可见（不再“零落盘”）
+        text = Path(sub).read_text(encoding="utf-8")
+        assert text.startswith(ASS_HEADER)
+        assert parse_ass(text) == []
 
-    def test_asr_interrupted_writes_nothing(self, tmp_path):
-        sub, written = self._run(tmp_path, stopped_asr=True)
+    def test_asr_interrupted_keeps_header_only_file(self, tmp_path):
+        stages: list[str] = []
+        sub, written = self._run(tmp_path, stopped_asr=True, stage=stages.append)
         assert written == 0
-        assert not Path(sub).exists()
+        assert any("识别阶段" in line for line in stages)  # 中断有明确说明
+        text = Path(sub).read_text(encoding="utf-8")
+        assert text.startswith(ASS_HEADER)
+        assert parse_ass(text) == []
 
-    def test_extract_failure_raises(self, tmp_path):
+    def test_extract_failure_raises_without_file(self, tmp_path):
+        sub = str(tmp_path / "video.ass")
         with pytest.raises(RuntimeError, match="音频提取失败"):
             self._run(tmp_path, extract=None)
+        assert not Path(sub).exists()  # 提取失败：尚未到建文件阶段
 
     def test_translation_interrupt_keeps_written(self, tmp_path):
         sentences = [AsrSentence(i * 2000, i * 2000 + 1500, f"s{i}") for i in range(12)]

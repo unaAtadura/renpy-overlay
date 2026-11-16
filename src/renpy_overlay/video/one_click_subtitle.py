@@ -43,6 +43,7 @@ from __future__ import annotations
 import io
 import logging
 import re
+import threading
 import time
 import wave
 from dataclasses import dataclass
@@ -99,8 +100,16 @@ TRANSLATE_BATCH_SIZE = 10
 CHUNK_MS = 200
 #: 识别采样率（与 asr_rt.TARGET_SR 一致：16kHz PCM16）
 ASR_SAMPLE_RATE = 16000
-#: ASR 阶段进度行最小间隔（秒，墙钟节流：避免逐分片刷日志）
-ASR_STAGE_INTERVAL_S = 5.0
+#: ASR 阶段进度行最小间隔（秒，墙钟节流：全程心跳不超过该间隔）
+ASR_STAGE_INTERVAL_S = 4.5
+#: 喂入节奏倍速（相对音频实时）：流式 LLM-ASR 服务端处理速率实测约 8×
+#: 实时（105s 音频收尾 flush 12.9s），5× 供给不会积压；若一次性泵入
+#: 长音频，收尾 stop() 内部 join 会阻塞等服务端转写完全部积压（实测
+#: 1501s 音频无进度卡住 91s+）。倍速喂入后喂入循环全程可停止（每片
+#: 检查一次），收尾积压有界、stop 秒级完成。
+FEED_REALTIME_FACTOR = 5.0
+#: 收尾等待轮询粒度（秒）：等待识别服务返回期间的心跳/停止检查间隔
+FINISH_WAIT_INTERVAL_S = 1.0
 
 #: 每片帧数（16kHz × 200ms = 3200 帧 PCM16）
 CHUNK_FRAMES = ASR_SAMPLE_RATE * CHUNK_MS // 1000
@@ -383,13 +392,12 @@ class DashscopeSentenceClient:
                 text = str(sentence.get("text") or "").strip()
                 if not text:
                     return
-                outer.sentences.append(
-                    AsrSentence(
-                        begin_ms=int(sentence.get("begin_time") or 0),
-                        end_ms=int(sentence.get("end_time") or 0),
-                        text=text,
-                    )
-                )
+                begin_ms = int(sentence.get("begin_time") or 0)
+                end_ms = int(sentence.get("end_time") or 0)
+                # 可观测性：ASR 原始句子与时间戳落日志（诊断识别质量/
+                # 判定漏句的必要观测点，见 2026-11-16 一键字幕诊断）
+                logger.info("ASR 原始句子：%d-%dms %s", begin_ms, end_ms, text[:80])
+                outer.sentences.append(AsrSentence(begin_ms=begin_ms, end_ms=end_ms, text=text))
 
             def on_error(self, result) -> None:
                 outer.error = str(
@@ -412,8 +420,11 @@ class DashscopeSentenceClient:
         )
 
     def start(self) -> None:
-        """开启流式识别任务。"""
-        self._recognition.start()
+        """开启流式识别任务；连接失败/服务端拒绝包装为可读 RuntimeError。"""
+        try:
+            self._recognition.start()
+        except Exception as exc:  # 建连超时/鉴权拒绝/任务创建失败等
+            raise RuntimeError(f"语音识别连接失败：{exc}") from exc
 
     def send(self, pcm: bytes) -> None:
         """送入一片 PCM16 音频。"""
@@ -436,27 +447,57 @@ def collect_sentences(
     client_factory=None,
     on_progress=None,
     is_stopped=None,
+    sleep_fn=None,
+    finish_poll_s: float | None = None,
 ) -> tuple[list[AsrSentence], bool]:
     """整段 wav → 句子列表；返回 ``(句子, 是否被中断)``。
 
     标准库 ``wave`` 解析 PCM16 帧并按 :data:`CHUNK_FRAMES`（约 200ms）
-    分片喂入，逐片检查 ``is_stopped``（协作式中断）；喂完 ``stop()``
-    等尾部 flush。识别服务错误抛 :class:`RuntimeError`。
-    ``client_factory`` 仅供离线测试注入替身。
+    分片，以 :data:`FEED_REALTIME_FACTOR` 倍速节奏喂入（流式模型按
+    实时量级供给，避免服务端积压；与一次性泵入相比，停止请求始终能在
+    分片间隔内被检查），逐片经 ``on_progress(sent_s, total_s,
+    sentence_count)`` 上报心跳。喂完后收尾（SDK ``stop()`` 内部 join
+    接收线程、等服务端 flush 剩余结果，耗时不可控）放到看门狗线程执
+    行：本线程每 :data:`FINISH_WAIT_INTERVAL_S` 秒轮询一次，期间继续
+    上报「等待识别服务返回」心跳并检查 ``is_stopped``——停止请求在
+    两个轮询周期内放弃收尾直接返回中断（目标 ≤2 秒），SDK 收尾在后台
+    守护线程自行完成。识别服务错误（含连接失败）抛 :class:`RuntimeError`。
+    ``client_factory``/``sleep_fn``/``finish_poll_s`` 仅供离线测试注入。
     """
     if is_stopped is not None and is_stopped():
         return [], True
     factory = client_factory or DashscopeSentenceClient
     client = factory(base_url, api_key, model)
-    client.start()
+    try:
+        client.start()
+    except Exception as exc:
+        raise RuntimeError(f"语音识别连接失败：{exc}") from exc
     stopped = False
+    abandoned = False
+    total_s = 0.0
+    poll_s = FINISH_WAIT_INTERVAL_S if finish_poll_s is None else finish_poll_s
+    sleep = sleep_fn or time.sleep
+    sentences_of = lambda: len(getattr(client, "sentences", []) or [])  # noqa: E731
+    finish_done = threading.Event()
+
+    def _finish() -> None:
+        # SDK stop() 内部 join 接收线程（等服务端 flush），耗时不可控；
+        # 放守护线程执行，主流程最多轮询等待，放弃后后台自行收尾
+        try:
+            client.stop()
+        finally:
+            finish_done.set()
+
     try:
         with wave.open(io.BytesIO(wav_bytes), "rb") as reader:
             rate = reader.getframerate() or ASR_SAMPLE_RATE
             bytes_per_frame = max(1, reader.getsampwidth() * reader.getnchannels())
             total_frames = reader.getnframes()
             total_s = total_frames / rate if rate else 0.0
+            chunk_seconds = CHUNK_MS / 1000.0 / FEED_REALTIME_FACTOR
+            feed_started = time.monotonic()
             sent_frames = 0
+            chunk_index = 0
             while True:
                 if is_stopped is not None and is_stopped():
                     stopped = True
@@ -465,12 +506,27 @@ def collect_sentences(
                 if not chunk:
                     break
                 client.send(chunk)
+                chunk_index += 1
+                # 倍速节奏：按目标时刻推进，避免 sleep 漂移累计
+                delay = feed_started + chunk_index * chunk_seconds - time.monotonic()
+                if delay > 0:
+                    sleep(delay)
                 sent_frames += len(chunk) // bytes_per_frame
                 if on_progress is not None and total_s > 0:
-                    on_progress(min(sent_frames / rate, total_s), total_s)
-    finally:
-        client.stop()
-    if stopped:
+                    on_progress(min(sent_frames / rate, total_s), total_s, sentences_of())
+        # 收尾阶段：喂入结束（含停止）后统一走看门狗 stop，等待期间
+        # 持续心跳 + 停止检查（stopped=True 时首次轮询即放弃，≤2s）
+        threading.Thread(target=_finish, name="one-click-asr-finish", daemon=True).start()
+        while not finish_done.wait(poll_s):
+            if is_stopped is not None and is_stopped():
+                abandoned = True  # 放弃等待：SDK 收尾在后台守护线程自行完成
+                break
+            if on_progress is not None and total_s > 0:
+                on_progress(total_s, total_s, sentences_of())
+    except BaseException:
+        client.stop()  # 异常路径兜底关闭会话（罕见路径，允许阻塞）
+        raise
+    if stopped or abandoned:
         return [], True
     error = getattr(client, "error", None)
     if error:
@@ -619,10 +675,14 @@ def run_one_click(
     """一键字幕主流程，返回已写入条数。
 
     ``translate_fn``/``asr_collector``/``extract_fn`` 仅供离线测试注入；
-    ``stage(line)`` 上报阶段进度行、``progress(done, total, note)`` 上报
-    落盘进度（worker 分别桥接到日志面板的两类信号）。中断保留已落盘
-    内容；音频提取失败/空识别结果抛 :class:`RuntimeError`；翻译/写入
-    失败抛 :class:`OneClickSubtitleError`（携带已写入条数）。
+    ``stage(line)`` 上报阶段进度行（含喂入/等待收尾心跳，间隔不超过
+    :data:`ASR_STAGE_INTERVAL_S`）、``progress(done, total, note)`` 上报
+    翻译进度（done/total 均为句子数，note 附带已写行数）——worker 分别
+    桥接到日志面板的两类信号。字幕文件在音频提取成功后立即创建并写入
+    ASS 头（中断/异常时文件与日志全程可见，不再“零落盘”）；翻译逐批
+    追加 + flush，中断保留已写内容；音频提取失败/空识别结果抛
+    :class:`RuntimeError`；翻译/写入失败抛 :class:`OneClickSubtitleError`
+    （携带已写入条数）。
     """
     stopped = is_stopped or (lambda: False)
     emit_stage = stage or (lambda line: None)
@@ -634,39 +694,60 @@ def run_one_click(
     if wav is None:
         raise RuntimeError("一键字幕失败：音频提取失败（无音轨或解码失败）")
 
-    # 2) 时间戳 ASR（asr_rt 三键不回退；中断/空结果分别明确处理）
-    asr_base_url, asr_model, asr_api_key = resolve_asr_rt_options(config)
-    collector = asr_collector or collect_sentences
-    last_stage = {"monotonic": 0.0}
-
-    def _on_asr_progress(sent_s: float, total_s: float) -> None:
-        now = time.monotonic()
-        if now - last_stage["monotonic"] >= ASR_STAGE_INTERVAL_S:
-            last_stage["monotonic"] = now
-            emit_stage(f"一键字幕：ASR 识别中 {sent_s:.0f}/{total_s:.0f} 秒")
-
-    emit_stage(f"一键字幕：开始识别（音频 {max(1, duration_ms) / 1000.0:.0f} 秒）")
-    sentences, asr_stopped = collector(
-        wav,
-        base_url=asr_base_url,
-        api_key=asr_api_key,
-        model=asr_model,
-        on_progress=_on_asr_progress,
-        is_stopped=stopped,
-    )
-    if asr_stopped:
-        emit_stage("一键字幕已中断（识别阶段），未生成字幕文件")
-        return 0
-    if not sentences:
-        raise RuntimeError("一键字幕失败：未识别到语音内容")
-    emit_stage(f"一键字幕：识别完成，共 {len(sentences)} 句，开始翻译")
-
-    # 3) 分组批量翻译 + 逐批编排落盘（flush 中断保留；批末行不越句尾防跨批重叠）
-    total = len(sentences)
-    written = 0
-    header_done = False
+    # 2) 早期创建字幕文件并写入 ASS 头：中断/异常时文件与日志全程可见
     try:
-        with open(subtitle_path, "a", encoding="utf-8") as sub_file:
+        sub_file = open(subtitle_path, "a", encoding="utf-8")
+    except OSError as exc:
+        raise OneClickSubtitleError(f"字幕文件创建失败：{exc}", 0) from exc
+    written = 0
+    translated = 0
+    try:
+        sub_file.write(ASS_HEADER)  # 头段一次（文件已由调用方清空）
+        sub_file.flush()
+
+        # 3) 时间戳 ASR（asr_rt 三键不回退；中断/空结果分别明确处理）
+        asr_base_url, asr_model, asr_api_key = resolve_asr_rt_options(config)
+        collector = asr_collector or collect_sentences
+        stage_state = {"monotonic": 0.0, "start": time.monotonic()}
+
+        def _on_asr_progress(sent_s: float, total_s: float, sentence_count: int) -> None:
+            now = time.monotonic()
+            if now - stage_state["monotonic"] < ASR_STAGE_INTERVAL_S:
+                return
+            stage_state["monotonic"] = now
+            elapsed = now - stage_state["start"]
+            if sent_s < total_s:
+                emit_stage(
+                    f"一键字幕：ASR 识别中 {sent_s:.0f}/{total_s:.0f} 秒"
+                    f"（已识别 {sentence_count} 句，已用时 {elapsed:.0f} 秒）"
+                )
+            else:
+                # 已送完全部音频、等待服务端返回剩余结果：与「无进展」
+                # 区分开，让用户能判断任务存活
+                emit_stage(
+                    f"一键字幕：等待识别服务返回（已送 {total_s:.0f} 秒，"
+                    f"已识别 {sentence_count} 句，已用时 {elapsed:.0f} 秒）"
+                )
+
+        emit_stage(f"一键字幕：开始识别（音频 {max(1, duration_ms) / 1000.0:.0f} 秒）")
+        sentences, asr_stopped = collector(
+            wav,
+            base_url=asr_base_url,
+            api_key=asr_api_key,
+            model=asr_model,
+            on_progress=_on_asr_progress,
+            is_stopped=stopped,
+        )
+        if asr_stopped:
+            emit_stage("一键字幕已中断（识别阶段），字幕文件仅含字幕头、未写入条目")
+            return 0
+        if not sentences:
+            raise RuntimeError("一键字幕失败：未识别到语音内容（字幕文件仅含字幕头）")
+        emit_stage(f"一键字幕：识别完成，共 {len(sentences)} 句，开始翻译")
+
+        # 4) 分组批量翻译 + 逐批编排落盘（flush 中断保留；批末行不越句尾防跨批重叠）
+        total = len(sentences)
+        try:
             batches = iter_translate_batches(
                 [s.text for s in sentences],
                 base_url=config.api_base_url,
@@ -682,22 +763,22 @@ def run_one_click(
                 plans = build_sentence_plans(sentences[offset : offset + len(group_texts)], lines)
                 last_batch = offset + len(group_texts) >= total
                 entries = plan_subtitle_entries(plans, tail_free=last_batch)
-                if entries and not header_done:
-                    sub_file.write(ASS_HEADER)  # 头段一次（文件已由调用方清空）
-                    header_done = True
                 for entry in entries:
                     sub_file.write(build_ass_dialogue(entry))
                 sub_file.flush()  # 逐批落盘（中断保留）
+                translated += len(group_texts)
                 written += len(entries)
-                emit_progress(written, total, "已翻译并落盘")
-    except TranslationError as exc:
-        # EndpointUnavailable 是 TranslationError 子类，一并收敛
-        raise OneClickSubtitleError(str(exc), written) from exc
+                emit_progress(translated, total, f"已写入 {written} 行")
+        except TranslationError as exc:
+            # EndpointUnavailable 是 TranslationError 子类，一并收敛
+            raise OneClickSubtitleError(str(exc), written) from exc
+        if stopped():
+            emit_progress(translated, total, f"已中断，保留已落盘 {written} 条")
+        return written
     except OSError as exc:
         raise OneClickSubtitleError(f"字幕文件写入失败：{exc}", written) from exc
-    if stopped():
-        emit_progress(written, total, "已中断，保留已落盘内容")
-    return written
+    finally:
+        sub_file.close()
 
 
 # ---------------------------------------------------------------------------
