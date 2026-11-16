@@ -17,6 +17,7 @@ from renpy_overlay.translator import TranslationError
 from renpy_overlay.video.clip.editing.interfaces import ClipSegment
 from renpy_overlay.video.clip.editing.subtitle import (
     ASS_HEADER,
+    SubtitleEntry,
     build_ass,
     entries_to_segments,
     parse_ass,
@@ -30,9 +31,11 @@ from renpy_overlay.video.one_click_subtitle import (
     SentencePlan,
     collect_sentences,
     count_chars,
+    format_mmss,
     iter_translate_batches,
     parse_batch_reply,
     plan_subtitle_entries,
+    read_resume_point,
     run_one_click,
     split_src_aligned,
     split_zh_lines,
@@ -49,6 +52,11 @@ def _make_wav(seconds: float = 1.0, rate: int = 16000) -> bytes:
         writer.setframerate(rate)
         writer.writeframes(b"\x00\x00" * int(rate * seconds))
     return buf.getvalue()
+
+
+def _write_ass(path: str, entries: list[SubtitleEntry]) -> None:
+    """写入完整 ASS 文件（模拟上一次中断后遗留的字幕）。"""
+    Path(path).write_text(build_ass(entries), encoding="utf-8")
 
 
 class _FakeAsrClient:
@@ -372,6 +380,35 @@ class TestCollectSentences:
             self._collect(client_factory=_FailStart)
 
 
+class TestReadResumePoint:
+    def test_missing_file(self, tmp_path):
+        assert read_resume_point(str(tmp_path / "a.ass")) == (False, 0, 0)
+
+    def test_header_only(self, tmp_path):
+        p = tmp_path / "a.ass"
+        p.write_text(ASS_HEADER, encoding="utf-8")
+        assert read_resume_point(str(p)) == (True, 0, 0)  # 从头识别但不重写头
+
+    def test_entries_resume_at_max_end(self, tmp_path):
+        p = tmp_path / "a.ass"
+        p.write_text(
+            build_ass([SubtitleEntry(5000, 8000, "乙", "b"), SubtitleEntry(1000, 4000, "甲", "a")]),
+            encoding="utf-8",
+        )
+        assert read_resume_point(str(p)) == (True, 8000, 2)  # 最大结束时间，非文件顺序
+
+    def test_corrupted_text_parses_as_empty(self, tmp_path):
+        p = tmp_path / "a.ass"
+        p.write_text("这不是 ASS 内容\n随便几行\n", encoding="utf-8")
+        assert read_resume_point(str(p)) == (True, 0, 0)
+
+    def test_format_mmss(self):
+        assert format_mmss(0) == "00:00"
+        assert format_mmss(8000) == "00:08"
+        assert format_mmss(65_430) == "01:05"
+        assert format_mmss(-5) == "00:00"
+
+
 # ---------------------------------------------------------------------------
 # 批量翻译协议
 # ---------------------------------------------------------------------------
@@ -589,6 +626,93 @@ class TestRunOneClick:
         with pytest.raises(RuntimeError, match="音频提取失败"):
             self._run(tmp_path, extract=None)
         assert not Path(sub).exists()  # 提取失败：尚未到建文件阶段
+
+    def test_resume_from_existing_subtitle(self, tmp_path):
+        sub = str(tmp_path / "video.ass")
+        _write_ass(
+            sub,
+            [SubtitleEntry(1000, 4000, "甲", "a"), SubtitleEntry(5000, 8000, "乙", "b")],
+        )
+        sentences = [
+            AsrSentence(0, 3000, "dup"),  # 平移后 5000-8000：与已有重叠 → 丢弃
+            AsrSentence(3000, 6000, "new"),  # 平移后 8000-11000：新句 → 保留
+        ]
+        extract_calls: list[dict] = []
+        stages: list[str] = []
+        written = run_one_click(
+            video_path="video.mp4",
+            duration_ms=10000,
+            subtitle_path=sub,
+            config=_FakeConfig(),
+            translate_fn=_protocol_translate,
+            asr_collector=lambda wav, **kwargs: (list(sentences), False),
+            extract_fn=(lambda **kwargs: extract_calls.append(kwargs) or b"wav"),
+            stage=stages.append,
+        )
+        assert written == 1  # 重叠句被去重，只新增新句
+        assert extract_calls[0]["start_s"] == pytest.approx(5.0)  # 8000 - 回溯 3000
+        assert extract_calls[0]["end_s"] == pytest.approx(10.0)
+        text = Path(sub).read_text(encoding="utf-8")
+        assert text.count("[Events]") == 1  # 续做不重复写头
+        entries = parse_ass(text)
+        assert len(entries) == 3  # 2 条旧 + 1 条新
+        assert entries[-1].text_zh == "new"
+        assert (entries[-1].start_ms, entries[-1].end_ms) == (8000, 13000)
+        assert any("续做起点 00:08" in line for line in stages)
+        assert any("累计共 3 条" in line for line in stages)
+
+    def test_resume_overlap_only_writes_nothing_new(self, tmp_path):
+        sub = str(tmp_path / "video.ass")
+        _write_ass(sub, [SubtitleEntry(1000, 4000, "甲", "a")])
+        stages: list[str] = []
+        written = run_one_click(
+            video_path="video.mp4",
+            duration_ms=10000,
+            subtitle_path=sub,
+            config=_FakeConfig(),
+            translate_fn=_protocol_translate,
+            asr_collector=lambda wav, **kwargs: ([AsrSentence(0, 3000, "dup")], False),
+            extract_fn=(lambda **kwargs: b"wav"),
+            stage=stages.append,
+        )
+        assert written == 0
+        assert any("未产生新句" in line for line in stages)  # 回溯段与已有字幕重叠
+        text = Path(sub).read_text(encoding="utf-8")
+        assert len(parse_ass(text)) == 1  # 原有条目不动
+        assert text.count("[Events]") == 1  # 不重复写头
+
+    def test_resume_point_beyond_duration_raises(self, tmp_path):
+        sub = str(tmp_path / "video.ass")
+        _write_ass(sub, [SubtitleEntry(9000, 12000, "尾", "t")])
+        with pytest.raises(RuntimeError, match="已不早于音频总时长"):
+            run_one_click(
+                video_path="video.mp4",
+                duration_ms=10000,
+                subtitle_path=sub,
+                config=_FakeConfig(),
+                translate_fn=_protocol_translate,
+                asr_collector=lambda wav, **kwargs: ([], False),
+                extract_fn=(lambda **kwargs: b"wav"),
+            )
+        assert len(parse_ass(Path(sub).read_text(encoding="utf-8"))) == 1  # 文件未被破坏
+
+    def test_empty_existing_file_gets_header(self, tmp_path):
+        sub = str(tmp_path / "video.ass")
+        Path(sub).write_text("", encoding="utf-8")
+        written = run_one_click(
+            video_path="video.mp4",
+            duration_ms=10000,
+            subtitle_path=sub,
+            config=_FakeConfig(),
+            translate_fn=_protocol_translate,
+            asr_collector=lambda wav, **kwargs: ([AsrSentence(0, 2000, "hello world")], False),
+            extract_fn=(lambda **kwargs: b"wav"),
+        )
+        assert written == 1
+        text = Path(sub).read_text(encoding="utf-8")
+        assert text.startswith(ASS_HEADER)  # 空文件：补写头
+        assert text.count("[Events]") == 1
+        assert len(parse_ass(text)) == 1
 
     def test_translation_interrupt_keeps_written(self, tmp_path):
         sentences = [AsrSentence(i * 2000, i * 2000 + 1500, f"s{i}") for i in range(12)]

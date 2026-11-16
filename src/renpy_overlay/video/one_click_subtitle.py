@@ -47,6 +47,7 @@ import threading
 import time
 import wave
 from dataclasses import dataclass
+from pathlib import Path
 
 from PyQt6.QtCore import QThread, pyqtSignal
 
@@ -57,6 +58,7 @@ from .clip.editing.subtitle import (
     ASS_HEADER,
     SubtitleEntry,
     build_ass_dialogue,
+    parse_ass,
 )
 
 logger = logging.getLogger("renpy_overlay.video.one_click_subtitle")
@@ -67,20 +69,25 @@ __all__ = [
     "AsrSentence",
     "CHUNK_MS",
     "DashscopeSentenceClient",
+    "FEED_REALTIME_FACTOR",
+    "FINISH_WAIT_INTERVAL_S",
     "MAX_DISPLAY_MS",
     "MAX_LINE_CHARS",
     "MIN_DISPLAY_MS",
     "OneClickSubtitleError",
     "OneClickSubtitleWorker",
+    "RESUME_OVERLAP_S",
     "SUBTITLE_ZH_SYSTEM_PROMPT",
     "SentencePlan",
     "TRANSLATE_BATCH_SIZE",
     "build_sentence_plans",
     "collect_sentences",
     "count_chars",
+    "format_mmss",
     "iter_translate_batches",
     "parse_batch_reply",
     "plan_subtitle_entries",
+    "read_resume_point",
     "run_one_click",
     "split_src_aligned",
     "split_zh_lines",
@@ -110,6 +117,10 @@ ASR_STAGE_INTERVAL_S = 4.5
 FEED_REALTIME_FACTOR = 5.0
 #: 收尾等待轮询粒度（秒）：等待识别服务返回期间的心跳/停止检查间隔
 FINISH_WAIT_INTERVAL_S = 1.0
+#: 断点续做向前回溯秒数：从已有字幕末尾向前回溯重识别，覆盖被中断半句
+#: 的尾部上下文（流式 ASR 从句中起喂会漏句首音节；典型语速 5–7 字/秒
+#: 下 3s 覆盖约半句到一句；长句场景可增大到 5s，见文档已知限制）
+RESUME_OVERLAP_S = 3.0
 
 #: 每片帧数（16kHz × 200ms = 3200 帧 PCM16）
 CHUNK_FRAMES = ASR_SAMPLE_RATE * CHUNK_MS // 1000
@@ -659,6 +670,32 @@ def iter_translate_batches(
 # ---------------------------------------------------------------------------
 
 
+def format_mmss(ms: int) -> str:
+    """毫秒 → ``mm:ss``（日志可核对显示）。"""
+    total = max(0, int(ms)) // 1000
+    return f"{total // 60:02d}:{total % 60:02d}"
+
+
+def read_resume_point(subtitle_path: str) -> tuple[bool, int, int]:
+    """读取断点续做状态：返回 ``(文件是否存在, 续做起点毫秒, 已有条目数)``。
+
+    续做起点 = 已有条目的**最大结束时间**（句末时间对齐，非文件顺序）。
+    文件不存在 → ``(False, 0, 0)``（全新制作）；文件存在但解析为 0 条
+    （仅字幕头/损坏）→ ``(True, 0, 0)``（从头识别但**不重写头**）；读
+    取失败抛 :class:`OneClickSubtitleError`（调用方提示后中止）。
+    """
+    path = Path(subtitle_path)
+    if not path.is_file():
+        return False, 0, 0
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise OneClickSubtitleError(f"读取已有字幕失败：{exc}") from exc
+    entries = parse_ass(text)
+    resume_end = max((entry.end_ms for entry in entries), default=0)
+    return True, max(0, resume_end), len(entries)
+
+
 def run_one_click(
     *,
     video_path: str,
@@ -678,23 +715,45 @@ def run_one_click(
     ``stage(line)`` 上报阶段进度行（含喂入/等待收尾心跳，间隔不超过
     :data:`ASR_STAGE_INTERVAL_S`）、``progress(done, total, note)`` 上报
     翻译进度（done/total 均为句子数，note 附带已写行数）——worker 分别
-    桥接到日志面板的两类信号。字幕文件在音频提取成功后立即创建并写入
-    ASS 头（中断/异常时文件与日志全程可见，不再“零落盘”）；翻译逐批
-    追加 + flush，中断保留已写内容；音频提取失败/空识别结果抛
-    :class:`RuntimeError`；翻译/写入失败抛 :class:`OneClickSubtitleError`
-    （携带已写入条数）。
+    桥接到日志面板的两类信号。
+
+    **断点续做**：同名字幕文件已存在时（:func:`read_resume_point`），
+    从其最大结束时间向前回溯 :data:`RESUME_OVERLAP_S` 秒截取音轨重识
+    别（流式 ASR 从句中起喂会漏句首音节，回溯覆盖被中断半句的尾部上
+    下文）；识别句子时间戳平移到绝对时间轴后，丢弃 ``end <= 续做起
+    点`` 的重叠句（句末时间对齐去重——落盘的都是句末完整句，被中断的
+    半句从未落盘、其真实起点不早于边界，回溯窗口保证其被完整重识别）；
+    头段仅在全新（无文件/空文件）时写入，续做不重复追加已有条目。
+
+    字幕文件在音频提取成功后即创建/打开并按需写入 ASS 头（中断/异常
+    时文件与日志全程可见）；翻译逐批追加 + flush，中断保留已写内容；
+    提取失败抛 :class:`RuntimeError`（不建文件）；空识别/续做起点越界
+    抛 :class:`RuntimeError`；翻译/写入/读已有字幕失败抛
+    :class:`OneClickSubtitleError`（携带已写入条数）。
     """
     stopped = is_stopped or (lambda: False)
     emit_stage = stage or (lambda line: None)
     emit_progress = progress or (lambda done, total, note: None)
     extract = extract_fn or extract_wav
 
-    # 1) 整段音轨（16k 单声道 wav；失败/空输出 None）
-    wav = extract(video_path=video_path, start_s=0.0, end_s=max(1, duration_ms) / 1000.0)
+    # 1) 断点续做检测：已有字幕文件则从其末尾回溯重识别（不重复写头/条目）
+    file_exists, resume_end_ms, resume_count = read_resume_point(subtitle_path)
+    total_s_all = max(1, duration_ms) / 1000.0
+    if file_exists and resume_end_ms >= max(1, duration_ms):
+        raise RuntimeError(
+            f"一键字幕失败：续做起点（{format_mmss(resume_end_ms)}）已不早于音频"
+            f"总时长（{format_mmss(duration_ms)}），无可续做内容；"
+            f"如需从头重做请删除同名字幕文件"
+        )
+    resume_start_ms = max(0, resume_end_ms - int(RESUME_OVERLAP_S * 1000)) if file_exists else 0
+
+    # 2) 截取本轮识别区间的音轨（16k 单声道 wav；失败/空输出 None）
+    wav = extract(video_path=video_path, start_s=resume_start_ms / 1000.0, end_s=total_s_all)
     if wav is None:
         raise RuntimeError("一键字幕失败：音频提取失败（无音轨或解码失败）")
 
-    # 2) 早期创建字幕文件并写入 ASS 头：中断/异常时文件与日志全程可见
+    # 3) 早期打开字幕文件：头仅在全新（无文件/空文件）时写入，续做不重复
+    header_needed = (not file_exists) or Path(subtitle_path).stat().st_size == 0
     try:
         sub_file = open(subtitle_path, "a", encoding="utf-8")
     except OSError as exc:
@@ -702,10 +761,11 @@ def run_one_click(
     written = 0
     translated = 0
     try:
-        sub_file.write(ASS_HEADER)  # 头段一次（文件已由调用方清空）
-        sub_file.flush()
+        if header_needed:
+            sub_file.write(ASS_HEADER)  # 头段一次（续做时文件已含头，不重复）
+            sub_file.flush()
 
-        # 3) 时间戳 ASR（asr_rt 三键不回退；中断/空结果分别明确处理）
+        # 4) 时间戳 ASR（asr_rt 三键不回退；中断/空结果分别明确处理）
         asr_base_url, asr_model, asr_api_key = resolve_asr_rt_options(config)
         collector = asr_collector or collect_sentences
         stage_state = {"monotonic": 0.0, "start": time.monotonic()}
@@ -729,7 +789,12 @@ def run_one_click(
                     f"已识别 {sentence_count} 句，已用时 {elapsed:.0f} 秒）"
                 )
 
-        emit_stage(f"一键字幕：开始识别（音频 {max(1, duration_ms) / 1000.0:.0f} 秒）")
+        if file_exists:
+            emit_stage(
+                f"一键字幕：检测到已有字幕 {resume_count} 条，"
+                f"续做起点 {format_mmss(resume_end_ms)}（向前回溯 {RESUME_OVERLAP_S:.0f} 秒）"
+            )
+        emit_stage(f"一键字幕：开始识别（音频 {total_s_all:.0f} 秒）")
         sentences, asr_stopped = collector(
             wav,
             base_url=asr_base_url,
@@ -739,13 +804,32 @@ def run_one_click(
             is_stopped=stopped,
         )
         if asr_stopped:
-            emit_stage("一键字幕已中断（识别阶段），字幕文件仅含字幕头、未写入条目")
+            emit_stage(f"一键字幕已中断（识别阶段），已保留 {resume_count} 条（本次未新增条目）")
             return 0
         if not sentences:
-            raise RuntimeError("一键字幕失败：未识别到语音内容（字幕文件仅含字幕头）")
-        emit_stage(f"一键字幕：识别完成，共 {len(sentences)} 句，开始翻译")
+            scope = "续做起点之后的剩余音频" if file_exists else "音频"
+            raise RuntimeError(f"一键字幕失败：{scope}未识别到语音内容")
+        # 续做：识别句时间戳平移到绝对时间轴，再按句末时间对齐去重——
+        # 丢弃 end <= 续做起点的重叠句（回溯段重识别的旧内容），保留
+        # 被中断半句之后的完整新句（其真实起点不早于边界，回溯窗口已
+        # 保证其被完整重识别，不会漏句首）
+        if resume_start_ms:
+            sentences = [
+                AsrSentence(
+                    begin_ms=s.begin_ms + resume_start_ms,
+                    end_ms=s.end_ms + resume_start_ms,
+                    text=s.text,
+                )
+                for s in sentences
+            ]
+        if file_exists:
+            sentences = [s for s in sentences if s.end_ms > resume_end_ms]
+            if not sentences:
+                emit_stage("一键字幕：续做区间未产生新句（回溯段与已有字幕重叠）")
+                return 0
+        emit_stage(f"一键字幕：识别完成，本次 {len(sentences)} 句，开始翻译")
 
-        # 4) 分组批量翻译 + 逐批编排落盘（flush 中断保留；批末行不越句尾防跨批重叠）
+        # 5) 分组批量翻译 + 逐批编排落盘（flush 中断保留；批末行不越句尾防跨批重叠）
         total = len(sentences)
         try:
             batches = iter_translate_batches(
@@ -773,7 +857,13 @@ def run_one_click(
             # EndpointUnavailable 是 TranslationError 子类，一并收敛
             raise OneClickSubtitleError(str(exc), written) from exc
         if stopped():
-            emit_progress(translated, total, f"已中断，保留已落盘 {written} 条")
+            emit_progress(
+                translated,
+                total,
+                f"已中断，保留已落盘 {written} 条（累计 {resume_count + written} 条）",
+            )
+        else:
+            emit_stage(f"一键字幕：本次新增 {written} 条，累计共 {resume_count + written} 条")
         return written
     except OSError as exc:
         raise OneClickSubtitleError(f"字幕文件写入失败：{exc}", written) from exc
