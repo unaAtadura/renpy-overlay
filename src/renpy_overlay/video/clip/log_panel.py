@@ -186,8 +186,7 @@ class LogPanel(QWidget):
     def _update_toggle_tip(self) -> None:
         if self.is_debug_visible():
             self._toggle.setToolTip(
-                "当前：完整调试模式（DEBUG 及以上，含诊断通道）\n"
-                "点击切回简洁模式（任务进度恒可见）"
+                "当前：完整调试模式（DEBUG 及以上，含诊断通道）\n点击切回简洁模式（任务进度恒可见）"
             )
         else:
             self._toggle.setToolTip(

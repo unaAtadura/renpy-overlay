@@ -180,9 +180,7 @@ class _SubtitleWorker(QThread):
                         )
                         break
                     total = len(self._segments)
-                    seg_label = (
-                        f"切片 {index}/{total} [{seg.start_ms}-{seg.end_ms}ms]"
-                    )
+                    seg_label = f"切片 {index}/{total} [{seg.start_ms}-{seg.end_ms}ms]"
                     wav = extract_wav(
                         video_path=self._video_path,
                         start_s=seg.start_ms / 1000.0,
@@ -200,9 +198,7 @@ class _SubtitleWorker(QThread):
                         reasoning_effort=self._config.reasoning_effort,
                     )
                     # 阶段进度（INFO 无心跳标记）：ASR 慢时也能看到切片推进
-                    self.entry_progress.emit(
-                        done, total, f"{seg_label} ASR 完成，翻译中"
-                    )
+                    self.entry_progress.emit(done, total, f"{seg_label} ASR 完成，翻译中")
                     zh_text = translate_text(
                         src_text,
                         base_url=self._config.api_base_url,
@@ -212,15 +208,11 @@ class _SubtitleWorker(QThread):
                         enable_thinking=self._config.enable_thinking,
                         reasoning_effort=self._config.reasoning_effort,
                     )
-                    entry = SubtitleEntry(
-                        seg.start_ms, seg.end_ms, zh_text, src_text
-                    )
+                    entry = SubtitleEntry(seg.start_ms, seg.end_ms, zh_text, src_text)
                     sub_file.write(build_ass_dialogue(entry))
                     sub_file.flush()  # 逐条落盘（中断保留）
                     done += 1
-                    self.entry_progress.emit(
-                        done, total, f"{seg_label} ASR+翻译完成，已落盘"
-                    )
+                    self.entry_progress.emit(done, total, f"{seg_label} ASR+翻译完成，已落盘")
         except (TranslationError, RuntimeError) as exc:
             # EndpointUnavailable 是 TranslationError 子类，一并收敛
             self.failed.emit(f"{exc}（已落盘 {done} 条）")
@@ -276,12 +268,9 @@ class _ExportDialog(QDialog):
             "关键帧吸附（无损流拷贝；切口边界将对齐关键帧，可能偏移 ≤半个 GOP）"
         )
         layout.addWidget(self._radio_snap)
-        layout.addWidget(
-            QLabel("确认后将清空命令流（不可再退回）。")
-        )
+        layout.addWidget(QLabel("确认后将清空命令流（不可再退回）。"))
         buttons = QDialogButtonBox(
-            QDialogButtonBox.StandardButton.Ok
-            | QDialogButtonBox.StandardButton.Cancel
+            QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel
         )
         buttons.button(QDialogButtonBox.StandardButton.Ok).setText("应用")
         buttons.button(QDialogButtonBox.StandardButton.Cancel).setText("取消")
@@ -308,8 +297,12 @@ class _ExportWorker(QThread):
     PROGRESS_INTERVAL_S = 0.5
 
     def __init__(
-        self, clips, out_path: str, *,
-        mode: str = "reencode", crf: int | None = None,
+        self,
+        clips,
+        out_path: str,
+        *,
+        mode: str = "reencode",
+        crf: int | None = None,
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -496,7 +489,11 @@ class EditorWindow(QMainWindow):
             ("join", "合并 c", self._join_all),
             ("undo", "退回 C-z", self._undo_once),
             ("mark", "标记切片 f", self._mark_clip),
-            ("prev_frame", "上一帧 C-←", lambda: self._pane._seek_by(-frame_duration_ms(self._fps))),
+            (
+                "prev_frame",
+                "上一帧 C-←",
+                lambda: self._pane._seek_by(-frame_duration_ms(self._fps)),
+            ),
             ("next_frame", "下一帧 C-→", lambda: self._pane._seek_by(frame_duration_ms(self._fps))),
             ("make_subtitles", "制作字幕", self._make_subtitles),
             ("one_click_subtitles", "一键字幕", self._one_click_subtitles),
@@ -533,7 +530,9 @@ class EditorWindow(QMainWindow):
         # 资源 → 播放
         self._resource_panel.load_requested.connect(self._load_video)
         # 渲染器生命周期
-        self._pane.canvas_shown.connect(lambda: self._attach_renderer(self._pane.canvas().native_hwnd()))
+        self._pane.canvas_shown.connect(
+            lambda: self._attach_renderer(self._pane.canvas().native_hwnd())
+        )
         # 时间轴/声波图 → seek（复用 pane 节流链路；timeline 传序列时间）
         self._timeline.seek_requested.connect(self._seek_timeline)
         self._waveform.seek_requested.connect(self._seek_source)
@@ -586,9 +585,7 @@ class EditorWindow(QMainWindow):
 
     def _on_waveform_ready(self, wave) -> None:
         if wave is None:
-            self._log_panel.append_warning(
-                "声波图不可用（无音频轨或解码失败）", category="播放"
-            )
+            self._log_panel.append_warning("声波图不可用（无音频轨或解码失败）", category="播放")
             return
         self._audio_duration_ms = wave.duration_ms  # 音轨实际时长（一键字幕送识别用）
         self._waveform.set_waveform(wave)
@@ -676,9 +673,7 @@ class EditorWindow(QMainWindow):
                     geo = self._renderer.fullscreen_geometry
                     self._subtitle.configure_window(geo[2], geo[3])
                     self._subtitle.update_position(self._player.position())
-                logger.info(
-                    "进入全屏播放（SDL 独立窗口；Esc 退出 / 空格播放暂停 / ←→ 步进）"
-                )
+                logger.info("进入全屏播放（SDL 独立窗口；Esc 退出 / 空格播放暂停 / ←→ 步进）")
             else:
                 self._fullscreen_kind = None
                 logger.error("SDL 全屏窗口创建失败，投递嵌入画布回滚")
@@ -809,9 +804,7 @@ class EditorWindow(QMainWindow):
         self._build_fullscreen_subtitle()  # 每次进入全屏按当前视频重新加载
         fullscreen = FullscreenPlayer(self._player, subtitle=self._subtitle)
         fullscreen.exit_requested.connect(self._exit_fullscreen)
-        fullscreen.seek_requested.connect(
-            lambda delta: self._pane._seek_by(delta)
-        )
+        fullscreen.seek_requested.connect(lambda delta: self._pane._seek_by(delta))
         self._fullscreen = fullscreen
         fullscreen.showFullScreen()  # Windows 下 Frameless+FullScreen 组合
         # 用 show() 可能不置前（实测未见全屏窗口）——显式全屏 + 置前激活
@@ -1029,21 +1022,15 @@ class EditorWindow(QMainWindow):
             self._subtitle_worker.isRunning()
         ):
             self._subtitle_worker.stop()  # 制作中再次点击：停止制作
-            self._log_panel.append_info(
-                "正在停止字幕制作（保留已落盘内容）…", category="字幕"
-            )
+            self._log_panel.append_info("正在停止字幕制作（保留已落盘内容）…", category="字幕")
             return
         segments = self._markers.segments()
         if not segments:
-            self._log_panel.append_info(
-                "制作字幕无效：尚无切片标记（按 f 标记）", category="字幕"
-            )
+            self._log_panel.append_info("制作字幕无效：尚无切片标记（按 f 标记）", category="字幕")
             return
         video_path = self._pane.current_video_path()
         if video_path is None:
-            self._log_panel.append_info(
-                "制作字幕无效：未打开视频", category="字幕"
-            )
+            self._log_panel.append_info("制作字幕无效：未打开视频", category="字幕")
             return
         cfg = self._config
         # ASR 三键经回退链解析（空值跟随主链路）后与翻译主链路一并校验
@@ -1059,9 +1046,7 @@ class EditorWindow(QMainWindow):
         if sub_path.exists():  # 制作前删除同名字幕，无法删除则中止
             try:
                 sub_path.unlink()
-                self._log_panel.append_info(
-                    f"已删除旧字幕文件：{subtitle_path}", category="字幕"
-                )
+                self._log_panel.append_info(f"已删除旧字幕文件：{subtitle_path}", category="字幕")
             except OSError as exc:
                 self._log_panel.append_error(
                     f"旧字幕删除失败，中止制作（{subtitle_path}）：{exc}",
@@ -1109,15 +1094,11 @@ class EditorWindow(QMainWindow):
         worker = getattr(self, "_oneclick_worker", None)
         if worker is not None and worker.isRunning():
             worker.stop()  # 制作中再次点击：停止制作
-            self._log_panel.append_info(
-                "正在停止一键字幕（保留已落盘内容）…", category="字幕"
-            )
+            self._log_panel.append_info("正在停止一键字幕（保留已落盘内容）…", category="字幕")
             return
         video_path = self._pane.current_video_path()
         if video_path is None:
-            self._log_panel.append_info(
-                "一键字幕无效：未打开视频", category="字幕"
-            )
+            self._log_panel.append_info("一键字幕无效：未打开视频", category="字幕")
             return
         # 送识别时长取音轨实际时长（上轮诊断采纳项）：容器时长可能是视
         # 频流时长，音轨更长时按视频时长截取会漏掉尾部音频（实测全番
@@ -1125,9 +1106,7 @@ class EditorWindow(QMainWindow):
         audio_ms = self._audio_duration_ms or 0
         duration_ms = max(self._model.total_duration_ms(), audio_ms)
         if duration_ms <= 0:
-            self._log_panel.append_warning(
-                "一键字幕无效：视频时长未知", category="字幕"
-            )
+            self._log_panel.append_warning("一键字幕无效：视频时长未知", category="字幕")
             return
         if not DASHSCOPE_AVAILABLE:
             self._log_panel.append_warning(
@@ -1151,8 +1130,7 @@ class EditorWindow(QMainWindow):
             state = read_cache_state(cache_path_for(subtitle_path))
         except OneClickSubtitleError as exc:
             self._log_panel.append_error(
-                f"一键字幕识别缓存读取失败，中止（{exc}）；"
-                f"如需从头重做请手动删除该缓存文件",
+                f"一键字幕识别缓存读取失败，中止（{exc}）；如需从头重做请手动删除该缓存文件",
                 category="字幕",
             )
             return
@@ -1163,8 +1141,7 @@ class EditorWindow(QMainWindow):
             self._log_panel.append_warning(line, category="字幕")
         if not matched:
             self._log_panel.append_error(
-                f"识别缓存与本轮视频信息不一致（{mismatch_reason}），"
-                f"将备份旧缓存后从头识别",
+                f"识别缓存与本轮视频信息不一致（{mismatch_reason}），将备份旧缓存后从头识别",
                 category="字幕",
             )
         if Path(subtitle_path).is_file():
@@ -1187,8 +1164,7 @@ class EditorWindow(QMainWindow):
             return
         elif state.exists and state.complete:
             resume_hint = (
-                f"识别缓存完整（{state.sentence_count} 句），将跳过识别直接生成字幕。\n"
-                f"{redo_hint}"
+                f"识别缓存完整（{state.sentence_count} 句），将跳过识别直接生成字幕。\n{redo_hint}"
             )
         elif state.exists:
             resume_hint = (
@@ -1231,9 +1207,7 @@ class EditorWindow(QMainWindow):
         worker.finished.connect(lambda: setattr(self, "_oneclick_worker", None))
         self._oneclick_worker = worker
         worker.start()
-        self._log_panel.append_info(
-            f"一键字幕已启动：整段视频 → {subtitle_path}", category="字幕"
-        )
+        self._log_panel.append_info(f"一键字幕已启动：整段视频 → {subtitle_path}", category="字幕")
 
     def _on_oneclick_stage(self, line: str) -> None:
         self._log_panel.append_progress(line, category="字幕")
@@ -1253,9 +1227,7 @@ class EditorWindow(QMainWindow):
         self._log_panel.append_error(f"一键字幕失败：{msg}", category="字幕")
 
     def _on_subtitle_progress(self, done: int, total: int, note: str) -> None:
-        self._log_panel.append_progress(
-            f"字幕进度：{done} / {total} {note}", category="字幕"
-        )
+        self._log_panel.append_progress(f"字幕进度：{done} / {total} {note}", category="字幕")
 
     def _on_subtitle_done(self, count: int) -> None:
         self._log_panel.append_success(
@@ -1297,9 +1269,7 @@ class EditorWindow(QMainWindow):
         worker = getattr(self, "_export_worker", None)
         if worker is not None and worker.isRunning():
             worker.stop()  # 导出中再次点击：中断导出（半成品自动清理）
-            self._log_panel.append_info(
-                "正在中断导出（半成品文件将清理）…", category="导出"
-            )
+            self._log_panel.append_info("正在中断导出（半成品文件将清理）…", category="导出")
             return
         out_path = default_export_path(clips[0].source_path)
         # 导出前预估（需求 1/4）：失败仅告警不阻塞
@@ -1315,13 +1285,9 @@ class EditorWindow(QMainWindow):
             )
             estimate_line = f"预计导出文件大小：{est_mb:.2f} MB"
         else:
-            self._log_panel.append_warning(
-                f"导出大小预估不可用：{reason}", category="导出"
-            )
+            self._log_panel.append_warning(f"导出大小预估不可用：{reason}", category="导出")
             estimate_line = "大小预估不可用"
-        dialog = _ExportDialog(
-            len(clips), total_duration_s, str(out_path), estimate_line, self
-        )
+        dialog = _ExportDialog(len(clips), total_duration_s, str(out_path), estimate_line, self)
         if dialog.exec() != QDialog.DialogCode.Accepted:
             self._log_panel.append_info("应用已取消", category="导出")
             return
@@ -1332,9 +1298,7 @@ class EditorWindow(QMainWindow):
                 category="导出",
             )
         else:
-            self._log_panel.append_info(
-                f"导出策略：重编码（帧精确，CRF={crf}）", category="导出"
-            )
+            self._log_panel.append_info(f"导出策略：重编码（帧精确，CRF={crf}）", category="导出")
         # 生命周期同上：不设 parent + finished→deleteLater 自回收（回收
         # 方式变更，导出交互行为不变）
         worker = _ExportWorker(clips, str(out_path), mode=mode, crf=crf)
@@ -1375,11 +1339,7 @@ class EditorWindow(QMainWindow):
             error_pct = (actual_bytes - estimate.bytes_estimate) / estimate.bytes_estimate * 100
             # 码率法按源平均码率外推：片段实际内容码率与源均值差异大时误差
             # 可能超半（低运动片段重编码码率远低于源平均），提示仅供参考
-            hint = (
-                "（源码率与片段实际内容差异较大，估算仅供参考）"
-                if abs(error_pct) > 50
-                else ""
-            )
+            hint = "（源码率与片段实际内容差异较大，估算仅供参考）" if abs(error_pct) > 50 else ""
             self._log_panel.append_success(
                 f"导出完成：实际大小 {actual_mb:.2f} MB，预计大小 {est_mb:.2f} MB，"
                 f"误差 {error_pct:.1f}%（{estimate.method}）{hint} → {out_path}",
@@ -1391,9 +1351,7 @@ class EditorWindow(QMainWindow):
                 category="导出",
             )
         else:
-            self._log_panel.append_success(
-                f"导出完成 → {out_path}", category="导出"
-            )
+            self._log_panel.append_success(f"导出完成 → {out_path}", category="导出")
         self._undo_stack.clear()  # 二次确认后一律清空命令流（不检查是否剪辑过）
 
     # ---- 生命周期 ---------------------------------------------------------------

@@ -95,9 +95,7 @@ def clamp_volume(value: int) -> int:
     return max(0, min(100, int(value)))
 
 
-def next_match(
-    row_texts: list[tuple[str, str]], query: str, start: int, forward: bool
-) -> int:
+def next_match(row_texts: list[tuple[str, str]], query: str, start: int, forward: bool) -> int:
     """查找下一个匹配行索引（纯函数，便于离线单测；与翻译历史同口径）。
 
     部分文字匹配：任一数据列归一化后**包含**查询词即命中（不区分大小写，
@@ -178,10 +176,7 @@ class _AsrTableModel(QAbstractTableModel):
                 return None
             # 部分文字匹配（任一数据列包含查询词）：注意 in 对生成器是相等
             # 成员测试（识曲历史的整格精确匹配语义），部分匹配必须 any(子串)
-            if any(
-                self._query in normalize(cell)
-                for cell in (format_duration(duration), text)
-            ):
+            if any(self._query in normalize(cell) for cell in (format_duration(duration), text)):
                 return MATCH_COLOR
             return None
         if role not in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.EditRole):
@@ -271,9 +266,7 @@ class _TextCopyTableView(QTableView):
         if model is None:
             return
         texts: list[str] = []
-        for index in sorted(
-            self.selectionModel().selectedIndexes(), key=lambda i: i.row()
-        ):
+        for index in sorted(self.selectionModel().selectedIndexes(), key=lambda i: i.row()):
             if index.column() == TEXT_COLUMN:
                 text = str(model.data(index) or "")
                 if text:
@@ -418,9 +411,7 @@ class AsrHistoryWindow(QWidget):
 
     def refresh(self) -> None:
         """从数据库重建表格内容（每次打开/删除/新识别入库后调用）。"""
-        playing_id = (
-            self._model.row_id_at(self._playing_row) if self._playing_row >= 0 else None
-        )
+        playing_id = self._model.row_id_at(self._playing_row) if self._playing_row >= 0 else None
         self._stop_playback()
         records = self._store.entries() if self._store is not None else []
         self._model.set_records(records)
@@ -493,7 +484,9 @@ class AsrHistoryWindow(QWidget):
             self._stop_playback()  # 再点当前行：停止并恢复时长显示
             return
         asr_id = self._model.row_id_at(row)
-        blob = self._store.audio(asr_id) if (self._store is not None and asr_id is not None) else None
+        blob = (
+            self._store.audio(asr_id) if (self._store is not None and asr_id is not None) else None
+        )
         if not blob:
             logger.warning("读取音频失败（asr_id=%s），忽略播放请求", asr_id)
             return

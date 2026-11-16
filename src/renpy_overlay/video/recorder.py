@@ -111,9 +111,7 @@ def default_geometry(screen=None) -> tuple[int, int, int, int]:
     if screen is None:  # pragma: no cover - 无显示环境兜底
         return (0, 0, 1920, 1080)
     geo = screen.geometry()
-    return physical_geometry(
-        geo.x(), geo.y(), geo.width(), geo.height(), screen.devicePixelRatio()
-    )
+    return physical_geometry(geo.x(), geo.y(), geo.width(), geo.height(), screen.devicePixelRatio())
 
 
 class VideoRecorder(QObject):
@@ -284,9 +282,7 @@ class VideoRecorder(QObject):
         if thread is not None and thread.is_alive():
             thread.join(timeout=5.0)
             if thread.is_alive():  # pragma: no cover - 编码异常挂死兜底
-                logger.error(
-                    "录屏线程未在 5s 内退出，放弃等待（mkv 已写数据仍可被 remux）"
-                )
+                logger.error("录屏线程未在 5s 内退出，放弃等待（mkv 已写数据仍可被 remux）")
         self._capture_thread = None
         self._finish_recording(aborted=False)
 
@@ -386,9 +382,7 @@ class VideoRecorder(QObject):
         匹配；正常路径的最终产物仍是 .mp4（同 Stem 的 .mp4 不存在，因为
         封装失败）。
         """
-        fallback_path = (
-            self._final_path.with_suffix(".mkv") if self._final_path else None
-        )
+        fallback_path = self._final_path.with_suffix(".mkv") if self._final_path else None
         logger.warning("视频封装失败，保留中间容器为最终产物：%s", fallback_path)
         try:
             if self._tmp_video is not None and fallback_path is not None:

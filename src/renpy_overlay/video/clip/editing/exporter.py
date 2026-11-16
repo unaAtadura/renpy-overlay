@@ -136,9 +136,7 @@ def estimate_export_size(clips: list[TrackClip]) -> tuple[SizeEstimate | None, s
         try:
             size_bytes = Path(src_path).stat().st_size
             return (
-                SizeEstimate(
-                    size_bytes, "直通复制源流（无重编码损耗，预估精确）"
-                ),
+                SizeEstimate(size_bytes, "直通复制源流（无重编码损耗，预估精确）"),
                 "",
             )
         except OSError:
@@ -150,15 +148,9 @@ def estimate_export_size(clips: list[TrackClip]) -> tuple[SizeEstimate | None, s
             src_duration_ms = (container.duration or 0) / 1000  # 微秒 → 毫秒
             size_bytes = Path(src_path).stat().st_size
             v_in = container.streams.video[0]
-            a_in = (
-                container.streams.audio[0] if container.streams.audio else None
-            )
+            a_in = container.streams.audio[0] if container.streams.audio else None
             v_bitrate = v_in.codec_context.bit_rate or 0
-            a_bitrate = (
-                (a_in.codec_context.bit_rate or 0)
-                if a_in is not None
-                else 0
-            )
+            a_bitrate = (a_in.codec_context.bit_rate or 0) if a_in is not None else 0
             container_bitrate = container.bit_rate or 0
     except Exception as exc:  # 元数据读取失败：预估不可用但不阻塞
         return None, f"源元数据读取失败（{exc}）"
@@ -226,9 +218,7 @@ def is_passthrough(clips: list[TrackClip], tolerance_ms: int = TAIL_TOLERANCE_MS
     return True
 
 
-def _remux_passthrough(
-    src_path: str, out_path: str | Path, progress=None
-) -> Path:
+def _remux_passthrough(src_path: str, out_path: str | Path, progress=None) -> Path:
     """packet 级流拷贝（零重编码、零质量损失）：直通场景的短路路径。
 
     moov 置于头部（faststart，与源录制习惯一致）。进度按包粒度上报
@@ -319,9 +309,7 @@ def _load_keyframe_ms(src_path: str) -> list[int] | None:
     return [index.pts_to_ms(e.pts_units) for e in index.entries]
 
 
-def _build_cut_plan(
-    clips: list[TrackClip], kf_ms: list[int]
-) -> list[_CutSegment]:
+def _build_cut_plan(clips: list[TrackClip], kf_ms: list[int]) -> list[_CutSegment]:
     """三明治切分：边界窄条重编码（帧精确）+ 关键帧间主体无损复制。
 
     对片段 [S, E]：F = 首个 ≥S 的关键帧、K = E 之前最后一个关键帧
@@ -390,9 +378,7 @@ def _build_snap_plan(
             start = kf_ms[j]
         if start >= e_ms:
             return None, f"片段 [{s_ms},{e_ms})ms 吸附后为空"
-        plans.append(
-            _CutSegment("copy", start, e_ms, cursor_out)
-        )
+        plans.append(_CutSegment("copy", start, e_ms, cursor_out))
         cursor_out += e_ms - start
         cursor_src = e_ms
     return plans, ""
@@ -447,18 +433,16 @@ def export_clips(
         v_in = src.streams.video[0]
         a_in = src.streams.audio[0] if src.streams.audio else None
         width, height = v_in.codec_context.width, v_in.codec_context.height
-        fps_frac = _as_fraction(v_in.average_rate) or _as_fraction(
-            v_in.guessed_rate
-        ) or Fraction(30)  # 流创建用 Fraction 保精度（29.97 等非整数帧率无损）
+        fps_frac = (
+            _as_fraction(v_in.average_rate) or _as_fraction(v_in.guessed_rate) or Fraction(30)
+        )  # 流创建用 Fraction 保精度（29.97 等非整数帧率无损）
         pix_fmt = v_in.codec_context.pix_fmt or "yuv420p"
         codec_name = (v_in.codec_context.name or "h264").lower()
         encoder = _VIDEO_ENCODERS.get(codec_name, DEFAULT_VIDEO_ENCODER)
         if encoder == DEFAULT_VIDEO_ENCODER and codec_name not in _VIDEO_ENCODERS:
             logger.warning("未知源编码 %s，回退 %s", codec_name, encoder)
         # 预估总帧数（进度百分比/ETA 分母）
-        total_units = max(
-            1, int(sum(c.duration_ms for c in clips) * float(fps_frac) / 1000)
-        )
+        total_units = max(1, int(sum(c.duration_ms for c in clips) * float(fps_frac) / 1000))
 
         def emit(done_units: int, note: str = "") -> None:
             if progress is None:
@@ -486,9 +470,7 @@ def export_clips(
                 try:
                     v_out = out.add_stream_from_template(v_in)
                     a_out = None
-                    audio_copy = a_in is not None and (
-                        (a_in.codec_context.name or "") == "aac"
-                    )
+                    audio_copy = a_in is not None and ((a_in.codec_context.name or "") == "aac")
                     if a_in is not None:
                         a_out = (
                             out.add_stream_from_template(a_in)
@@ -504,20 +486,32 @@ def export_clips(
                     try:
                         packet_iters = [
                             _iter_copied_video(
-                                v_src, snap_plans, v_in, v_out, fps_frac,
-                                emit, should_abort,
+                                v_src,
+                                snap_plans,
+                                v_in,
+                                v_out,
+                                fps_frac,
+                                emit,
+                                should_abort,
                             )
                         ]
                         if a_out is not None:
                             a_in_src = a_src.streams.audio[0]
                             if audio_copy:
                                 audio_iter = _iter_copied_audio(
-                                    a_src, snap_plans, a_in_src, a_out,
-                                    emit, should_abort,
+                                    a_src,
+                                    snap_plans,
+                                    a_in_src,
+                                    a_out,
+                                    emit,
+                                    should_abort,
                                 )
                             else:
                                 audio_iter = _iter_encoded_audio(
-                                    a_src, snap_plans, a_out, should_abort,
+                                    a_src,
+                                    snap_plans,
+                                    a_out,
+                                    should_abort,
                                 )
                             packet_iters.append(audio_iter)
                         _mux_interleaved(packet_iters, out)
@@ -560,14 +554,10 @@ def export_clips(
             if a_out is not None:
                 a_src = av.open(src_path)
             packet_iters = [
-                _iter_reencoded_video(
-                    v_src, clips, v_out, fps_frac, emit, should_abort
-                )
+                _iter_reencoded_video(v_src, clips, v_out, fps_frac, emit, should_abort)
             ]
             if a_out is not None:
-                packet_iters.append(
-                    _iter_reencoded_audio(a_src, clips, a_out, should_abort)
-                )
+                packet_iters.append(_iter_reencoded_audio(a_src, clips, a_out, should_abort))
             _mux_interleaved(packet_iters, out)
         finally:
             out.close()
@@ -693,8 +683,13 @@ def _pts_units(out_ms: int, time_base: Fraction) -> int:
 
 
 def _iter_copied_video(
-    src, segs: list[_CutSegment], v_in, v_out, fps_frac: Fraction,
-    emit, should_abort,
+    src,
+    segs: list[_CutSegment],
+    v_in,
+    v_out,
+    fps_frac: Fraction,
+    emit,
+    should_abort,
 ):
     """全部吸附段的视频子区间 packet 流拷贝包流（生成器）。
 
@@ -709,7 +704,9 @@ def _iter_copied_video(
     for seg in segs:
         _abort(should_abort)
         s_ms, e_ms, ts = (
-            seg.src_start_ms, seg.src_end_ms, seg.timeline_start_ms,
+            seg.src_start_ms,
+            seg.src_end_ms,
+            seg.timeline_start_ms,
         )
         copied = 0
         dts_zero_ms = None  # 段内公共零点 = 段内最小 dts（通常为首包，可为负）；
@@ -747,7 +744,12 @@ def _iter_copied_video(
 
 
 def _iter_copied_audio(
-    src, segs: list[_CutSegment], a_in, a_out, emit, should_abort,
+    src,
+    segs: list[_CutSegment],
+    a_in,
+    a_out,
+    emit,
+    should_abort,
 ):
     """全部吸附段的音频 packet 级直拷包流（源 AAC；生成器）。
 
@@ -763,7 +765,9 @@ def _iter_copied_audio(
     for seg in segs:
         _abort(should_abort)
         s_ms, e_ms, ts = (
-            seg.src_start_ms, seg.src_end_ms, seg.timeline_start_ms,
+            seg.src_start_ms,
+            seg.src_end_ms,
+            seg.timeline_start_ms,
         )
         src.seek(int(s_ms / 1000.0 / float(src_tb)), stream=a_in)
         for packet in src.demux(a_in):

@@ -275,14 +275,15 @@ class VideoPlayer(QObject):
         （异步竞态）则保留 playing，否则播放被 open 完成回调吞掉。
         """
         self.create_audio_output()
-        if (self._audio is not None and info.audio_ring_head_ms >= 0
-                and self._ring.level_bytes() > 0):
+        if (
+            self._audio is not None
+            and info.audio_ring_head_ms >= 0
+            and self._ring.level_bytes() > 0
+        ):
             # 打开补音频的时钟基线：环内最老样本 pts。clock = 基线 + 起播
             # 后实际消费，从环首连续推进；不注册则首批新音频写入会把基
             # 线跳到环尾，队列中的早期视频帧全部被判落后丢弃
-            self._audio.clock.on_write(
-                info.audio_ring_head_ms, self._ring.level_bytes()
-            )
+            self._audio.clock.on_write(info.audio_ring_head_ms, self._ring.level_bytes())
         self._duration_ms = info.duration_ms
         if self._state == PlaybackState.Stopped:
             self._set_state(PlaybackState.Paused)
@@ -329,9 +330,7 @@ class VideoPlayer(QObject):
         from .audio_output import SdlAudioOutput
 
         try:
-            self._audio = SdlAudioOutput(
-                self._ring, volume=self._volume, stats=self._stats
-            )
+            self._audio = SdlAudioOutput(self._ring, volume=self._volume, stats=self._stats)
         except (ImportError, RuntimeError) as exc:
             logger.warning("音频输出创建失败（播放将无声）：%s", exc)
             return

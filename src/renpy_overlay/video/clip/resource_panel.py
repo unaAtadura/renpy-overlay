@@ -42,9 +42,7 @@ class ResourcePanel(QWidget):
 
     load_requested = pyqtSignal(str)  # 双击条目 → 请求载入播放
 
-    def __init__(
-        self, video_dir: str | Path | None = None, parent: QWidget | None = None
-    ) -> None:
+    def __init__(self, video_dir: str | Path | None = None, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         # 归一化为 str：QFileDialog 的 directory 参数不接受 Path 对象
         self._video_dir = str(video_dir) if video_dir else ""
@@ -79,9 +77,7 @@ class ResourcePanel(QWidget):
     # ---- 导入 ----------------------------------------------------------------
 
     def _import_videos(self) -> None:
-        paths, _ = QFileDialog.getOpenFileNames(
-            self, "导入视频", self._video_dir, MEDIA_FILTER
-        )
+        paths, _ = QFileDialog.getOpenFileNames(self, "导入视频", self._video_dir, MEDIA_FILTER)
         added = self.add_paths(paths)
         logger.info("导入视频 %d 个（新增 %d，重复跳过）", len(paths), added)
 
@@ -93,13 +89,10 @@ class ResourcePanel(QWidget):
         found = [
             entry.path
             for entry in os.scandir(folder)
-            if entry.is_file()
-            and Path(entry.path).suffix.lower() in VIDEO_EXTENSIONS
+            if entry.is_file() and Path(entry.path).suffix.lower() in VIDEO_EXTENSIONS
         ]
         added = self.add_paths(found)
-        logger.info(
-            "文件夹扫描 %d 个视频（新增 %d，不扫描子目录）：%s", len(found), added, folder
-        )
+        logger.info("文件夹扫描 %d 个视频（新增 %d，不扫描子目录）：%s", len(found), added, folder)
 
     def add_paths(self, paths) -> int:
         """追加导入（同路径已存在跳过）；返回新增数量。"""

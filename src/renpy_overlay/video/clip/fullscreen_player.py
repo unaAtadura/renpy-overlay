@@ -196,7 +196,9 @@ class FullscreenPlayer(QWidget):
     def showEvent(self, event) -> None:  # noqa: N802
         logger.info(
             "全屏窗口 showEvent：visible=%s active=%s geometry=%s",
-            self.isVisible(), self.isActiveWindow(), self.geometry(),
+            self.isVisible(),
+            self.isActiveWindow(),
+            self.geometry(),
         )
         super().showEvent(event)
 
@@ -233,9 +235,7 @@ class FullscreenPlayer(QWidget):
 
     def _on_slider_moved(self, value: int) -> None:
         self._player.setPosition(max(0, value))
-        self._time_label.setText(
-            f"{format_duration(value)} / {format_duration(self._dur_ms)}"
-        )
+        self._time_label.setText(f"{format_duration(value)} / {format_duration(self._dur_ms)}")
 
     def _commit_seek(self) -> None:
         self._player.setPosition(max(0, self._slider.value()))
@@ -246,9 +246,7 @@ class FullscreenPlayer(QWidget):
     def _refresh_position_ui(self) -> None:
         """引擎位置 → 悬浮条（拖拽中不回写防回环）。"""
         position = self._player.position()
-        self._time_label.setText(
-            f"{format_duration(position)} / {format_duration(self._dur_ms)}"
-        )
+        self._time_label.setText(f"{format_duration(position)} / {format_duration(self._dur_ms)}")
         if not self._scrubbing:
             self._slider.blockSignals(True)
             self._slider.setValue(position)
@@ -378,7 +376,12 @@ class FullscreenOverlay(QWidget):
         logger.info(
             "悬浮面板已显示（SDL 全屏）：screen_logic=%s sdl_phys=%s "
             "pos=(%d,%d) size=%dx%d dpr=%.2f",
-            sg, geo, self.x(), self.y(), width, CONTROL_BAR_HEIGHT,
+            sg,
+            geo,
+            self.x(),
+            self.y(),
+            width,
+            CONTROL_BAR_HEIGHT,
             screen.devicePixelRatio(),
         )
 
@@ -452,9 +455,7 @@ class FullscreenOverlay(QWidget):
 
     def _on_slider_moved(self, value: int) -> None:
         self._player.setPosition(max(0, value))
-        self._time_label.setText(
-            f"{format_duration(value)} / {format_duration(self._dur_ms)}"
-        )
+        self._time_label.setText(f"{format_duration(value)} / {format_duration(self._dur_ms)}")
 
     def _commit_seek(self) -> None:
         self._player.setPosition(max(0, self._slider.value()))
@@ -465,9 +466,7 @@ class FullscreenOverlay(QWidget):
     def _refresh_position_ui(self) -> None:
         """引擎位置/状态 → 面板（拖拽中不回写防回环；按钮文案随状态实时同步）。"""
         position = self._player.position()
-        self._time_label.setText(
-            f"{format_duration(position)} / {format_duration(self._dur_ms)}"
-        )
+        self._time_label.setText(f"{format_duration(position)} / {format_duration(self._dur_ms)}")
         if not self._scrubbing:
             self._slider.blockSignals(True)
             self._slider.setValue(position)

@@ -95,7 +95,9 @@ def build_index(container, video_stream) -> KeyframeIndex:
                 pct = ""
             logger.info(
                 "关键帧索引扫描中：已扫 %d 包，命中 %d 个关键帧%s",
-                packets, len(entries), pct,
+                packets,
+                len(entries),
+                pct,
             )
         if not packet.is_keyframe:
             continue
@@ -105,7 +107,10 @@ def build_index(container, video_stream) -> KeyframeIndex:
         entries.append(KeyframeEntry(int(pts), int(packet.pos or 0)))
     logger.info(
         "关键帧索引扫描完成：%d 个关键帧 / %d 包（耗时 %.1fs，time_base=%s）",
-        len(entries), packets, time.monotonic() - t0, time_base,
+        len(entries),
+        packets,
+        time.monotonic() - t0,
+        time_base,
     )
     return KeyframeIndex(entries, time_base)
 

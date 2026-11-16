@@ -108,9 +108,7 @@ def extract_wav(
             audio = src.streams.audio[0]
             # seek 只到关键帧：起点按流时基换算，解码循环内 pts 裁剪对齐
             src.seek(int(start / audio.time_base), stream=audio, backward=True)
-            resampler = av.AudioResampler(
-                format="s16", layout="mono", rate=ASR_SAMPLE_RATE
-            )
+            resampler = av.AudioResampler(format="s16", layout="mono", rate=ASR_SAMPLE_RATE)
             with open_fn(buf, "w", format="wav") as dst:
                 # av 19 的 add_stream 不再接受 layout 参数，须在 mux 前置属性
                 out = dst.add_stream("pcm_s16le", rate=ASR_SAMPLE_RATE)
@@ -132,9 +130,7 @@ def extract_wav(
         if not data:
             logger.error("音频截取失败（空输出）：%s", video_path)
             return None
-        logger.info(
-            "音频截取完成：%s [%s, %s] -> %d 字节", video_path, start_s, end_s, len(data)
-        )
+        logger.info("音频截取完成：%s [%s, %s] -> %d 字节", video_path, start_s, end_s, len(data))
         return data
     except Exception as exc:  # 解码/封装/IO 异常统一收敛为失败（行为同原版）
         logger.error("音频截取失败（%s）：%s", video_path, exc)
@@ -210,9 +206,7 @@ def merge_streams(
                         # 流时基须显式给定，否则 PyAV 的 mux rebase 遇
                         # 0/1 时基报错（Cannot rebase to zero time）
                         a_out.time_base = Fraction(1, a_in.rate)
-                        resampler = av.AudioResampler(
-                            format="fltp", layout=layout, rate=a_in.rate
-                        )
+                        resampler = av.AudioResampler(format="fltp", layout=layout, rate=a_in.rate)
                     video_end_s = 0.0
                     base_pts = None
                     for packet in src_video.demux(v_in):

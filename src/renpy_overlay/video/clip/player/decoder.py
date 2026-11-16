@@ -213,8 +213,12 @@ class DecodeContext:
             index_source=index_source,
         )
         self.attach(
-            source, container, video_stream,
-            audio_source, audio_container, audio_stream,
+            source,
+            container,
+            video_stream,
+            audio_source,
+            audio_container,
+            audio_stream,
             index,
         )
         self.info = info
@@ -222,14 +226,20 @@ class DecodeContext:
             logger.info(
                 "媒体已打开（索引后台构建中，seek 暂用容器定位）：%s "
                 "(fps=%.3f duration=%dms audio=%s)",
-                path, self.fps, self.duration_ms, info.has_audio,
+                path,
+                self.fps,
+                self.duration_ms,
+                info.has_audio,
             )
         else:
             logger.info(
-                "媒体已打开：%s（fps=%.3f duration=%dms audio=%s "
-                "keyframes=%d 索引=%s）",
-                path, self.fps, self.duration_ms, info.has_audio,
-                len(index), index_source,
+                "媒体已打开：%s（fps=%.3f duration=%dms audio=%s keyframes=%d 索引=%s）",
+                path,
+                self.fps,
+                self.duration_ms,
+                info.has_audio,
+                len(index),
+                index_source,
             )
         self._decode_until(0)  # 首帧经信箱上屏（暂停态画面就绪；消费至首帧之后）
         self._prefill_open()
@@ -317,8 +327,12 @@ class DecodeContext:
 
     def attach(
         self,
-        source, container, video_stream,
-        audio_source, audio_container, audio_stream,
+        source,
+        container,
+        video_stream,
+        audio_source,
+        audio_container,
+        audio_stream,
         index,
     ) -> None:
         self.source = source
@@ -390,15 +404,15 @@ class DecodeContext:
                 ticks = int(target_ms / 1000.0 / float(audio_tb))
                 self.audio_container.seek(ticks, stream=self.audio_stream, backward=True)
             else:
-                self.audio_container.seek(
-                    int(target_ms) * 1000, backward=True, any_frame=False
-                )
+                self.audio_container.seek(int(target_ms) * 1000, backward=True, any_frame=False)
         self.reset_streaming()
         self.gen += 1
         self.eof = False
         reached = self._decode_until(target_ms)
         latency_ms = self._clock_ms() - t0
-        logger.debug("seek 落定：target=%dms reached=%dms latency=%.1fms", target_ms, reached, latency_ms)
+        logger.debug(
+            "seek 落定：target=%dms reached=%dms latency=%.1fms", target_ms, reached, latency_ms
+        )
         if self._stats is not None:
             self._stats.record_seek(target_ms, reached, latency_ms)
         self._position_ms = reached
@@ -556,9 +570,7 @@ class DecodeContext:
         """
         if self._resampler is None:
             factory = self._resampler_factory
-            self._resampler = (
-                factory() if factory is not None else _default_resampler()
-            )
+            self._resampler = factory() if factory is not None else _default_resampler()
         for frame in packet.decode():
             frame_ms = frame_time_ms(frame)
             if frame_ms < self._audio_drop_before_ms:
@@ -707,8 +719,12 @@ class DecoderWorker(threading.Thread):
             self._hooks["on_audio_flushed"]()  # 旧音频时序作废（时钟基准重建）
         # worker 级回调（on_open_failed/on_opened）不传入 ctx：仅线程编排层消费
         ctx_hook_keys = (
-            "open_fn", "resampler_factory", "convert_frame",
-            "on_display_frame", "on_audio_written", "on_audio_flushed",
+            "open_fn",
+            "resampler_factory",
+            "convert_frame",
+            "on_display_frame",
+            "on_audio_written",
+            "on_audio_flushed",
             "clock_ms",
         )
         ctx = DecodeContext(
@@ -717,7 +733,9 @@ class DecoderWorker(threading.Thread):
             stats=self._stats,
             **{k: v for k, v in self._hooks.items() if k in ctx_hook_keys},
         )
-        self.ctx = ctx  # 提前挂载：渲染 gen provider 立即有效（否则 open 窗口期返回 -1，预填充全被判陈帧）
+        self.ctx = (
+            ctx  # 提前挂载：渲染 gen provider 立即有效（否则 open 窗口期返回 -1，预填充全被判陈帧）
+        )
         try:
             ctx.open(path)
         except Exception as exc:

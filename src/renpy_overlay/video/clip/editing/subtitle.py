@@ -167,8 +167,10 @@ def parse_ass(text: str) -> list[SubtitleEntry]:
             continue
         if not low.startswith("dialogue:"):
             continue
-        parts = line[len("dialogue:") :].strip().split(
-            ",", max(9, len(event_fmt) - 1) if event_fmt else 9
+        parts = (
+            line[len("dialogue:") :]
+            .strip()
+            .split(",", max(9, len(event_fmt) - 1) if event_fmt else 9)
         )
         if event_fmt:
             try:

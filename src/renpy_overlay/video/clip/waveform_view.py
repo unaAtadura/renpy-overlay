@@ -135,9 +135,7 @@ class WaveformView(QWidget):
         x = None
         for clip in self._model.clips():
             if clip.source_start_ms <= pending < clip.source_end_ms:
-                t_out = clip.timeline_start_ms + (
-                    pending - clip.source_start_ms
-                )
+                t_out = clip.timeline_start_ms + (pending - clip.source_start_ms)
                 x = self._t_to_x(t_out)
                 break
         if x is None:
@@ -182,9 +180,7 @@ class WaveformView(QWidget):
             buckets = self._wave.window_peaks(src_lo, src_hi, vis_width)
             for i, peak in enumerate(buckets):
                 half = max(1.0, peak * (self.height() / 2 - 4))
-                painter.fillRect(
-                    int(vis_x0) + i, int(mid - half), 1, int(half * 2), WAVE
-                )
+                painter.fillRect(int(vis_x0) + i, int(mid - half), 1, int(half * 2), WAVE)
             if clip.clip_id == self._model.selected_id():
                 painter.setPen(QPen(SELECTED_EDGE, 2))
                 painter.drawRect(int(x0), 1, max(2, width - 1), self.height() - 2)
@@ -275,9 +271,7 @@ class WaveformView(QWidget):
             and abs(event.position().x() - self._press_x) > DRAG_THRESHOLD_PX
         ):
             self._dragging = True
-            delta_ms = int(
-                (event.position().x() - self._press_x) / self._px_per_ms()
-            )
+            delta_ms = int((event.position().x() - self._press_x) / self._px_per_ms())
             target = self._apply_snap(self._press_clip_id, self._drag_origin + delta_ms)
             self._model.move(self._press_clip_id, target)  # 实时预览（含防重叠钳制）
             event.accept()

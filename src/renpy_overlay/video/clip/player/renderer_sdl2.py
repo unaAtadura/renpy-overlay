@@ -180,15 +180,15 @@ class SdlVideoRenderer(threading.Thread):
                 # 最后一帧立即重上屏：模式切换瞬间画面无缝（<1 帧空窗）
                 self._configure_texture(self._last_frame)
                 self._upload_and_present(self._last_frame.payload)
-                logger.info(
-                    "rebind 后重上屏最后一帧（pts=%dms）", self._last_frame.pts_ms
-                )
+                logger.info("rebind 后重上屏最后一帧（pts=%dms）", self._last_frame.pts_ms)
         except Exception:
             logger.error("rebind 执行异常（mode=%s）", mode, exc_info=True)
             ok = False
         logger.info(
             "rebind 执行完成（mode=%s 总耗时=%.0fms ok=%s）",
-            mode, (time.monotonic() - started) * 1000.0, ok,
+            mode,
+            (time.monotonic() - started) * 1000.0,
+            ok,
         )
         if self._on_rebind_done is not None:
             # 完成回调（渲染线程执行；实现侧 emit Qt 信号队列投递主线程）
@@ -229,20 +229,17 @@ class SdlVideoRenderer(threading.Thread):
             b"fullscreen-playback",
             sdl2.SDL_WINDOWPOS_CENTERED_DISPLAY(0),
             sdl2.SDL_WINDOWPOS_CENTERED_DISPLAY(0),
-            1280, 720,  # 全屏模式下被 SDL 忽略（自动取显示器尺寸）
+            1280,
+            720,  # 全屏模式下被 SDL 忽略（自动取显示器尺寸）
             sdl2.SDL_WINDOW_FULLSCREEN_DESKTOP,
         )
         if not self._window:
-            logger.error(
-                "SDL 全屏窗口创建失败：%s", sdl2.SDL_GetError().decode(errors="replace")
-            )
+            logger.error("SDL 全屏窗口创建失败：%s", sdl2.SDL_GetError().decode(errors="replace"))
             return False
         flags = sdl2.SDL_GetWindowFlags(self._window)
         need = sdl2.SDL_WINDOW_SHOWN | sdl2.SDL_WINDOW_FULLSCREEN
         if (flags & need) != need:
-            logger.error(
-                "SDL 全屏窗口可见性校验失败：flags=0x%x（缺 SHOWN/FULLSCREEN）", flags
-            )
+            logger.error("SDL 全屏窗口可见性校验失败：flags=0x%x（缺 SHOWN/FULLSCREEN）", flags)
             self._teardown_window()
             return False
         if not self._create_renderer():
@@ -280,12 +277,9 @@ class SdlVideoRenderer(threading.Thread):
         return self._fullscreen_geo
 
     def _create_renderer(self) -> bool:
-        self._renderer = sdl2.SDL_CreateRenderer(
-            self._window, -1, sdl2.SDL_RENDERER_ACCELERATED
-        )
+        self._renderer = sdl2.SDL_CreateRenderer(self._window, -1, sdl2.SDL_RENDERER_ACCELERATED)
         if not self._renderer:
-            logger.warning("加速渲染器创建失败，回退 software：%s",
-                           sdl2.SDL_GetError().decode())
+            logger.warning("加速渲染器创建失败，回退 software：%s", sdl2.SDL_GetError().decode())
             self._renderer = sdl2.SDL_CreateRenderer(self._window, -1, 0)
         if not self._renderer:
             logger.error("SDL_CreateRenderer 失败：%s", sdl2.SDL_GetError().decode())
@@ -411,9 +405,7 @@ class SdlVideoRenderer(threading.Thread):
         主线程独立初始化（SDL_Init 按子系统互不影响）。
         """
         if sdl2.SDL_Init(sdl2.SDL_INIT_VIDEO) != 0:
-            logger.error(
-                "SDL_Init(VIDEO) 失败：%s", sdl2.SDL_GetError().decode(errors="replace")
-            )
+            logger.error("SDL_Init(VIDEO) 失败：%s", sdl2.SDL_GetError().decode(errors="replace"))
 
     def _heartbeat_maybe(self) -> None:
         """渲染循环存活心跳（5s INFO）：冻结时区分"循环挂起"与"循环慢"。
@@ -425,13 +417,15 @@ class SdlVideoRenderer(threading.Thread):
         if now - self._last_heartbeat_ms < RENDER_HEARTBEAT_MS:
             return
         self._last_heartbeat_ms = now
-        mode = "none" if self._window is None else (
-            "fullscreen" if self._is_fullscreen else "embed"
+        mode = (
+            "none" if self._window is None else ("fullscreen" if self._is_fullscreen else "embed")
         )
         presented = self._stats.presented if self._stats is not None else -1
         logger.info(
             "渲染循环心跳：window=%s presented=%d cmd=%s",
-            mode, presented, "busy" if self._cmd is not None else "idle",
+            mode,
+            presented,
+            "busy" if self._cmd is not None else "idle",
             extra={"heartbeat": True},
         )
 
@@ -458,10 +452,7 @@ class SdlVideoRenderer(threading.Thread):
             if mouse_kind is None:
                 continue
             now = self._clock_ms()
-            if (
-                mouse_kind == "mouse_move"
-                and now - self._last_mouse_fwd_ms < MOUSE_FWD_THROTTLE_MS
-            ):
+            if mouse_kind == "mouse_move" and now - self._last_mouse_fwd_ms < MOUSE_FWD_THROTTLE_MS:
                 continue  # 移动事件高频：节流转发，点击/滚轮低频直转
             self._last_mouse_fwd_ms = now
             self._on_event(mouse_kind)
@@ -510,7 +501,8 @@ class SdlVideoRenderer(threading.Thread):
                 self._count("dropped")
                 logger.warning(
                     "节拍等待超时弃帧（pts=%dms 等待>%.0fs；疑似音频时钟停滞）",
-                    frame.pts_ms, PACE_MAX_WAIT_S,
+                    frame.pts_ms,
+                    PACE_MAX_WAIT_S,
                 )
                 return
             time.sleep(min(wait, 50) / 1000.0)
@@ -558,7 +550,8 @@ class SdlVideoRenderer(threading.Thread):
             self._renderer,
             sdl2.SDL_PIXELFORMAT_IYUV,
             sdl2.SDL_TEXTUREACCESS_STREAMING,
-            w, h,
+            w,
+            h,
         )
         self._tex_w, self._tex_h = w, h
         sdl2.SDL_RenderSetLogicalSize(self._renderer, w, h)
@@ -581,7 +574,10 @@ class SdlVideoRenderer(threading.Thread):
             sdl2.SDL_RenderSetLogicalSize(self._renderer, self._tex_w, self._tex_h)
             logger.info(
                 "viewport 同步：窗口 %dx%d（纹理 %dx%d）",
-                w.value, h.value, self._tex_w, self._tex_h,
+                w.value,
+                h.value,
+                self._tex_w,
+                self._tex_h,
             )
 
     def _upload_and_present(self, payload) -> None:
@@ -591,19 +587,21 @@ class SdlVideoRenderer(threading.Thread):
         self._sync_viewport_if_resized()
         planes = payload.planes
         rect = sdl2.SDL_Rect(0, 0, self._tex_w, self._tex_h)
+
         # pysdl2 绑定的平面参数类型为 POINTER(c_ubyte)（非 c_void_p）：
         # av Plane 的 buffer_ptr 经 cast 转换后传入
         def plane_ptr(plane):
-            return ctypes.cast(
-                ctypes.c_void_p(plane.buffer_ptr), ctypes.POINTER(ctypes.c_ubyte)
-            )
+            return ctypes.cast(ctypes.c_void_p(plane.buffer_ptr), ctypes.POINTER(ctypes.c_ubyte))
 
         sdl2.SDL_UpdateYUVTexture(
             self._texture,
             rect,
-            plane_ptr(planes[0]), planes[0].line_size,
-            plane_ptr(planes[1]), planes[1].line_size,
-            plane_ptr(planes[2]), planes[2].line_size,
+            plane_ptr(planes[0]),
+            planes[0].line_size,
+            plane_ptr(planes[1]),
+            planes[1].line_size,
+            plane_ptr(planes[2]),
+            planes[2].line_size,
         )
         sdl2.SDL_RenderClear(self._renderer)
         sdl2.SDL_RenderCopy(self._renderer, self._texture, None, None)
@@ -631,11 +629,7 @@ class SdlVideoRenderer(threading.Thread):
         任何 SDL 失败一次性停用叠加（``_subtitle_failed``），降级为
         无字幕，绝不影响播放与音频时钟。
         """
-        if (
-            not self._is_fullscreen
-            or self._subtitle_provider is None
-            or self._subtitle_failed
-        ):
+        if not self._is_fullscreen or self._subtitle_provider is None or self._subtitle_failed:
             return
         try:
             snap = self._subtitle_provider()
@@ -668,9 +662,7 @@ class SdlVideoRenderer(threading.Thread):
                 buf = ctypes.create_string_buffer(snap.pixels, len(snap.pixels))
                 pixels = ctypes.cast(buf, ctypes.POINTER(ctypes.c_ubyte))
                 rect = sdl2.SDL_Rect(0, 0, snap.width, snap.height)
-                sdl2.SDL_UpdateTexture(
-                    self._subtitle_tex, rect, pixels, snap.width * 4
-                )
+                sdl2.SDL_UpdateTexture(self._subtitle_tex, rect, pixels, snap.width * 4)
             dst = sdl2.SDL_Rect(snap.dst_x, snap.dst_y, snap.dst_w, snap.dst_h)
             sdl2.SDL_RenderCopy(self._renderer, self._subtitle_tex, None, dst)
         except Exception:
