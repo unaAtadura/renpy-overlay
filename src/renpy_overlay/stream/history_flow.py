@@ -94,9 +94,7 @@ class HistoryFlowMixin:
             self.hint("翻译历史不可用：未定位到游戏目录或数据库初始化失败。")
             return
         if self._translation_history_window is None:
-            self._translation_history_window = TranslationHistoryWindow(
-                self._translation_store
-            )
+            self._translation_history_window = TranslationHistoryWindow(self._translation_store)
         self._translation_history_window.refresh(
             locate_original=locate_original, locate_hash=locate_hash
         )

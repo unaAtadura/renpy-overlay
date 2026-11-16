@@ -181,9 +181,7 @@ def translate_text(
         payload = _chat_payload(
             text, model, system_prompt, enable_thinking, reasoning_effort, False
         )
-        data = _request_json(
-            _api_url(base_url, "/chat/completions"), payload, timeout, api_key
-        )
+        data = _request_json(_api_url(base_url, "/chat/completions"), payload, timeout, api_key)
         try:
             content = data["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:
@@ -222,12 +220,8 @@ def translate_text_stream(
 
     def _open(url: str, api_key: str, model: str):
         model = model or first_model(url, timeout, api_key)
-        payload = _chat_payload(
-            text, model, system_prompt, enable_thinking, reasoning_effort, True
-        )
-        return _open_stream(
-            _api_url(url, "/chat/completions"), payload, timeout, api_key
-        )
+        payload = _chat_payload(text, model, system_prompt, enable_thinking, reasoning_effort, True)
+        return _open_stream(_api_url(url, "/chat/completions"), payload, timeout, api_key)
 
     response = _open(base_url, api_key, model)
     with response:

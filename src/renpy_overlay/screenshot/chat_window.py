@@ -416,11 +416,11 @@ class AIChatWindow(QWidget):
         self._notify(TITLE_SEND_OK)
         reply = str(payload.get("reply") or "").strip()
         self._display_reply(reply)
-        logger.info("对话发送成功（seq=%s，回复 %d 字），已在流式正文窗显示", payload.get("seq"), len(reply))
+        logger.info(
+            "对话发送成功（seq=%s，回复 %d 字），已在流式正文窗显示", payload.get("seq"), len(reply)
+        )
         if self._store is not None:
-            record_id = self._store.insert(
-                str(payload.get("user_msg") or ""), reply
-            )
+            record_id = self._store.insert(str(payload.get("user_msg") or ""), reply)
             if record_id is None:
                 logger.warning("对话记录入库失败，仅保留正文显示")
         else:
@@ -441,8 +441,9 @@ class AIChatWindow(QWidget):
             while True:
                 kind, payload = self._queue.get_nowait()
                 if payload.get("seq") != self._seq:
-                    logger.info("对话窗口结果已过期（seq=%s，当前=%s），丢弃",
-                                payload.get("seq"), self._seq)
+                    logger.info(
+                        "对话窗口结果已过期（seq=%s，当前=%s），丢弃", payload.get("seq"), self._seq
+                    )
                     continue
                 if kind == "ocr_done":
                     self._handle_ocr_done(payload)

@@ -364,9 +364,7 @@ def update_config_keys(updates: dict, path: Path | None = None) -> bool:
     raw.update(updates)
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(
-            json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-        )
+        target.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     except OSError as exc:
         logger.warning("保存配置失败（%s）：%s", target, exc)
         return False
@@ -554,7 +552,9 @@ def _read_fullscreen_mode(raw: dict) -> str:
     """视频剪辑全屏渲染路径校验（仅 sdl/qt）：非法值回退 qt（attach 保底）。"""
     value = raw.get("fullscreen_mode", DEFAULT_FULLSCREEN_MODE)
     if not isinstance(value, str):
-        logger.warning("fullscreen_mode 不是字符串（%r），回退默认 %r", value, DEFAULT_FULLSCREEN_MODE)
+        logger.warning(
+            "fullscreen_mode 不是字符串（%r），回退默认 %r", value, DEFAULT_FULLSCREEN_MODE
+        )
         return DEFAULT_FULLSCREEN_MODE
     mode = value.strip().lower()
     if mode not in ("sdl", "qt"):
@@ -583,8 +583,7 @@ def _read_signature_algo(raw: dict) -> int:
     )
     if not legal:
         logger.warning(
-            "remote_signature_algo 非法(%r,仅支持 1=精确哈希/2=感知签名),"
-            "回退默认 %d(精确哈希)",
+            "remote_signature_algo 非法(%r,仅支持 1=精确哈希/2=感知签名),回退默认 %d(精确哈希)",
             value,
             DEFAULT_REMOTE_SIGNATURE_ALGO,
         )
@@ -784,9 +783,7 @@ def load_config(path: Path | None = None) -> AppConfig:
         screenshot_compress_percent=_read_percent(
             raw, "screenshot_compress_percent", DEFAULT_SCREENSHOT_COMPRESS_PERCENT
         ),
-        api_base_url_vision=_read_str(
-            raw, "api_base_url_vision", DEFAULT_API_BASE_URL_VISION
-        ),
+        api_base_url_vision=_read_str(raw, "api_base_url_vision", DEFAULT_API_BASE_URL_VISION),
         model_vision=_read_str(raw, "model_vision", DEFAULT_MODEL_VISION),
         api_key_vision=_read_str(raw, "api_key_vision", DEFAULT_API_KEY_VISION),
         api_base_url_asr=_read_str(raw, "api_base_url_asr", DEFAULT_API_BASE_URL_ASR),
@@ -801,9 +798,7 @@ def load_config(path: Path | None = None) -> AppConfig:
         ),
         hotkey_main=_read_hotkey(raw, "hotkey_main", DEFAULT_HOTKEY_MAIN),
         hotkey_windows=_read_hotkeys(raw),
-        hotkey_mouse_escape=_read_hotkey(
-            raw, "hotkey_mouse_escape", DEFAULT_HOTKEY_MOUSE_ESCAPE
-        ),
+        hotkey_mouse_escape=_read_hotkey(raw, "hotkey_mouse_escape", DEFAULT_HOTKEY_MOUSE_ESCAPE),
         remote_screenshot_enable=_read_bool(
             raw, "remote_screenshot_enable", DEFAULT_REMOTE_SCREENSHOT_ENABLE
         ),

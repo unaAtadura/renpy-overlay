@@ -56,4 +56,4 @@ def plan_stream_replace(old_text: str, typed_count: int, new_text: str) -> tuple
     while common < limit and old_text[common] == new_text[common]:
         common += 1
     untype = max(0, typed_count - common)
-    return untype, new_text[typed_count - untype:]
+    return untype, new_text[typed_count - untype :]

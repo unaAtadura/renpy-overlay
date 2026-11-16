@@ -292,10 +292,7 @@ class PrebuildWindow(QMainWindow):
         """
         from PyQt6.QtCore import QEvent
 
-        if (
-            self._state == STATE_SELECT
-            and event.type() == QEvent.Type.MouseButtonRelease
-        ):
+        if self._state == STATE_SELECT and event.type() == QEvent.Type.MouseButtonRelease:
             for page in self._pages:
                 if obj is page.file_list.viewport():
                     if page.toggle_at(event.position().toPoint()):
@@ -437,9 +434,7 @@ class PrebuildWindow(QMainWindow):
             stop_event=self._stop_event,
             on_counting=self._signals.counting.emit,
             on_ready=self._signals.ready.emit,
-            on_progress=lambda done, failed, conc: self._signals.progress.emit(
-                done, failed, conc
-            ),
+            on_progress=lambda done, failed, conc: self._signals.progress.emit(done, failed, conc),
             on_finished=self._signals.finished.emit,
             source_dir=self._page_scan_roots.get(_PAGE_TRANSLATE, self._game_dir / "game"),
         )
@@ -481,9 +476,7 @@ class PrebuildWindow(QMainWindow):
         )
         if index == _PAGE_DECOMPILE:
             scan_root = self._page_scan_roots.get(_PAGE_DECOMPILE, self._game_dir / "game")
-            self._task = DecompileTask(
-                rels, self._game_dir, scan_root, exe, **callbacks
-            )
+            self._task = DecompileTask(rels, self._game_dir, scan_root, exe, **callbacks)
         else:
             self._task = ExtractTask(rels, self._game_dir, exe, **callbacks)
         self._begin_running(index)
@@ -500,9 +493,7 @@ class PrebuildWindow(QMainWindow):
         self._state = STATE_RUNNING
         self._apply_state()
         self._task_start_mono = time.monotonic()  # 已运行时间从进入 running 起算
-        self._thread = threading.Thread(
-            target=self._task.run, daemon=True, name="batch-task"
-        )
+        self._thread = threading.Thread(target=self._task.run, daemon=True, name="batch-task")
         self._thread.start()
 
     def _on_stop(self) -> None:
@@ -532,9 +523,7 @@ class PrebuildWindow(QMainWindow):
             self._progress_label.setText(format_progress(done, self._total, failed, third))
         else:
             # third = 已跳过文件数
-            self._progress_label.setText(
-                format_tool_progress(done, self._total, failed, third)
-            )
+            self._progress_label.setText(format_tool_progress(done, self._total, failed, third))
         self._update_time_label(done)
 
     def _on_finished(self, status: str) -> None:

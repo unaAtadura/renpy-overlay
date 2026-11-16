@@ -45,7 +45,9 @@ class StreamTranslateMixin:
         self._translation_seq += 1
         seq = self._translation_seq
         self._last_translation_input = what  # 记录已触发的原文，自动翻译据此去重
-        logger.info("发起流式翻译请求（%s，seq=%d，原文 %d 字）：%s", label, seq, len(what), what[:40])
+        logger.info(
+            "发起流式翻译请求（%s，seq=%d，原文 %d 字）：%s", label, seq, len(what), what[:40]
+        )
         self._update_title("翻译中...")
         api_options = self._api_options()
         thread = threading.Thread(

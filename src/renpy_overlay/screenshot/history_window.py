@@ -187,8 +187,7 @@ class _ThumbStrip(QWidget):
     def slot_rects(self) -> list[tuple[int, int, int, int]]:
         """每个槽的内容坐标 ``(x, y, w, h)``（x 随 _offset 平移由调用方处理）。"""
         return [
-            (i * (SLOT_W + SLOT_GAP), SLOT_GAP, SLOT_W, SLOT_H)
-            for i in range(len(self._entries))
+            (i * (SLOT_W + SLOT_GAP), SLOT_GAP, SLOT_W, SLOT_H) for i in range(len(self._entries))
         ]
 
     def _index_at_content_x(self, content_x: float) -> int:
@@ -559,9 +558,7 @@ class ScreenshotHistoryWindow(QWidget):
             self._export_all_btn.setEnabled(
                 bool(self._entries) and not self._export_ids
             )  # 空库不可用；全部导出进行中保持禁用（防重入）
-            first_last = (
-                self._store.first_last_ts() if self._store is not None else None
-            )
+            first_last = self._store.first_last_ts() if self._store is not None else None
             has_data = bool(self._entries)
             for combo in (self._year_combo, self._month_combo, self._day_combo):
                 combo.setEnabled(has_data)
@@ -577,12 +574,10 @@ class ScreenshotHistoryWindow(QWidget):
                 )
                 return
             self._first_label.setText(
-                "最早记录："
-                + datetime.fromtimestamp(first_last[0] / 1000).strftime(TIME_FORMAT)
+                "最早记录：" + datetime.fromtimestamp(first_last[0] / 1000).strftime(TIME_FORMAT)
             )
             self._last_label.setText(
-                "最新记录："
-                + datetime.fromtimestamp(first_last[1] / 1000).strftime(TIME_FORMAT)
+                "最新记录：" + datetime.fromtimestamp(first_last[1] / 1000).strftime(TIME_FORMAT)
             )
             self._rebuild_year_combo(
                 int(datetime.fromtimestamp(first_last[0] / 1000).year),
@@ -781,9 +776,7 @@ class ScreenshotHistoryWindow(QWidget):
         for _ in range(EXPORT_BATCH_SIZE):
             if not self._export_ids:
                 exported, skipped, failed = self._export_stats
-                logger.info(
-                    "全部导出完成：成功 %d / 跳过 %d / 失败 %d", exported, skipped, failed
-                )
+                logger.info("全部导出完成：成功 %d / 跳过 %d / 失败 %d", exported, skipped, failed)
                 self._export_ids = []
                 self._export_all_btn.setEnabled(bool(self._entries))  # 完成后恢复
                 return

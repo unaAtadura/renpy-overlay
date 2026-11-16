@@ -205,10 +205,7 @@ class QuickMenuAnchorWindow(QWidget):
             return
         if press_global is not None:
             moved = event.globalPosition().toPoint() - press_global
-            if (
-                abs(moved.x()) <= CLICK_MOVE_TOLERANCE
-                and abs(moved.y()) <= CLICK_MOVE_TOLERANCE
-            ):
+            if abs(moved.x()) <= CLICK_MOVE_TOLERANCE and abs(moved.y()) <= CLICK_MOVE_TOLERANCE:
                 # 单击（按下与松开的位移均在容差内）：立即开合快捷菜单（松开
                 # 即响应，锁定/解锁态一致；拖动位移超容差则不触发，见上）。
                 # 双击的第二击由模态菜单作为“菜单外点击”关闭刚打开的菜单，

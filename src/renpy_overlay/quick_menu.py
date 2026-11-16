@@ -156,22 +156,16 @@ class QuickMenu:
         remote_hidden_action = None
         if self._remote_automation is not None:
             remote_automation_action = menu.addAction(
-                REMOTE_AUTO_ON_TEXT
-                if self._remote_automation.enabled
-                else REMOTE_AUTO_OFF_TEXT
+                REMOTE_AUTO_ON_TEXT if self._remote_automation.enabled else REMOTE_AUTO_OFF_TEXT
             )
             remote_hidden_action = menu.addAction(
-                REMOTE_SHOW_TEXT
-                if self._remote_automation.remote_hidden
-                else REMOTE_HIDE_TEXT
+                REMOTE_SHOW_TEXT if self._remote_automation.remote_hidden else REMOTE_HIDE_TEXT
             )
         menu.addSeparator()
         # 视频功能（需求：位于「锁定鼠标区域」与「听歌识曲」之间，含分隔线）：
         # 录制中菜单项显示「录制视频 mm:ss」，未录制显示「录制视频」
         record_action = menu.addAction(
-            self._recorder.menu_label()
-            if self._recorder is not None
-            else "录制视频"
+            self._recorder.menu_label() if self._recorder is not None else "录制视频"
         )
         clip_action = menu.addAction("视频剪辑")
         # 实时语音识别（需求：视频剪辑之下、听歌识曲之前的分隔线之上，
@@ -251,9 +245,7 @@ class QuickMenu:
             self._on_open_prebuild()
         elif chosen is settings_action and callable(self._on_open_settings):
             self._on_open_settings()
-        elif chosen is translation_history_action and callable(
-            self._on_open_translation_history
-        ):
+        elif chosen is translation_history_action and callable(self._on_open_translation_history):
             self._on_open_translation_history()
         elif chosen is screenshot_history_action and callable(self._on_open_history):
             self._on_open_history()

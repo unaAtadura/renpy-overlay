@@ -90,9 +90,7 @@ class ChatStore:
         if self._broken:
             return False
         try:
-            cursor = self._conn.execute(
-                "DELETE FROM chat WHERE id = ?", (int(record_id),)
-            )
+            cursor = self._conn.execute("DELETE FROM chat WHERE id = ?", (int(record_id),))
             self._conn.commit()
         except sqlite3.Error as exc:
             self._degrade("删除", exc)
@@ -123,9 +121,7 @@ class ChatStore:
     def _degrade(self, action: str, exc: Exception) -> None:
         if not self._broken:
             self._broken = True
-            logger.error(
-                "对话数据库%s失败（%s），后续降级为不入库：%s", action, self._db_path, exc
-            )
+            logger.error("对话数据库%s失败（%s），后续降级为不入库：%s", action, self._db_path, exc)
         else:  # pragma: no cover - 已降级后不应再进入（短路保护）
             logger.debug("对话数据库%s继续失败（已降级）：%s", action, exc)
 

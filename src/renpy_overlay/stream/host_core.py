@@ -281,8 +281,10 @@ class StreamOverlayCore:
         self._asr_rt = AsrRtController(
             submit=lambda kind, payload: self._queue.put((kind, payload)),
             notify=self._update_title,
-            is_busy=lambda: self._is_translation_busy()
-            or (self._prebuild_window is not None and self._prebuild_window.is_running),
+            is_busy=lambda: (
+                self._is_translation_busy()
+                or (self._prebuild_window is not None and self._prebuild_window.is_running)
+            ),
             acquire=self._acquire_chat_slot,
             release=self._release_chat_slot,
             options=lambda: resolve_asr_rt_options(self._config),
@@ -326,12 +328,12 @@ class StreamOverlayCore:
         # 线程，独立世代号作废迟到结果）；选项译文目标（编号拼接，兼作缓存
         # 键）与既有翻译链路完全不变（见 translate_flow._present_menu_translation）
         self._menu_prompt_pending_input: str | None = None  # choice 登记的提问原文
-        self._menu_prompt_input: str | None = None          # 已进入合并流程（""=无提问菜单）
-        self._menu_prompt_state: str = "idle"               # idle / pending / ready / failed
-        self._menu_prompt_translated: str | None = None     # 提问译文
-        self._menu_prompt_seq: int = 0                      # 世代号：作废在途线程的迟到结果
+        self._menu_prompt_input: str | None = None  # 已进入合并流程（""=无提问菜单）
+        self._menu_prompt_state: str = "idle"  # idle / pending / ready / failed
+        self._menu_prompt_translated: str | None = None  # 提问译文
+        self._menu_prompt_seq: int = 0  # 世代号：作废在途线程的迟到结果
         self._menu_prompt_stop: threading.Event | None = None
-        self._menu_choice_translated: str | None = None     # 已就绪待合并的选项译文
+        self._menu_choice_translated: str | None = None  # 已就绪待合并的选项译文
         # 运行时翻译模式（仅内存状态）：初值取自 config.json 的 auto_translate，
         # 标题窗「切换翻译模式」入口可随时切换，不回写配置文件
         self._auto_translate_on = self._config.auto_translate
@@ -475,9 +477,7 @@ class StreamOverlayCore:
 
         返回 None=已触发重启；错误字符串=拉起失败（调用方提示并保留当前会话）。
         """
-        extra = self._restart_args or (
-            ["--pid", str(self.target_pid)] if self.target_pid else []
-        )
+        extra = self._restart_args or (["--pid", str(self.target_pid)] if self.target_pid else [])
         if not extra or not spawn_self(extra):
             return "启动新实例失败，详见日志"
         if callable(self.on_quit):
@@ -720,10 +720,7 @@ class StreamOverlayCore:
                     entry.x,
                     entry.y,
                 )
-            if (
-                self._quick_menu.restore_window(width, height, locked=entry.locked, pos=pos)
-                is None
-            ):
+            if self._quick_menu.restore_window(width, height, locked=entry.locked, pos=pos) is None:
                 break
             restored += 1
         logger.info("布局恢复：已恢复 %d/%d 个截图窗口", restored, len(entries))
@@ -767,9 +764,7 @@ class StreamOverlayCore:
         screenshots = []
         for window in self._quick_menu.screenshot_windows():
             geo = window.geometry()
-            screenshots.append(
-                (geo.x(), geo.y(), geo.width(), geo.height(), window.is_locked)
-            )
+            screenshots.append((geo.x(), geo.y(), geo.width(), geo.height(), window.is_locked))
         choice = self._choice_log_window
         choice_rect = None
         choice_locked = False
@@ -961,8 +956,7 @@ class StreamOverlayCore:
             )
         ]
         items.extend(
-            item(w.isVisible, w.hide, w.show)
-            for w in self._quick_menu.screenshot_windows()
+            item(w.isVisible, w.hide, w.show) for w in self._quick_menu.screenshot_windows()
         )
         items.append(
             item(
@@ -972,13 +966,9 @@ class StreamOverlayCore:
             )
         )
         items.extend(
-            item(w.isVisible, w.hide, w.show)
-            for w in self._remote_screenshot.managed_windows()
+            item(w.isVisible, w.hide, w.show) for w in self._remote_screenshot.managed_windows()
         )
-        items.extend(
-            item(w.isVisible, w.hide, w.show)
-            for w in self._mouse_lock.managed_windows()
-        )
+        items.extend(item(w.isVisible, w.hide, w.show) for w in self._mouse_lock.managed_windows())
         for window in (
             self._chat_window,
             self._history_window,
@@ -1067,10 +1057,7 @@ class StreamOverlayCore:
     def _handle_say(self, payload: dict) -> None:
         # 新对话到达：作废未完成的 Menu 合并（迟到的提问翻译结果不再整替
         # 正文，逐条译文的既有呈现随即恢复常态）
-        if (
-            self._menu_prompt_input is not None
-            or self._menu_prompt_pending_input is not None
-        ):
+        if self._menu_prompt_input is not None or self._menu_prompt_pending_input is not None:
             self._menu_prompt_pending_input = None
             self._menu_prompt_input = None
             self._menu_prompt_state = "idle"
@@ -1135,11 +1122,7 @@ class StreamOverlayCore:
         无前置提问时 what 为空、仅显示选项列表；选项翻译目标（编号拼接，
         兼作缓存键）与去重重置照常；选择后的「→ 已选择：…」提示不受影响。
         """
-        items = [
-            str(item).strip()
-            for item in (payload.get("items") or [])
-            if str(item).strip()
-        ]
+        items = [str(item).strip() for item in (payload.get("items") or []) if str(item).strip()]
         who = str(payload.get("who") or "").strip()
         what = str(payload.get("what") or "").strip()
         choice_text = choice_translation_text(items)
@@ -1170,8 +1153,7 @@ class StreamOverlayCore:
                 self._update_title("出现选项")
         if not self._config.show_original_text:
             logger.debug(
-                "已捕获分支选项（show_original_text=false，正文区不更新）："
-                "%s",
+                "已捕获分支选项（show_original_text=false，正文区不更新）：%s",
                 " / ".join(items) or "<空>",
             )
         effects = payload.get("effects")
@@ -1199,9 +1181,7 @@ class StreamOverlayCore:
             ts=payload.get("ts"),
         )
         if not appended:
-            logger.debug(
-                "副作用日志：未新增条目（同指纹时间窗合并或选项为空）"
-            )
+            logger.debug("副作用日志：未新增条目（同指纹时间窗合并或选项为空）")
         if self._choice_log_window is not None:
             self._choice_log_window.refresh()
 

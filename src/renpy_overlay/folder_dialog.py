@@ -163,9 +163,7 @@ def _shell_item_from_path(path: str) -> ctypes.POINTER(_IShellItem) | None:
         ctypes.c_wchar_p(path), None, ctypes.byref(iid), ctypes.byref(item)
     )
     if hr != S_OK or not item:
-        logger.warning(
-            "解析路径为 IShellItem 失败（%s）：0x%08X", path, hr & 0xFFFFFFFF
-        )
+        logger.warning("解析路径为 IShellItem 失败（%s）：0x%08X", path, hr & 0xFFFFFFFF)
         return None
     return item
 
@@ -208,9 +206,7 @@ def _run_file_dialog(
         # 读取既有选项后叠加模式所需标志（GetOptions 失败则仅设必需标志）
         options = ctypes.c_ulong()
         vtbl.GetOptions(iface, ctypes.byref(options))
-        mode_flags = (
-            FOS_PICKFOLDERS if folders_only else FOS_FILEMUSTEXIST
-        ) | FOS_FORCEFILESYSTEM
+        mode_flags = (FOS_PICKFOLDERS if folders_only else FOS_FILEMUSTEXIST) | FOS_FORCEFILESYSTEM
         hr = vtbl.SetOptions(iface, options.value | mode_flags)
         if hr != S_OK:
             logger.warning("设置对话框选项失败：0x%08X", hr & 0xFFFFFFFF)

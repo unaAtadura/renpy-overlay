@@ -356,9 +356,7 @@ class HotkeyMode(QAbstractNativeEventFilter):
         for key_id, spec in entries:
             parsed = parse_hotkey(spec)
             if parsed is None:
-                logger.warning(
-                    "快捷键 %r 解析失败（热键 id=%#x），跳过注册", spec, key_id
-                )
+                logger.warning("快捷键 %r 解析失败（热键 id=%#x），跳过注册", spec, key_id)
                 failed = True
                 continue
             modifiers, vk = parsed

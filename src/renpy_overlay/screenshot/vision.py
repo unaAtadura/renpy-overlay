@@ -28,8 +28,7 @@ logger = logging.getLogger("renpy_overlay.screenshot.vision")
 #: 首次请求指令：不提"保持原始格式/顺序"（实测 qwen3.5-vl 对多行诗体会被这句
 #: 带偏，只输出保持原文格式的识别结果而不翻译，表现为"返回英文"）
 DEFAULT_SCREENSHOT_PROMPT = (
-    "把图片中的全部文字翻译成简体中文。"
-    "只输出中文译文本身，不要输出原文，不要解释，不要引号。"
+    "把图片中的全部文字翻译成简体中文。只输出中文译文本身，不要输出原文，不要解释，不要引号。"
 )
 
 #: 结果校验未通过（译文疑似未翻译）时的强化重试指令
@@ -41,8 +40,7 @@ RETRY_SCREENSHOT_PROMPT = (
 #: 识别原文指令：与翻译指令明确区分——只输出图中文字原文，不翻译、不改写、
 #: 不添加解释，避免模型自行翻译或改写（供原文译文对照等后续功能复用）
 DEFAULT_OCR_PROMPT = (
-    "把图片中的全部文字原样输出。"
-    "只输出图中文字的原文，不翻译，不改写，不添加解释，不要引号。"
+    "把图片中的全部文字原样输出。只输出图中文字的原文，不翻译，不改写，不添加解释，不要引号。"
 )
 
 #: 译文中 CJK 字符占比低于该阈值时判定为"疑似未翻译"：正常中文译文几乎全
@@ -101,12 +99,8 @@ def translate_image_verified(jpeg_base64: str, abort_check=None, **call_kwargs) 
     if abort_check is not None and abort_check():
         logger.warning("译文疑似未翻译且请求已作废，不重试：%r", text[:50])
         return text
-    logger.warning(
-        "译文疑似未翻译（CJK 占比过低），用强化指令重试一次：%r", text[:50]
-    )
-    retried = translate_image(
-        jpeg_base64, instruction=RETRY_SCREENSHOT_PROMPT, **call_kwargs
-    )
+    logger.warning("译文疑似未翻译（CJK 占比过低），用强化指令重试一次：%r", text[:50])
+    retried = translate_image(jpeg_base64, instruction=RETRY_SCREENSHOT_PROMPT, **call_kwargs)
     if looks_untranslated(retried):
         logger.warning("强化指令重试后仍疑似未翻译，保留重试结果：%r", retried[:50])
     else:
@@ -147,9 +141,7 @@ def translate_image(
         logger.info(
             "发起截图识别翻译请求（model=%s，图片 %d 字节 base64）", model, len(jpeg_base64)
         )
-        data = _request_json(
-            _api_url(base_url, "/chat/completions"), payload, timeout, api_key
-        )
+        data = _request_json(_api_url(base_url, "/chat/completions"), payload, timeout, api_key)
         try:
             content = data["choices"][0]["message"]["content"]
         except (KeyError, IndexError, TypeError) as exc:

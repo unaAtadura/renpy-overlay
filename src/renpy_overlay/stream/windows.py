@@ -208,10 +208,7 @@ class TitleWindow(_StreamWindowBase):
             # （跟手、无惯性；未超阈值保持单击语义）。未锁定态不滚动。
             if getattr(self._host, "_locked", False):
                 visible_w = self._entry_rect.width() if self._entry_rect else 0
-                if (
-                    not self._entry_dragging_scroll
-                    and abs(pos.x() - self._entry_press.x()) > 12
-                ):
+                if not self._entry_dragging_scroll and abs(pos.x() - self._entry_press.x()) > 12:
                     self._entry_dragging_scroll = True
                     # 观测：进入手势即打一条（含可滚动上界）——可区分「未进
                     # 锁定/未进分支」与「进入但夹取为 0（条带未溢出）」
@@ -245,9 +242,7 @@ class TitleWindow(_StreamWindowBase):
                 return
             if (pos - press).manhattanLength() <= 12:  # 未拖动：单击图标分发入口
                 local_x = (
-                    pos.x()
-                    - (self._entry_rect.x() if self._entry_rect else 0)
-                    + self._entry_scroll
+                    pos.x() - (self._entry_rect.x() if self._entry_rect else 0) + self._entry_scroll
                 )
                 dispatch_action(self._entry_strip.action_at(local_x))
             event.accept()
@@ -366,10 +361,7 @@ class TitleWindow(_StreamWindowBase):
             return None
         slot = self._entry_strip.hotzone() + ENTRY_GAP
         local = QPoint(
-            self._entry_rect.x()
-            + index * slot
-            + self._entry_strip.hotzone()
-            - self._entry_scroll,
+            self._entry_rect.x() + index * slot + self._entry_strip.hotzone() - self._entry_scroll,
             self._entry_rect.y(),
         )
         return self.mapToGlobal(local)
@@ -447,9 +439,7 @@ class _Glyph:
 
     __slots__ = ("ch", "x", "baseline", "advance", "row")
 
-    def __init__(
-        self, ch: str, x: float, baseline: float, advance: float, row: int
-    ) -> None:
+    def __init__(self, ch: str, x: float, baseline: float, advance: float, row: int) -> None:
         self.ch = ch
         self.x = x
         self.baseline = baseline
@@ -601,9 +591,7 @@ class BodyWindow(_StreamWindowBase):
         if not self._line_empty and self._line_used + width > self._content_width():
             self._newline()
         baseline = BODY_MARGIN + self.fm.ascent() + self._line * self._line_h
-        self._glyphs.append(
-            _Glyph(ch, BODY_MARGIN + self._line_used, baseline, width, self._line)
-        )
+        self._glyphs.append(_Glyph(ch, BODY_MARGIN + self._line_used, baseline, width, self._line))
         self._line_used += width
         self._line_empty = False
 
@@ -689,9 +677,7 @@ class BodyWindow(_StreamWindowBase):
         """按当前纵坐标更新速度档位：离开防抖区后按档位速率持续滚动。"""
         if not self._drag_scroll_active:
             return
-        self._drag_scroll_rate = body_drag_scroll_rate(
-            y - self._drag_scroll_origin_y, self._line_h
-        )
+        self._drag_scroll_rate = body_drag_scroll_rate(y - self._drag_scroll_origin_y, self._line_h)
         if self._drag_scroll_rate == 0.0:
             self._drag_scroll_timer.stop()
             return

@@ -57,29 +57,29 @@ from .color_picker_dialog import ColorPickerDialog, normalize_hex_color
 logger = logging.getLogger("renpy_overlay.settings_window")
 
 #: 控件类型常量（``SettingSpec.kind``）
-KIND_BOOL = "bool"          # QCheckBox 开关
-KIND_INT = "int"            # QSpinBox（范围 = config 校验范围）
-KIND_FLOAT = "float"        # QDoubleSpinBox
-KIND_STR = "str"            # QLineEdit（API 地址 / 模型 / Key / 快捷键）
-KIND_TEXT = "text"          # QPlainTextEdit（系统提示词）
-KIND_ENUM = "enum"          # QComboBox（choices）
-KIND_LANGS = "langs"        # QLineEdit 逗号分隔语言列表
-KIND_COLOR = "color"        # _ColorField（调色盘对话框取色）
+KIND_BOOL = "bool"  # QCheckBox 开关
+KIND_INT = "int"  # QSpinBox（范围 = config 校验范围）
+KIND_FLOAT = "float"  # QDoubleSpinBox
+KIND_STR = "str"  # QLineEdit（API 地址 / 模型 / Key / 快捷键）
+KIND_TEXT = "text"  # QPlainTextEdit（系统提示词）
+KIND_ENUM = "enum"  # QComboBox（choices）
+KIND_LANGS = "langs"  # QLineEdit 逗号分隔语言列表
+KIND_COLOR = "color"  # _ColorField（调色盘对话框取色）
 
 
 @dataclass(frozen=True)
 class SettingSpec:
     """单个配置键的界面元数据（键名 / 中文名 / 控件类型 / 范围 / 说明）。"""
 
-    key: str                    # config.json 键名（写入与读取的唯一定位）
-    label: str                  # 中文设置名
-    kind: str                   # KIND_* 控件类型
-    default: object             # 默认值（config 模块常量，缺键/回退时显示）
-    minimum: float | None = None    # 数值下限（与 config 校验范围一致）
-    maximum: float | None = None    # 数值上限
-    choices: tuple[str, ...] = ()   # KIND_ENUM 的可选项
-    note: str = ""                  # 取值说明（界面 tooltip + 测试文档）
-    hidden: bool = False            # True = 不在界面展示（记忆型键）
+    key: str  # config.json 键名（写入与读取的唯一定位）
+    label: str  # 中文设置名
+    kind: str  # KIND_* 控件类型
+    default: object  # 默认值（config 模块常量，缺键/回退时显示）
+    minimum: float | None = None  # 数值下限（与 config 校验范围一致）
+    maximum: float | None = None  # 数值上限
+    choices: tuple[str, ...] = ()  # KIND_ENUM 的可选项
+    note: str = ""  # 取值说明（界面 tooltip + 测试文档）
+    hidden: bool = False  # True = 不在界面展示（记忆型键）
 
 
 # ------------------------------------------------------------------ 键规格表
@@ -90,29 +90,46 @@ def _api_main_specs() -> tuple[SettingSpec, ...]:
     """LLM API 主链路四键 + 思考模式（翻译与预构建栏目共用同一份 spec）。"""
     return (
         SettingSpec(
-            "api_base_url", "API 地址", KIND_STR, config.DEFAULT_BASE_URL,
+            "api_base_url",
+            "API 地址",
+            KIND_STR,
+            config.DEFAULT_BASE_URL,
             note="OpenAI 兼容接口地址（翻译 / 预构建 / 备用链路的主入口）",
         ),
         SettingSpec(
-            "api_timeout", "超时（秒）", KIND_FLOAT, config.DEFAULT_API_TIMEOUT,
-            minimum=1.0, maximum=600.0,
+            "api_timeout",
+            "超时（秒）",
+            KIND_FLOAT,
+            config.DEFAULT_API_TIMEOUT,
+            minimum=1.0,
+            maximum=600.0,
             note="单次请求超时；预构建并发任务同用此值",
         ),
         SettingSpec(
-            "model", "模型代号", KIND_STR, config.DEFAULT_MODEL,
+            "model",
+            "模型代号",
+            KIND_STR,
+            config.DEFAULT_MODEL,
             note="留空 = 自动向 /v1/models 发现第一个已加载模型",
         ),
         SettingSpec(
-            "api_key", "API Key", KIND_STR, config.DEFAULT_API_KEY,
+            "api_key",
+            "API Key",
+            KIND_STR,
+            config.DEFAULT_API_KEY,
             note="留空 = 不携带鉴权头",
         ),
         SettingSpec(
-            "enable_thinking", "启用模型思考（reasoning）", KIND_BOOL,
+            "enable_thinking",
+            "启用模型思考（reasoning）",
+            KIND_BOOL,
             config.DEFAULT_ENABLE_THINKING,
             note="开启后显著变慢，默认关闭",
         ),
         SettingSpec(
-            "reasoning_effort", "reasoning_effort", KIND_STR,
+            "reasoning_effort",
+            "reasoning_effort",
+            KIND_STR,
             config.DEFAULT_REASONING_EFFORT,
             note="关闭思考时发送的取值（LM Studio 靠它真正关闭思考）",
         ),
@@ -125,15 +142,21 @@ _API_MAIN_SPECS = _api_main_specs()
 #: 不再单独标注，统一由「确定」后的二次确认弹窗承担）
 _STREAM_SIZE_SPECS = (
     SettingSpec(
-        "stream_window_width", "正文窗宽度（像素）", KIND_INT,
+        "stream_window_width",
+        "正文窗宽度（像素）",
+        KIND_INT,
         config.DEFAULT_STREAM_WINDOW_WIDTH,
-        minimum=config.MIN_STREAM_WINDOW_WIDTH, maximum=7680,
+        minimum=config.MIN_STREAM_WINDOW_WIDTH,
+        maximum=7680,
         note="实际显示宽度还会被游戏窗口宽度钳制",
     ),
     SettingSpec(
-        "stream_window_height", "正文窗高度（像素）", KIND_INT,
+        "stream_window_height",
+        "正文窗高度（像素）",
+        KIND_INT,
         config.DEFAULT_STREAM_WINDOW_HEIGHT,
-        minimum=config.MIN_STREAM_WINDOW_HEIGHT, maximum=2160,
+        minimum=config.MIN_STREAM_WINDOW_HEIGHT,
+        maximum=2160,
     ),
 )
 
@@ -144,29 +167,42 @@ _SECTIONS: tuple[tuple[str, tuple[SettingSpec, ...]], ...] = (
         "翻译",
         (
             SettingSpec(
-                "auto_translate", "自动翻译", KIND_BOOL, config.DEFAULT_AUTO_TRANSLATE,
+                "auto_translate",
+                "自动翻译",
+                KIND_BOOL,
+                config.DEFAULT_AUTO_TRANSLATE,
                 note="锁定状态下按间隔自动翻译最新对话",
             ),
             SettingSpec(
-                "auto_translate_interval", "自动翻译间隔（秒）", KIND_FLOAT,
+                "auto_translate_interval",
+                "自动翻译间隔（秒）",
+                KIND_FLOAT,
                 config.DEFAULT_AUTO_TRANSLATE_INTERVAL,
-                minimum=config.MIN_AUTO_TRANSLATE_INTERVAL, maximum=60.0,
+                minimum=config.MIN_AUTO_TRANSLATE_INTERVAL,
+                maximum=60.0,
                 note="过小的值会让轮询空转（下限 0.1 秒）",
             ),
             SettingSpec(
-                "show_original_text", "正文区显示游戏原文", KIND_BOOL,
+                "show_original_text",
+                "正文区显示游戏原文",
+                KIND_BOOL,
                 config.DEFAULT_SHOW_ORIGINAL_TEXT,
                 note="开启后正文区随对话显示原文（译文照常）",
             ),
             SettingSpec(
-                "translation_cache_size_kb", "内存翻译缓存上限（KB）", KIND_INT,
+                "translation_cache_size_kb",
+                "内存翻译缓存上限（KB）",
+                KIND_INT,
                 config.DEFAULT_TRANSLATION_CACHE_SIZE_KB,
-                minimum=1, maximum=1048576,
+                minimum=1,
+                maximum=1048576,
                 note="FIFO 分桶淘汰",
             ),
             *_API_MAIN_SPECS,
             SettingSpec(
-                "system_prompt", "系统提示词", KIND_TEXT,
+                "system_prompt",
+                "系统提示词",
+                KIND_TEXT,
                 config.DEFAULT_SYSTEM_PROMPT,
                 note="只输出译文的指令默认即可满足多数场景",
             ),
@@ -176,40 +212,69 @@ _SECTIONS: tuple[tuple[str, tuple[SettingSpec, ...]], ...] = (
         "预构建翻译缓存",
         (
             SettingSpec(
-                "max_concurrency", "并发上限", KIND_INT, config.DEFAULT_MAX_CONCURRENCY,
-                minimum=1, maximum=config.MAX_CONCURRENCY_LIMIT,
+                "max_concurrency",
+                "并发上限",
+                KIND_INT,
+                config.DEFAULT_MAX_CONCURRENCY,
+                minimum=1,
+                maximum=config.MAX_CONCURRENCY_LIMIT,
                 note="自适应并发的在途请求数上限（1..64）",
             ),
             SettingSpec(
-                "initial_concurrency", "起步并发", KIND_INT, config.DEFAULT_INITIAL_CONCURRENCY,
-                minimum=1, maximum=config.MAX_CONCURRENCY_LIMIT,
+                "initial_concurrency",
+                "起步并发",
+                KIND_INT,
+                config.DEFAULT_INITIAL_CONCURRENCY,
+                minimum=1,
+                maximum=config.MAX_CONCURRENCY_LIMIT,
                 note="本轮保守起步值，按服务端处理速度自动爬坡",
             ),
             SettingSpec(
-                "concurrency_increase_after", "连成功多少条后 +1", KIND_INT,
-                config.DEFAULT_CONCURRENCY_INCREASE_AFTER, minimum=1, maximum=1000,
+                "concurrency_increase_after",
+                "连成功多少条后 +1",
+                KIND_INT,
+                config.DEFAULT_CONCURRENCY_INCREASE_AFTER,
+                minimum=1,
+                maximum=1000,
             ),
             SettingSpec(
-                "latency_guard_seconds", "时延闸门（秒）", KIND_FLOAT,
-                config.DEFAULT_LATENCY_GUARD_SECONDS, minimum=1.0, maximum=600.0,
+                "latency_guard_seconds",
+                "时延闸门（秒）",
+                KIND_FLOAT,
+                config.DEFAULT_LATENCY_GUARD_SECONDS,
+                minimum=1.0,
+                maximum=600.0,
                 note="近期成功时延中位数超过此值不再升档",
             ),
             SettingSpec(
-                "circuit_break_threshold", "连续不可达熔断阈值", KIND_INT,
-                config.DEFAULT_CIRCUIT_BREAK_THRESHOLD, minimum=1, maximum=100,
+                "circuit_break_threshold",
+                "连续不可达熔断阈值",
+                KIND_INT,
+                config.DEFAULT_CIRCUIT_BREAK_THRESHOLD,
+                minimum=1,
+                maximum=100,
                 note="连续 N 条端点不可达判定服务离线，终止本轮",
             ),
             SettingSpec(
-                "retries", "单条失败重试次数", KIND_INT, config.DEFAULT_RETRIES,
-                minimum=0, maximum=config.MAX_RETRIES_LIMIT,
+                "retries",
+                "单条失败重试次数",
+                KIND_INT,
+                config.DEFAULT_RETRIES,
+                minimum=0,
+                maximum=config.MAX_RETRIES_LIMIT,
             ),
             SettingSpec(
-                "include_tl_strings", "扫描 game/tl/ 翻译文件", KIND_BOOL,
+                "include_tl_strings",
+                "扫描 game/tl/ 翻译文件",
+                KIND_BOOL,
                 config.DEFAULT_INCLUDE_TL_STRINGS,
                 note="把 tl 下的翻译文件纳入扫描（translate strings 块）",
             ),
             SettingSpec(
-                "tl_langs", "tl 语言过滤", KIND_LANGS, config.DEFAULT_TL_LANGS,
+                "tl_langs",
+                "tl 语言过滤",
+                KIND_LANGS,
+                config.DEFAULT_TL_LANGS,
                 note="逗号分隔语言；留空 = 全部语言",
             ),
             *_API_MAIN_SPECS,
@@ -219,21 +284,33 @@ _SECTIONS: tuple[tuple[str, tuple[SettingSpec, ...]], ...] = (
         "视觉/识图",
         (
             SettingSpec(
-                "api_base_url_vision", "视觉 API 地址", KIND_STR,
+                "api_base_url_vision",
+                "视觉 API 地址",
+                KIND_STR,
                 config.DEFAULT_API_BASE_URL_VISION,
                 note="留空 = 跟随主链路 api_base_url",
             ),
             SettingSpec(
-                "model_vision", "视觉模型", KIND_STR, config.DEFAULT_MODEL_VISION,
+                "model_vision",
+                "视觉模型",
+                KIND_STR,
+                config.DEFAULT_MODEL_VISION,
                 note="留空 = 自动向 /v1/models 发现首个可用模型",
             ),
             SettingSpec(
-                "api_key_vision", "视觉 API Key", KIND_STR, config.DEFAULT_API_KEY_VISION,
+                "api_key_vision",
+                "视觉 API Key",
+                KIND_STR,
+                config.DEFAULT_API_KEY_VISION,
                 note="留空 = 不携带鉴权头",
             ),
             SettingSpec(
-                "screenshot_compress_percent", "截图压缩百分比", KIND_INT,
-                config.DEFAULT_SCREENSHOT_COMPRESS_PERCENT, minimum=1, maximum=100,
+                "screenshot_compress_percent",
+                "截图压缩百分比",
+                KIND_INT,
+                config.DEFAULT_SCREENSHOT_COMPRESS_PERCENT,
+                minimum=1,
+                maximum=100,
                 note="发送 API 前的等比压缩（像素面积比，越小越省流量）",
             ),
         ),
@@ -242,15 +319,24 @@ _SECTIONS: tuple[tuple[str, tuple[SettingSpec, ...]], ...] = (
         "语音识别（ASR）",
         (
             SettingSpec(
-                "api_base_url_asr", "ASR API 地址", KIND_STR, config.DEFAULT_API_BASE_URL_ASR,
+                "api_base_url_asr",
+                "ASR API 地址",
+                KIND_STR,
+                config.DEFAULT_API_BASE_URL_ASR,
                 note="留空 = 跟随主链路 api_base_url",
             ),
             SettingSpec(
-                "model_asr", "ASR 模型", KIND_STR, config.DEFAULT_MODEL_ASR,
+                "model_asr",
+                "ASR 模型",
+                KIND_STR,
+                config.DEFAULT_MODEL_ASR,
                 note="留空 = 跟随主链路 model",
             ),
             SettingSpec(
-                "api_key_asr", "ASR API Key", KIND_STR, config.DEFAULT_API_KEY_ASR,
+                "api_key_asr",
+                "ASR API Key",
+                KIND_STR,
+                config.DEFAULT_API_KEY_ASR,
                 note="留空 = 跟随主链路 api_key",
             ),
         ),
@@ -259,16 +345,24 @@ _SECTIONS: tuple[tuple[str, tuple[SettingSpec, ...]], ...] = (
         "实时语音识别",
         (
             SettingSpec(
-                "api_base_url_asr_rt", "实时 ASR API 地址", KIND_STR,
+                "api_base_url_asr_rt",
+                "实时 ASR API 地址",
+                KIND_STR,
                 config.DEFAULT_API_BASE_URL_ASR_RT,
                 note="不回退其它链路；留空即实时识别不可用",
             ),
             SettingSpec(
-                "model_asr_rt", "实时 ASR 模型", KIND_STR, config.DEFAULT_MODEL_ASR_RT,
+                "model_asr_rt",
+                "实时 ASR 模型",
+                KIND_STR,
+                config.DEFAULT_MODEL_ASR_RT,
                 note="不回退其它链路；留空即不可用",
             ),
             SettingSpec(
-                "api_key_asr_rt", "实时 ASR API Key", KIND_STR, config.DEFAULT_API_KEY_ASR_RT,
+                "api_key_asr_rt",
+                "实时 ASR API Key",
+                KIND_STR,
+                config.DEFAULT_API_KEY_ASR_RT,
                 note="不回退其它链路；留空即不可用",
             ),
         ),
@@ -277,17 +371,20 @@ _SECTIONS: tuple[tuple[str, tuple[SettingSpec, ...]], ...] = (
         "截图翻译与快捷键",
         (
             SettingSpec(
-                "hotkey_main", "快捷键模式主开关", KIND_STR, config.DEFAULT_HOTKEY_MAIN,
+                "hotkey_main",
+                "快捷键模式主开关",
+                KIND_STR,
+                config.DEFAULT_HOTKEY_MAIN,
                 note="全局热键（如 alt+t）；不含 Ctrl 以规避 Ren'Py 持续快进",
             ),
             *tuple(
-                SettingSpec(
-                    f"hotkey_window_{index}", f"截图窗口 {index} 热键", KIND_STR, default
-                )
+                SettingSpec(f"hotkey_window_{index}", f"截图窗口 {index} 热键", KIND_STR, default)
                 for index, default in enumerate(config.DEFAULT_HOTKEY_WINDOWS, start=1)
             ),
             SettingSpec(
-                "hotkey_mouse_escape", "锁鼠标逃脱热键", KIND_STR,
+                "hotkey_mouse_escape",
+                "锁鼠标逃脱热键",
+                KIND_STR,
                 config.DEFAULT_HOTKEY_MOUSE_ESCAPE,
                 note="锁鼠标区域开启期间全程注册的保底退出方式",
             ),
@@ -297,43 +394,62 @@ _SECTIONS: tuple[tuple[str, tuple[SettingSpec, ...]], ...] = (
         "遥控截图",
         (
             SettingSpec(
-                "remote_screenshot_enable", "遥控截图开关", KIND_BOOL,
+                "remote_screenshot_enable",
+                "遥控截图开关",
+                KIND_BOOL,
                 config.DEFAULT_REMOTE_SCREENSHOT_ENABLE,
                 note="快捷键模式期间生成 A/B 触发/瞄准小圆窗",
             ),
             SettingSpec(
-                "remote_screenshot_hide", "初始隐藏遥控器", KIND_BOOL,
+                "remote_screenshot_hide",
+                "初始隐藏遥控器",
+                KIND_BOOL,
                 config.DEFAULT_REMOTE_SCREENSHOT_HIDE,
                 note="开启后快捷菜单初始显示为“显示遥控器”，且开启快捷键模式时不自动显示 A/B 窗口",
             ),
             SettingSpec(
-                "remote_screenshot_interval", "自动化截图间隔（秒）", KIND_FLOAT,
+                "remote_screenshot_interval",
+                "自动化截图间隔（秒）",
+                KIND_FLOAT,
                 config.DEFAULT_REMOTE_SCREENSHOT_INTERVAL,
-                minimum=config.MIN_REMOTE_SCREENSHOT_INTERVAL, maximum=60.0,
+                minimum=config.MIN_REMOTE_SCREENSHOT_INTERVAL,
+                maximum=60.0,
             ),
             SettingSpec(
-                "remote_cache_size_count", "自动化缓存条数", KIND_INT,
+                "remote_cache_size_count",
+                "自动化缓存条数",
+                KIND_INT,
                 config.DEFAULT_REMOTE_CACHE_SIZE_COUNT,
-                minimum=config.MIN_REMOTE_CACHE_SIZE_COUNT, maximum=999,
+                minimum=config.MIN_REMOTE_CACHE_SIZE_COUNT,
+                maximum=999,
                 note="签名↔译文的内存循环队列容量",
             ),
             SettingSpec(
-                "remote_signature_algo", "画面签名算法", KIND_ENUM,
-                config.DEFAULT_REMOTE_SIGNATURE_ALGO, choices=("1", "2"),
+                "remote_signature_algo",
+                "画面签名算法",
+                KIND_ENUM,
+                config.DEFAULT_REMOTE_SIGNATURE_ALGO,
+                choices=("1", "2"),
                 note="1=精确哈希(像素 SHA-256,仅像素完全一致判同,默认)/"
-                     "2=感知签名(32x16 灰度网格阈值相似,容忍轻微噪点);"
-                     "启动时读取一次,重启后载入新值",
+                "2=感知签名(32x16 灰度网格阈值相似,容忍轻微噪点);"
+                "启动时读取一次,重启后载入新值",
             ),
             SettingSpec(
-                "remote_screenshot_diameterA", "触发器（A）直径", KIND_INT,
+                "remote_screenshot_diameterA",
+                "触发器（A）直径",
+                KIND_INT,
                 config.DEFAULT_REMOTE_SCREENSHOT_DIAMETER,
-                minimum=config.MIN_REMOTE_SCREENSHOT_DIAMETER, maximum=500,
+                minimum=config.MIN_REMOTE_SCREENSHOT_DIAMETER,
+                maximum=500,
                 note="低于 20 像素无法瞄准，回退默认",
             ),
             SettingSpec(
-                "remote_screenshot_diameterB", "瞄准器（B）直径", KIND_INT,
+                "remote_screenshot_diameterB",
+                "瞄准器（B）直径",
+                KIND_INT,
                 config.DEFAULT_REMOTE_SCREENSHOT_DIAMETER,
-                minimum=config.MIN_REMOTE_SCREENSHOT_DIAMETER, maximum=500,
+                minimum=config.MIN_REMOTE_SCREENSHOT_DIAMETER,
+                maximum=500,
             ),
         ),
     ),
@@ -341,9 +457,12 @@ _SECTIONS: tuple[tuple[str, tuple[SettingSpec, ...]], ...] = (
         "听歌识曲",
         (
             SettingSpec(
-                "recording_duration", "录制时长（秒）", KIND_INT,
+                "recording_duration",
+                "录制时长（秒）",
+                KIND_INT,
                 config.DEFAULT_RECORDING_DURATION,
-                minimum=config.MIN_RECORDING_DURATION, maximum=60,
+                minimum=config.MIN_RECORDING_DURATION,
+                maximum=60,
                 note="低于 3 秒的采样难以命中指纹库",
             ),
         ),
@@ -352,7 +471,10 @@ _SECTIONS: tuple[tuple[str, tuple[SettingSpec, ...]], ...] = (
         "视频录制与剪辑",
         (
             SettingSpec(
-                "fullscreen_mode", "全屏渲染路径", KIND_ENUM, config.DEFAULT_FULLSCREEN_MODE,
+                "fullscreen_mode",
+                "全屏渲染路径",
+                KIND_ENUM,
+                config.DEFAULT_FULLSCREEN_MODE,
                 choices=("sdl", "qt"),
                 note="sdl=SDL 独立窗口（更稳）/ qt=Qt 顶层回退",
             ),
@@ -363,32 +485,50 @@ _SECTIONS: tuple[tuple[str, tuple[SettingSpec, ...]], ...] = (
         (
             *_STREAM_SIZE_SPECS,
             SettingSpec(
-                "stream_window_font_size", "正文字号（像素）", KIND_INT,
+                "stream_window_font_size",
+                "正文字号（像素）",
+                KIND_INT,
                 config.DEFAULT_STREAM_WINDOW_FONT_SIZE,
-                minimum=config.MIN_STREAM_FONT_SIZE, maximum=96,
+                minimum=config.MIN_STREAM_FONT_SIZE,
+                maximum=96,
             ),
             SettingSpec(
-                "stream_window_line_spacing", "正文行距倍数", KIND_FLOAT,
+                "stream_window_line_spacing",
+                "正文行距倍数",
+                KIND_FLOAT,
                 config.DEFAULT_STREAM_WINDOW_LINE_SPACING,
-                minimum=config.MIN_STREAM_LINE_SPACING, maximum=3.0,
+                minimum=config.MIN_STREAM_LINE_SPACING,
+                maximum=3.0,
                 note="小于 1.0 会上下行重叠",
             ),
             SettingSpec(
-                "stream_window_title_font_size", "标题字号（像素）", KIND_INT,
+                "stream_window_title_font_size",
+                "标题字号（像素）",
+                KIND_INT,
                 config.DEFAULT_STREAM_WINDOW_TITLE_FONT_SIZE,
-                minimum=config.MIN_STREAM_FONT_SIZE, maximum=48,
+                minimum=config.MIN_STREAM_FONT_SIZE,
+                maximum=48,
             ),
             SettingSpec(
-                "stream_window_title_gap", "标题与正文间距（像素）", KIND_INT,
-                config.DEFAULT_STREAM_WINDOW_TITLE_GAP, minimum=0, maximum=100,
+                "stream_window_title_gap",
+                "标题与正文间距（像素）",
+                KIND_INT,
+                config.DEFAULT_STREAM_WINDOW_TITLE_GAP,
+                minimum=0,
+                maximum=100,
             ),
             SettingSpec(
-                "translate_window_style", "悬浮窗样式", KIND_ENUM,
-                config.DEFAULT_TRANSLATE_WINDOW_STYLE, choices=("1", "2"),
+                "translate_window_style",
+                "悬浮窗样式",
+                KIND_ENUM,
+                config.DEFAULT_TRANSLATE_WINDOW_STYLE,
+                choices=("1", "2"),
                 note="1=透明双窗（默认）；2=半透明黑色悬浮窗",
             ),
             SettingSpec(
-                "body_fill_color", "正文文字颜色", KIND_COLOR,
+                "body_fill_color",
+                "正文文字颜色",
+                KIND_COLOR,
                 config.DEFAULT_BODY_FILL_COLOR,
                 note="标题与正文文字填充色（仅样式 1）；点确定后即时生效",
             ),
@@ -398,28 +538,42 @@ _SECTIONS: tuple[tuple[str, tuple[SettingSpec, ...]], ...] = (
         "AI 对话窗",
         (
             SettingSpec(
-                "chat_window_width", "对话窗宽度（像素）", KIND_INT,
+                "chat_window_width",
+                "对话窗宽度（像素）",
+                KIND_INT,
                 config.DEFAULT_CHAT_WINDOW_WIDTH,
-                minimum=config.MIN_STREAM_WINDOW_WIDTH, maximum=7680,
+                minimum=config.MIN_STREAM_WINDOW_WIDTH,
+                maximum=7680,
                 note="缺省时回退正文窗宽度",
             ),
             SettingSpec(
-                "chat_window_height", "对话窗高度（像素）", KIND_INT,
+                "chat_window_height",
+                "对话窗高度（像素）",
+                KIND_INT,
                 config.DEFAULT_CHAT_WINDOW_HEIGHT,
-                minimum=config.MIN_STREAM_WINDOW_HEIGHT, maximum=2160,
+                minimum=config.MIN_STREAM_WINDOW_HEIGHT,
+                maximum=2160,
                 note="缺省时回退正文窗高度",
             ),
             SettingSpec(
-                "api_base_url_chat", "AI 对话 API 地址", KIND_STR,
+                "api_base_url_chat",
+                "AI 对话 API 地址",
+                KIND_STR,
                 config.DEFAULT_API_BASE_URL_CHAT,
                 note="仅对话窗口文本请求使用；留空 = 跟随主链路 api_base_url",
             ),
             SettingSpec(
-                "model_chat", "AI 对话模型", KIND_STR, config.DEFAULT_MODEL_CHAT,
+                "model_chat",
+                "AI 对话模型",
+                KIND_STR,
+                config.DEFAULT_MODEL_CHAT,
                 note="留空 = 跟随主链路 model",
             ),
             SettingSpec(
-                "api_key_chat", "AI 对话 API Key", KIND_STR, config.DEFAULT_API_KEY_CHAT,
+                "api_key_chat",
+                "AI 对话 API Key",
+                KIND_STR,
+                config.DEFAULT_API_KEY_CHAT,
                 note="留空 = 跟随主链路 api_key",
             ),
         ),
@@ -640,9 +794,7 @@ class SettingsWindow(QWidget):
         # ---- 底部按钮行：确定（触发热重载） / 关闭 --------------------------
         self._hint_label = QLabel("", self)
         buttons = QDialogButtonBox(self)
-        ok_button = buttons.addButton(
-            "确定", QDialogButtonBox.ButtonRole.AcceptRole
-        )
+        ok_button = buttons.addButton("确定", QDialogButtonBox.ButtonRole.AcceptRole)
         ok_button.setObjectName("reload_button")
         buttons.addButton("关闭", QDialogButtonBox.ButtonRole.RejectRole)
         buttons.accepted.connect(self._on_reload_clicked)
@@ -822,9 +974,7 @@ class _SectionStack(QWidget):
             form.addRow(spec.label, widget)
         scroll_note = ""
         if specs and any(spec.note for spec in specs):
-            scroll_note = "  ".join(
-                f"{spec.label}：{spec.note}" for spec in specs if spec.note
-            )
+            scroll_note = "  ".join(f"{spec.label}：{spec.note}" for spec in specs if spec.note)
         note_label = QLabel(scroll_note, page)
         note_label.setWordWrap(True)
         note_label.setStyleSheet("color: gray;")
@@ -855,30 +1005,22 @@ class _SectionStack(QWidget):
         if spec.kind == KIND_TEXT:
             widget = QPlainTextEdit()
             widget.setFixedHeight(widget.fontMetrics().height() * 5)
-            widget.textChanged.connect(
-                lambda s=spec, w=widget: self._on_change(s, w.toPlainText())
-            )
+            widget.textChanged.connect(lambda s=spec, w=widget: self._on_change(s, w.toPlainText()))
             return widget
         if spec.kind == KIND_ENUM:
             widget = QComboBox()
             widget.addItems(list(spec.choices))
-            widget.currentTextChanged.connect(
-                lambda text, s=spec: self._on_change(s, text)
-            )
+            widget.currentTextChanged.connect(lambda text, s=spec: self._on_change(s, text))
             return widget
         if spec.kind == KIND_LANGS:
             widget = QLineEdit()
-            widget.editingFinished.connect(
-                lambda s=spec, w=widget: self._on_change(s, w.text())
-            )
+            widget.editingFinished.connect(lambda s=spec, w=widget: self._on_change(s, w.text()))
             return widget
         if spec.kind == KIND_COLOR:
             return _ColorField(lambda color, s=spec: self._on_change(s, color))
         # KIND_STR（含快捷键 / API 地址 / 模型 / Key）
         widget = QLineEdit()
-        widget.editingFinished.connect(
-            lambda s=spec, w=widget: self._on_change(s, w.text())
-        )
+        widget.editingFinished.connect(lambda s=spec, w=widget: self._on_change(s, w.text()))
         return widget
 
     def set_current_section(self, name: str, raw: dict) -> None:

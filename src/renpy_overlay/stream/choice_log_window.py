@@ -179,9 +179,7 @@ class _DragHandle(QWidget):
 
     def apply_lock(self, locked: bool) -> None:
         """锁定态光标切换：解锁 = 移动样式（SizeAll），锁定 = 可滚动手形。"""
-        self.setCursor(
-            Qt.CursorShape.OpenHandCursor if locked else Qt.CursorShape.SizeAllCursor
-        )
+        self.setCursor(Qt.CursorShape.OpenHandCursor if locked else Qt.CursorShape.SizeAllCursor)
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
@@ -234,13 +232,10 @@ def render_entries_html(entries) -> str:
                     text = html.escape(summary, quote=False)  # 解析成功：仅摘要
                 else:
                     text = html.escape(raw, quote=False)  # 动态/未命中：仅完整原文（不截断）
-                parts.append(
-                    f"<div style='color:{color};margin-left:14px;'>{text}</div>"
-                )
+                parts.append(f"<div style='color:{color};margin-left:14px;'>{text}</div>")
     if not parts:
         parts.append(
-            f"<div style='color:{_COLOR_MUTED};margin-top:10px;'>"
-            "暂无记录：选项出现时自动累积</div>"
+            f"<div style='color:{_COLOR_MUTED};margin-top:10px;'>暂无记录：选项出现时自动累积</div>"
         )
     return (
         "<html><body style='font-family: Microsoft YaHei UI; font-size:11px;'>"
@@ -322,9 +317,7 @@ class ChoiceLogWindow(QWidget):
         位移超过启动阈值才进入移动/滚动——双击按击位移低，互不误判。"""
         local = self.mapFromGlobal(global_pos)
         rs, re = self._resize_right_band()
-        edge = edge_at(
-            local.x(), local.y(), self.width(), self.height(), RESIZE_EDGE_PX, rs, re
-        )
+        edge = edge_at(local.x(), local.y(), self.width(), self.height(), RESIZE_EDGE_PX, rs, re)
         if should_begin_resize(self._locked, edge):
             self._begin_resize(edge, global_pos)
             return
@@ -426,9 +419,7 @@ class ChoiceLogWindow(QWidget):
         文本光标。"""
         local = self.mapFromGlobal(global_pos)
         rs, re = self._resize_right_band()
-        edge = edge_at(
-            local.x(), local.y(), self.width(), self.height(), RESIZE_EDGE_PX, rs, re
-        )
+        edge = edge_at(local.x(), local.y(), self.width(), self.height(), RESIZE_EDGE_PX, rs, re)
         if self._locked:
             edge = None  # 锁定态不可拉伸：不显示热区光标与高亮
             cursor = Qt.CursorShape.OpenHandCursor
@@ -458,9 +449,7 @@ class ChoiceLogWindow(QWidget):
 
     def _update_scroll_drag(self, current_y: float) -> None:
         """按当前纵坐标换算档位速率：防抖区停表，离开防抖区启动/提速。"""
-        self._scroll_rate = scroll_drag_rate(
-            current_y - self._scroll_origin_y, self._line_height()
-        )
+        self._scroll_rate = scroll_drag_rate(current_y - self._scroll_origin_y, self._line_height())
         if self._scroll_rate == 0.0:
             self._scroll_drag_timer.stop()
             return
@@ -489,7 +478,9 @@ class ChoiceLogWindow(QWidget):
         self.update()
         logger.info(
             "选项副作用日志%s",
-            "已锁定（按住左键拖动滚动日志，窗口不动）" if locked else "已解锁（按住左键拖动移动窗口）",
+            "已锁定（按住左键拖动滚动日志，窗口不动）"
+            if locked
+            else "已解锁（按住左键拖动移动窗口）",
         )
 
     def _line_height(self) -> float:
@@ -585,9 +576,7 @@ class ChoiceLogWindow(QWidget):
         r, g, b, a = ENTRY_BACKDROP_COLOR
         painter.setPen(Qt.PenStyle.NoPen)
         painter.setBrush(QColor(r, g, b, a))
-        painter.drawRoundedRect(
-            QRectF(self.rect()), ENTRY_BACKDROP_RADIUS, ENTRY_BACKDROP_RADIUS
-        )
+        painter.drawRoundedRect(QRectF(self.rect()), ENTRY_BACKDROP_RADIUS, ENTRY_BACKDROP_RADIUS)
         # 可拉伸视觉提示（移植自 screenshot.window_visual）：判定见
         # shows_resize_hints——锁定态不可拉伸，手柄与悬停高亮全部隐藏；
         # 未锁定时四角常驻半透明白短线 + 悬停边缘亮白反馈线（resize 进行

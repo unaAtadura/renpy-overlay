@@ -46,9 +46,7 @@ def body_mask_bands(
     for row in sorted(rows):
         x0, x1 = rows[row]
         center_y = BODY_MARGIN + row * line_h + box_h / 2.0
-        bands.append(
-            (x0 - MASK_PAD_X, center_y - band_h / 2.0, (x1 - x0) + 2 * MASK_PAD_X, band_h)
-        )
+        bands.append((x0 - MASK_PAD_X, center_y - band_h / 2.0, (x1 - x0) + 2 * MASK_PAD_X, band_h))
     return bands
 
 

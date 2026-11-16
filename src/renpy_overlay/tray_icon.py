@@ -189,15 +189,11 @@ class TrayVisibilityController:
             if id(item) not in snapshot_visible and _is_visible_safe(item):
                 _safe(item.hide)
                 suppressed += 1
-        restored = sum(
-            _safe(item.restore) for item, visible in self._snapshot if visible
-        )
+        restored = sum(_safe(item.restore) for item, visible in self._snapshot if visible)
         self._snapshot = []
         self._hidden = False
         self._set_label(self.menu_label())
-        logger.info(
-            "托盘已恢复窗口（放回 %d 项，压回隐藏期间复活的 %d 项）", restored, suppressed
-        )
+        logger.info("托盘已恢复窗口（放回 %d 项，压回隐藏期间复活的 %d 项）", restored, suppressed)
 
 
 class TrayIconController:

@@ -34,6 +34,7 @@ def db_path_for(game_dir) -> Path:
     """游戏根目录对应的翻译数据库路径（GUI 展示 / 预构建提示用）。"""
     return Path(game_dir) / CACHE_DIR_NAME / DB_FILENAME
 
+
 #: 进程级写锁：同一库存在两条写链路 —— 前台翻译落库（Qt 主线程）与离线
 #: 预构建落库（后台线程，独立连接）；put/delete 持锁串行化，粒度为单条
 #: 记录，对既有主线程调用方无竞争（恒立即获得）。读不加锁（读写在

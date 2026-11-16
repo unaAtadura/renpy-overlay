@@ -72,9 +72,7 @@ def normalize(text) -> str:
     return str(text or "").strip().casefold()
 
 
-def next_match(
-    row_texts: list[tuple[str, str]], query: str, start: int, forward: bool
-) -> int:
+def next_match(row_texts: list[tuple[str, str]], query: str, start: int, forward: bool) -> int:
     """查找下一个匹配行索引（纯函数，便于离线单测）。
 
     部分文字匹配：任一列归一化后**包含**查询词即命中（需求：匹配字段的
