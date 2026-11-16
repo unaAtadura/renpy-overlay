@@ -406,6 +406,9 @@ class EditorWindow(QMainWindow):
         self._api_release = api_release
         # 文件对话框 directory 参数要求 str（default_video_dir 返回 Path）
         self._video_dir = str(video_dir) if video_dir else ""
+        # 音轨实际时长（声波图就绪时回填）：probe 的容器时长可能是视频流
+        # 时长，音轨更长时按视频时长送识别会漏掉尾部音频
+        self._audio_duration_ms: int | None = None
 
         # ---- 模型与命令流 ------------------------------------------------------
         self._model = TimelineModel(self)
@@ -573,6 +576,7 @@ class EditorWindow(QMainWindow):
                 "声波图不可用（无音频轨或解码失败）", category="播放"
             )
             return
+        self._audio_duration_ms = wave.duration_ms  # 音轨实际时长（一键字幕送识别用）
         self._waveform.set_waveform(wave)
         self._log_panel.append_info(
             f"声波图就绪（{wave.duration_ms}ms，块 {wave.block_ms}ms）",
@@ -1007,6 +1011,9 @@ class EditorWindow(QMainWindow):
         if answer != QMessageBox.StandardButton.Yes:
             self._log_panel.append_info("制作字幕已取消", category="字幕")
             return
+        # 生命周期同一键字幕：不设 parent + finished→deleteLater 自回收；
+        # 信号接窗口绑定方法（仅回收方式，交互行为不变）
+        self._subtitle_output_path = subtitle_path
         worker = _SubtitleWorker(
             segments,
             video_path,
@@ -1014,23 +1021,11 @@ class EditorWindow(QMainWindow):
             self._config,
             api_acquire=self._api_acquire,
             api_release=self._api_release,
-            parent=self,
         )
-        worker.entry_progress.connect(
-            lambda done, total, note: self._log_panel.append_progress(
-                f"字幕进度：{done} / {total} {note}", category="字幕"
-            )
-        )
-        worker.finished_ok.connect(
-            lambda n: self._log_panel.append_success(
-                f"字幕制作完成：共 {n} 条 → {subtitle_path}", category="字幕"
-            )
-        )
-        worker.failed.connect(
-            lambda msg: self._log_panel.append_error(
-                f"字幕制作失败：{msg}", category="字幕"
-            )
-        )
+        worker.entry_progress.connect(self._on_subtitle_progress)
+        worker.finished_ok.connect(self._on_subtitle_done)
+        worker.failed.connect(self._on_subtitle_failed)
+        worker.finished.connect(worker.deleteLater)
         self._subtitle_worker = worker
         worker.start()
         self._log_panel.append_info(
@@ -1058,7 +1053,11 @@ class EditorWindow(QMainWindow):
                 "一键字幕无效：未打开视频", category="字幕"
             )
             return
-        duration_ms = self._model.total_duration_ms()
+        # 送识别时长取音轨实际时长（上轮诊断采纳项）：容器时长可能是视
+        # 频流时长，音轨更长时按视频时长截取会漏掉尾部音频（实测全番
+        # 1501s vs 音轨 1618s，漏 117s）
+        audio_ms = self._audio_duration_ms or 0
+        duration_ms = max(self._model.total_duration_ms(), audio_ms)
         if duration_ms <= 0:
             self._log_panel.append_warning(
                 "一键字幕无效：视频时长未知", category="字幕"
@@ -1103,6 +1102,11 @@ class EditorWindow(QMainWindow):
         if answer != QMessageBox.StandardButton.Yes:
             self._log_panel.append_info("一键字幕已取消", category="字幕")
             return
+        # 生命周期：不设 parent（窗口 WA_DeleteOnClose 销毁时不连带销毁
+        # 运行中的 QThread，消除 CRITICAL destroyed-while-running）；完成
+        # 后经 finished→deleteLater 自回收；信号接窗口绑定方法（窗口销毁
+        # 后连接自动断开，无悬空回调访问已销毁控件）
+        self._oneclick_subtitle_path = subtitle_path
         worker = OneClickSubtitleWorker(
             video_path=video_path,
             duration_ms=duration_ms,
@@ -1110,32 +1114,49 @@ class EditorWindow(QMainWindow):
             config=self._config,
             api_acquire=self._api_acquire,
             api_release=self._api_release,
-            parent=self,
         )
-        worker.stage.connect(
-            lambda line: self._log_panel.append_progress(line, category="字幕")
-        )
-        worker.entry_progress.connect(
-            lambda done, total, note: self._log_panel.append_progress(
-                f"一键字幕进度：{done} / {total} {note}", category="字幕"
-            )
-        )
-        worker.finished_ok.connect(
-            lambda n: self._log_panel.append_success(
-                f"一键字幕完成：共 {n} 条 → {subtitle_path}", category="字幕"
-            )
-        )
-        worker.failed.connect(
-            lambda msg: self._log_panel.append_error(
-                f"一键字幕失败：{msg}", category="字幕"
-            )
-        )
+        worker.stage.connect(self._on_oneclick_stage)
+        worker.entry_progress.connect(self._on_oneclick_batch_progress)
+        worker.finished_ok.connect(self._on_oneclick_ok)
+        worker.failed.connect(self._on_oneclick_failed)
+        worker.finished.connect(worker.deleteLater)
         worker.finished.connect(lambda: setattr(self, "_oneclick_worker", None))
         self._oneclick_worker = worker
         worker.start()
         self._log_panel.append_info(
             f"一键字幕已启动：整段视频 → {subtitle_path}", category="字幕"
         )
+
+    def _on_oneclick_stage(self, line: str) -> None:
+        self._log_panel.append_progress(line, category="字幕")
+
+    def _on_oneclick_batch_progress(self, done: int, total: int, note: str) -> None:
+        self._log_panel.append_progress(
+            f"一键字幕进度：{done} / {total} 句 {note}", category="字幕"
+        )
+
+    def _on_oneclick_ok(self, count: int) -> None:
+        self._log_panel.append_success(
+            f"一键字幕完成：共 {count} 条 → {self._oneclick_subtitle_path}",
+            category="字幕",
+        )
+
+    def _on_oneclick_failed(self, msg: str) -> None:
+        self._log_panel.append_error(f"一键字幕失败：{msg}", category="字幕")
+
+    def _on_subtitle_progress(self, done: int, total: int, note: str) -> None:
+        self._log_panel.append_progress(
+            f"字幕进度：{done} / {total} {note}", category="字幕"
+        )
+
+    def _on_subtitle_done(self, count: int) -> None:
+        self._log_panel.append_success(
+            f"字幕制作完成：共 {count} 条 → {self._subtitle_output_path}",
+            category="字幕",
+        )
+
+    def _on_subtitle_failed(self, msg: str) -> None:
+        self._log_panel.append_error(f"字幕制作失败：{msg}", category="字幕")
 
     def _load_subtitles(self) -> None:
         """加载字幕：同名 ASS → 解析 Dialogue → 切片标记映射（先清空现有切片）。"""
@@ -1206,29 +1227,29 @@ class EditorWindow(QMainWindow):
             self._log_panel.append_info(
                 f"导出策略：重编码（帧精确，CRF={crf}）", category="导出"
             )
-        worker = _ExportWorker(
-            clips, str(out_path), mode=mode, crf=crf, parent=self
-        )
-        worker.progress_logged.connect(
-            lambda line: self._log_panel.append_progress(line, category="导出")
-        )
+        # 生命周期同上：不设 parent + finished→deleteLater 自回收（回收
+        # 方式变更，导出交互行为不变）
+        worker = _ExportWorker(clips, str(out_path), mode=mode, crf=crf)
+        worker.progress_logged.connect(self._on_export_progress_line)
         worker.finished_ok.connect(self._on_export_done)
-        worker.failed.connect(
-            lambda msg: self._log_panel.append_error(
-                f"导出失败：{msg}", category="导出"
-            )
-        )
-        worker.aborted.connect(
-            lambda: self._log_panel.append_info(
-                "导出已中断（半成品已清理）", category="导出"
-            )
-        )
+        worker.failed.connect(self._on_export_failed)
+        worker.aborted.connect(self._on_export_aborted)
+        worker.finished.connect(worker.deleteLater)
         worker.finished.connect(lambda: setattr(self, "_export_worker", None))
         self._export_worker = worker
         worker.start()
         self._log_panel.append_info(
             f"导出已启动：{len(clips)} 个片段 → {out_path}", category="导出"
         )
+
+    def _on_export_progress_line(self, line: str) -> None:
+        self._log_panel.append_progress(line, category="导出")
+
+    def _on_export_failed(self, msg: str) -> None:
+        self._log_panel.append_error(f"导出失败：{msg}", category="导出")
+
+    def _on_export_aborted(self) -> None:
+        self._log_panel.append_info("导出已中断（半成品已清理）", category="导出")
 
     def _on_export_done(self, out_path: str) -> None:
         """导出完成：实际大小 + 与预估对比误差（需求 3）；清空命令流。"""
@@ -1271,6 +1292,17 @@ class EditorWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:  # noqa: N802
         self._pane.pause_engine()
+        # 后台 worker 生命周期：均不设 parent（窗口销毁不连带销毁运行中的
+        # QThread，消除 CRITICAL destroyed-while-running），此处仅请求协
+        # 作停止；线程在协作点退出后经 finished→deleteLater 自回收（不
+        # wait，避免阻塞窗口关闭）
+        for worker in (
+            getattr(self, "_subtitle_worker", None),
+            getattr(self, "_oneclick_worker", None),
+            getattr(self, "_export_worker", None),
+        ):
+            if worker is not None and worker.isRunning():
+                worker.stop()
         if self._overlay is not None:
             self._overlay.shutdown()
             self._overlay = None
