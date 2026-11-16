@@ -68,6 +68,10 @@ addopts = "-q"
 line-length = 100
 target-version = "py310"
 src = ["src", "tests"]
+# payload/ 为注入 Ren'Py 进程的 Python 2.7 兼容代码（lint 侧已全量忽略，
+# 见下方 per-file-ignores 说明）：format 一并排除，避免重排破坏手工维护
+# 的 py2 兼容形态；per-file-ignores 仅作用于 lint，对 format 不生效
+extend-exclude = ["src/renpy_overlay/payload"]
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "UP", "B"]
