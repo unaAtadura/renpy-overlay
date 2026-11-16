@@ -41,6 +41,7 @@ API 互斥：worker 开始经 ``api_acquire`` 占用宿主互斥槽（与实时�
 from __future__ import annotations
 
 import io
+import json
 import logging
 import re
 import threading
@@ -68,6 +69,8 @@ __all__ = [
     "ASR_STAGE_INTERVAL_S",
     "AsrSentence",
     "CHUNK_MS",
+    "CacheState",
+    "CacheWriter",
     "DashscopeSentenceClient",
     "FEED_REALTIME_FACTOR",
     "FINISH_WAIT_INTERVAL_S",
@@ -81,12 +84,16 @@ __all__ = [
     "SentencePlan",
     "TRANSLATE_BATCH_SIZE",
     "build_sentence_plans",
+    "cache_path_for",
     "collect_sentences",
     "count_chars",
     "format_mmss",
     "iter_translate_batches",
+    "load_cache_sentences",
+    "match_cache_meta",
     "parse_batch_reply",
     "plan_subtitle_entries",
+    "read_cache_state",
     "read_resume_point",
     "run_one_click",
     "split_src_aligned",
@@ -121,6 +128,8 @@ FINISH_WAIT_INTERVAL_S = 1.0
 #: 的尾部上下文（流式 ASR 从句中起喂会漏句首音节；典型语速 5–7 字/秒
 #: 下 3s 覆盖约半句到一句；长句场景可增大到 5s，见文档已知限制）
 RESUME_OVERLAP_S = 3.0
+#: 识别缓存元数据匹配容差（毫秒）：音轨时长差超过该值视为不同视频
+CACHE_META_TOLERANCE_MS = 5000
 
 #: 每片帧数（16kHz × 200ms = 3200 帧 PCM16）
 CHUNK_FRAMES = ASR_SAMPLE_RATE * CHUNK_MS // 1000
@@ -379,15 +388,17 @@ class DashscopeSentenceClient:
     依赖缺失时构造即抛 :class:`RuntimeError`。
     """
 
-    def __init__(self, base_url: str, api_key: str, model: str) -> None:
+    def __init__(self, base_url: str, api_key: str, model: str, on_sentence=None) -> None:
         try:
             import dashscope
             from dashscope.audio.asr import Recognition, RecognitionResult
         except ImportError as exc:  # 与 asr_rt 的 find_spec 探测口径一致
             raise RuntimeError("dashscope 依赖未安装") from exc
         self._is_sentence_end = RecognitionResult.is_sentence_end
+        self._on_sentence = on_sentence  # 每句到达回调（识别缓存写入用）
         self.sentences: list[AsrSentence] = []
         self.error: str | None = None
+        self.callback_error: str | None = None
         dashscope.base_websocket_api_url = openai_base_url_to_ws_url(base_url)
         dashscope.api_key = api_key
         outer = self
@@ -408,7 +419,15 @@ class DashscopeSentenceClient:
                 # 可观测性：ASR 原始句子与时间戳落日志（诊断识别质量/
                 # 判定漏句的必要观测点，见 2026-11-16 一键字幕诊断）
                 logger.info("ASR 原始句子：%d-%dms %s", begin_ms, end_ms, text[:80])
-                outer.sentences.append(AsrSentence(begin_ms=begin_ms, end_ms=end_ms, text=text))
+                item = AsrSentence(begin_ms=begin_ms, end_ms=end_ms, text=text)
+                outer.sentences.append(item)
+                if outer._on_sentence is not None:
+                    try:
+                        outer._on_sentence(item)
+                    except Exception as exc:  # 回调异常不可中断 SDK 接收线程：
+                        # 记录后在采集结束时统一收敛为失败（防静默丢缓存）
+                        outer.callback_error = f"识别缓存写入失败：{exc}"
+                        logger.exception("识别缓存写入回调失败（将在采集结束时上报）")
 
             def on_error(self, result) -> None:
                 outer.error = str(
@@ -457,6 +476,7 @@ def collect_sentences(
     model: str,
     client_factory=None,
     on_progress=None,
+    on_sentence=None,
     is_stopped=None,
     sleep_fn=None,
     finish_poll_s: float | None = None,
@@ -467,18 +487,21 @@ def collect_sentences(
     分片，以 :data:`FEED_REALTIME_FACTOR` 倍速节奏喂入（流式模型按
     实时量级供给，避免服务端积压；与一次性泵入相比，停止请求始终能在
     分片间隔内被检查），逐片经 ``on_progress(sent_s, total_s,
-    sentence_count)`` 上报心跳。喂完后收尾（SDK ``stop()`` 内部 join
+    sentence_count)`` 上报心跳；``on_sentence(sentence)`` 在每句到达时
+    触发（识别缓存逐条落盘用，经工厂透传给客户端回调），回调异常收敛
+    为 :class:`RuntimeError`（防静默丢缓存）。喂完后收尾（SDK ``stop()`` 内部 join
     接收线程、等服务端 flush 剩余结果，耗时不可控）放到看门狗线程执
     行：本线程每 :data:`FINISH_WAIT_INTERVAL_S` 秒轮询一次，期间继续
     上报「等待识别服务返回」心跳并检查 ``is_stopped``——停止请求在
     两个轮询周期内放弃收尾直接返回中断（目标 ≤2 秒），SDK 收尾在后台
     守护线程自行完成。识别服务错误（含连接失败）抛 :class:`RuntimeError`。
-    ``client_factory``/``sleep_fn``/``finish_poll_s`` 仅供离线测试注入。
+    ``client_factory``/``sleep_fn``/``finish_poll_s`` 仅供离线测试注入
+    （替身需接受 ``on_sentence`` 关键字参数）。
     """
     if is_stopped is not None and is_stopped():
         return [], True
     factory = client_factory or DashscopeSentenceClient
-    client = factory(base_url, api_key, model)
+    client = factory(base_url, api_key, model, on_sentence=on_sentence)
     try:
         client.start()
     except Exception as exc:
@@ -542,6 +565,9 @@ def collect_sentences(
     error = getattr(client, "error", None)
     if error:
         raise RuntimeError(f"语音识别失败：{error}")
+    callback_error = getattr(client, "callback_error", None)
+    if callback_error:
+        raise RuntimeError(callback_error)
     return list(getattr(client, "sentences", []) or []), False
 
 
@@ -696,6 +722,203 @@ def read_resume_point(subtitle_path: str) -> tuple[bool, int, int]:
     return True, max(0, resume_end), len(entries)
 
 
+# ---------------------------------------------------------------------------
+# 识别缓存（JSON Lines）：两阶段流程的阶段一产物 / 阶段二数据源
+# ---------------------------------------------------------------------------
+
+
+@dataclass
+class CacheState:
+    """识别缓存状态（:func:`read_cache_state` 的结果）。"""
+
+    exists: bool  # 缓存文件是否存在
+    complete: bool  # 识别阶段是否已完成（出现 status=complete 行）
+    ass_done: bool  # 字幕是否已从完整缓存生成过（status=ass_done）
+    resume_end_ms: int  # 已有句子的最大结束时间（续做起点）
+    sentence_count: int  # 已有句子数
+    meta: dict | None  # 元数据行内容（无文件/损坏为 None）
+
+
+def cache_path_for(subtitle_path: str) -> str:
+    """由 ASS 字幕路径推导识别缓存路径（唯一推导点）：``X.ass → X.ass.cache``。"""
+    return subtitle_path + ".cache"
+
+
+def _iter_cache_items(text: str):
+    """逐行解析缓存 JSONL；损坏行跳过并记 warning（局部损坏不影响其余）。"""
+    for raw in text.replace("\r\n", "\n").split("\n"):
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            item = json.loads(line)
+        except json.JSONDecodeError:
+            logger.warning("识别缓存存在损坏行，已跳过：%s", line[:80])
+            continue
+        if isinstance(item, dict):
+            yield item
+
+
+def read_cache_state(cache_path: str) -> CacheState:
+    """读取识别缓存状态；文件不存在 → ``exists=False``。
+
+    status 以最后一条 status 行为准（追加式，不原地改写）；损坏行跳过
+    （见 :func:`_iter_cache_items`）；读取失败（OSError）抛
+    :class:`OneClickSubtitleError`（调用方走错误通道中止）。
+    """
+    path = Path(cache_path)
+    if not path.is_file():
+        return CacheState(
+            exists=False,
+            complete=False,
+            ass_done=False,
+            resume_end_ms=0,
+            sentence_count=0,
+            meta=None,
+        )
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise OneClickSubtitleError(f"读取识别缓存失败：{exc}") from exc
+    complete = False
+    ass_done = False
+    resume_end = 0
+    sentence_count = 0
+    meta = None
+    for item in _iter_cache_items(text):
+        kind = str(item.get("type") or "")
+        if kind == "meta":
+            meta = item
+        elif kind == "sentence":
+            sentence_count += 1
+            resume_end = max(resume_end, int(item.get("end_ms") or 0))
+        elif kind == "status":
+            value = str(item.get("value") or "")
+            complete = complete or value in ("complete", "ass_done")
+            ass_done = ass_done or value == "ass_done"
+    return CacheState(
+        exists=True,
+        complete=complete,
+        ass_done=ass_done,
+        resume_end_ms=max(0, resume_end),
+        sentence_count=sentence_count,
+        meta=meta,
+    )
+
+
+def match_cache_meta(
+    state: CacheState, video_path: str, duration_ms: int, model: str
+) -> tuple[bool, str, list[str]]:
+    """校验缓存元数据与本轮信息；返回 ``(是否匹配, 不匹配原因, 警告列表)``。
+
+    音轨时长差超过 :data:`CACHE_META_TOLERANCE_MS` → 不匹配（可能不是
+    同一视频的缓存，调用方应备份旧缓存后从头识别）；视频路径不同（移
+    动过文件）与模型名不同 → 仅警告并继续（基名相同视为同一视频；换
+    模型为用户主动行为）。缓存无 meta（旧格式/损坏）视为匹配（容错）。
+    """
+    if state.meta is None:
+        return True, "", []
+    warnings: list[str] = []
+    cached_path = str(state.meta.get("video_path") or "")
+    cached_duration = int(state.meta.get("audio_duration_ms") or 0)
+    cached_model = str(state.meta.get("model") or "")
+    if cached_path and cached_path != video_path:
+        warnings.append(
+            f"识别缓存的视频路径与当前不一致（缓存：{cached_path}），视为移动过文件并继续续做"
+        )
+    if cached_model and model and cached_model != model:
+        warnings.append(
+            f"识别缓存的 ASR 模型与当前不一致（缓存：{cached_model}，当前：{model}），"
+            f"前后识别风格可能存在差异"
+        )
+    mismatch_reason = ""
+    if cached_duration and abs(cached_duration - int(duration_ms)) > CACHE_META_TOLERANCE_MS:
+        mismatch_reason = (
+            f"音轨时长不一致（缓存 {cached_duration}ms，当前 {int(duration_ms)}ms），"
+            f"可能不是同一视频的识别缓存"
+        )
+    return (not mismatch_reason), mismatch_reason, warnings
+
+
+def load_cache_sentences(cache_path: str) -> list[AsrSentence]:
+    """读取缓存中的全部句子（阶段二数据源；损坏行跳过，保持到达顺序）。"""
+    path = Path(cache_path)
+    if not path.is_file():
+        return []
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError as exc:
+        raise OneClickSubtitleError(f"读取识别缓存失败：{exc}") from exc
+    sentences: list[AsrSentence] = []
+    for item in _iter_cache_items(text):
+        if str(item.get("type") or "") != "sentence":
+            continue
+        sentences.append(
+            AsrSentence(
+                begin_ms=int(item.get("begin_ms") or 0),
+                end_ms=int(item.get("end_ms") or 0),
+                text=str(item.get("text") or ""),
+            )
+        )
+    return sentences
+
+
+class CacheWriter:
+    """识别缓存追加写入器：每条追加后立即 flush（进程中断零丢失）。
+
+    首次创建时写入 meta 行（续做追加时不重复）；状态以追加 status 行
+    表达（JSONL 只追加不原地改写，读取方以末条为准）。
+    """
+
+    def __init__(self, cache_path: str, meta: dict, *, write_meta: bool = True) -> None:
+        self._handle = open(cache_path, "a", encoding="utf-8")
+        self._closed = False
+        try:
+            if write_meta:
+                self._write_line({"type": "meta", **meta})
+        except OSError as exc:
+            self._handle.close()
+            raise OneClickSubtitleError(f"识别缓存创建失败：{exc}") from exc
+
+    def _write_line(self, item: dict) -> None:
+        self._handle.write(json.dumps(item, ensure_ascii=False) + "\n")
+        self._handle.flush()  # 每条追加后立即落盘（进程中断零丢失）
+
+    def append_sentence(self, sentence: AsrSentence) -> None:
+        """追加一条句子识别结果并立即 flush；关闭后静默忽略。"""
+        if self._closed:
+            return
+        self._write_line(
+            {
+                "type": "sentence",
+                "begin_ms": sentence.begin_ms,
+                "end_ms": sentence.end_ms,
+                "text": sentence.text,
+            }
+        )
+
+    def mark_complete(self) -> None:
+        """标记识别阶段完成（句子全集已定，阶段二可随时重放）。"""
+        if self._closed:
+            return
+        self._write_line({"type": "status", "value": "complete"})
+
+    def close(self) -> None:
+        if not self._closed:
+            self._closed = True
+            self._handle.close()
+
+
+def append_cache_status(cache_path: str, value: str) -> None:
+    """向缓存追加状态行（只追加不改写）；失败仅记日志，不影响字幕结果。"""
+    try:
+        with open(cache_path, "a", encoding="utf-8") as handle:
+            handle.write(json.dumps({"type": "status", "value": value}, ensure_ascii=False) + "\n")
+            handle.flush()
+    except OSError as exc:
+        logger.warning("识别缓存状态写入失败（忽略）：%s", exc)
+
+
 def run_one_click(
     *,
     video_path: str,
@@ -709,7 +932,7 @@ def run_one_click(
     progress=None,
     is_stopped=None,
 ) -> int:
-    """一键字幕主流程，返回已写入条数。
+    """一键字幕主流程（两阶段），返回本次写入条数。
 
     ``translate_fn``/``asr_collector``/``extract_fn`` 仅供离线测试注入；
     ``stage(line)`` 上报阶段进度行（含喂入/等待收尾心跳，间隔不超过
@@ -717,55 +940,99 @@ def run_one_click(
     翻译进度（done/total 均为句子数，note 附带已写行数）——worker 分别
     桥接到日志面板的两类信号。
 
-    **断点续做**：同名字幕文件已存在时（:func:`read_resume_point`），
-    从其最大结束时间向前回溯 :data:`RESUME_OVERLAP_S` 秒截取音轨重识
-    别（流式 ASR 从句中起喂会漏句首音节，回溯覆盖被中断半句的尾部上
-    下文）；识别句子时间戳平移到绝对时间轴后，丢弃 ``end <= 续做起
-    点`` 的重叠句（句末时间对齐去重——落盘的都是句末完整句，被中断的
-    半句从未落盘、其真实起点不早于边界，回溯窗口保证其被完整重识别）；
-    头段仅在全新（无文件/空文件）时写入，续做不重复追加已有条目。
+    **两阶段流程**：阶段一（识别）把 ASR 句子级结果逐条追加写入识别缓
+    存（:func:`cache_path_for`，JSON Lines，每条立即 flush，进程中断零
+    丢失），中断只保留缓存、不碰 ASS；识别正常收尾后标记缓存 complete。
+    阶段二（编排）统一读取缓存，执行分行、原文对齐、分组批量翻译与
+    时间轴分配，生成最终 ASS（完整重建：头段 + 全部条目，识别缓存完
+    整时随时可重放）。
 
-    字幕文件在音频提取成功后即创建/打开并按需写入 ASS 头（中断/异常
-    时文件与日志全程可见）；翻译逐批追加 + flush，中断保留已写内容；
-    提取失败抛 :class:`RuntimeError`（不建文件）；空识别/续做起点越界
-    抛 :class:`RuntimeError`；翻译/写入/读已有字幕失败抛
-    :class:`OneClickSubtitleError`（携带已写入条数）。
+    **断点续做**：缓存存在时以缓存为主数据源——partial 从最大结束时间
+    向前回溯 :data:`RESUME_OVERLAP_S` 秒重识别（流式 ASR 从句中起喂会
+    漏句首音节），新句平移到绝对时间轴并丢弃 ``end <= 续做起点`` 的重
+    叠句（句末时间对齐去重）后追加进缓存；complete 则跳过识别直接从
+    缓存重放阶段二。缓存不存在而 ASS 有条目时按 ASS 末尾兜底续做
+    （:func:`read_resume_point`）。缓存已从完整识别生成过字幕且 ASS 仍
+    在（status=ass_done）时提示已完成并返回。
+
+    元数据（视频路径/音轨时长/模型名）与本轮不一致时：时长不一致 →
+    旧缓存改名 .bak 后从头识别（路径/模型不一致仅警告继续，见
+    :func:`match_cache_meta`）。音频提取失败/空识别/续做起点越界/缓存
+    损坏抛 :class:`RuntimeError`；缓存与字幕读写失败抛
+    :class:`OneClickSubtitleError`——均由调用方写入错误通道。
     """
     stopped = is_stopped or (lambda: False)
     emit_stage = stage or (lambda line: None)
     emit_progress = progress or (lambda done, total, note: None)
     extract = extract_fn or extract_wav
-
-    # 1) 断点续做检测：已有字幕文件则从其末尾回溯重识别（不重复写头/条目）
-    file_exists, resume_end_ms, resume_count = read_resume_point(subtitle_path)
     total_s_all = max(1, duration_ms) / 1000.0
-    if file_exists and resume_end_ms >= max(1, duration_ms):
-        raise RuntimeError(
-            f"一键字幕失败：续做起点（{format_mmss(resume_end_ms)}）已不早于音频"
-            f"总时长（{format_mmss(duration_ms)}），无可续做内容；"
-            f"如需从头重做请删除同名字幕文件"
+
+    # ---- 阶段 0：状态判定（识别缓存为主，ASS 兜底） ------------------------
+    cache_path = cache_path_for(subtitle_path)
+    state = read_cache_state(cache_path)
+    if state.exists:
+        matched, mismatch_reason, meta_warnings = match_cache_meta(
+            state, video_path, duration_ms, getattr(config, "model_asr_rt", "")
         )
-    resume_start_ms = max(0, resume_end_ms - int(RESUME_OVERLAP_S * 1000)) if file_exists else 0
+        for line in meta_warnings:
+            emit_stage(f"一键字幕：{line}")
+        if not matched:
+            backup_path = cache_path + ".bak"
+            try:
+                Path(cache_path).replace(backup_path)
+            except OSError as exc:
+                raise OneClickSubtitleError(
+                    f"识别缓存与本轮视频信息不一致（{mismatch_reason}），"
+                    f"且旧缓存改名失败：{exc}；请手动处理 "
+                    f"{Path(cache_path).name} 后重试"
+                ) from exc
+            emit_stage(
+                f"一键字幕：识别缓存与本轮视频信息不一致（{mismatch_reason}），"
+                f"旧缓存已改名为 {Path(backup_path).name}，将从头识别"
+            )
+            state = read_cache_state(cache_path)
+    if Path(subtitle_path).is_file():
+        ass_exists, ass_end_ms, ass_entry_count = read_resume_point(subtitle_path)
+    else:
+        ass_exists, ass_end_ms, ass_entry_count = False, 0, 0
 
-    # 2) 截取本轮识别区间的音轨（16k 单声道 wav；失败/空输出 None）
-    wav = extract(video_path=video_path, start_s=resume_start_ms / 1000.0, end_s=total_s_all)
-    if wav is None:
-        raise RuntimeError("一键字幕失败：音频提取失败（无音轨或解码失败）")
+    resume_from = "none"  # none / cache / ass
+    resume_end_ms = 0
+    resume_start_ms = 0
+    skip_recognition = False
+    recognized_complete = False  # 缓存是否已包含句子全集（决定阶段二后是否标记 ass_done）
+    if state.exists:
+        resume_from = "cache"
+        resume_end_ms = state.resume_end_ms
+        if state.complete:
+            skip_recognition = True  # 句子全集已定：跳过识别直接编排
+            recognized_complete = True
+    elif ass_exists and ass_entry_count:
+        resume_from = "ass"
+        resume_end_ms = ass_end_ms
+    if resume_from != "none":
+        resume_start_ms = max(0, resume_end_ms - int(RESUME_OVERLAP_S * 1000))
+        if not skip_recognition and resume_end_ms >= max(1, duration_ms):
+            raise RuntimeError(
+                f"一键字幕失败：续做起点（{format_mmss(resume_end_ms)}）已不早于音频"
+                f"总时长（{format_mmss(duration_ms)}），无可续做内容；"
+                f"如需从头重做请删除识别缓存（{Path(cache_path).name}）与同名字幕文件"
+            )
+    if skip_recognition and ass_exists and ass_entry_count:
+        emit_stage(
+            f"一键字幕：字幕已生成且识别缓存完整（{state.sentence_count} 句）；"
+            f"重做请删除同名字幕与识别缓存（{Path(cache_path).name}）"
+        )
+        return 0
 
-    # 3) 早期打开字幕文件：头仅在全新（无文件/空文件）时写入，续做不重复
-    header_needed = (not file_exists) or Path(subtitle_path).stat().st_size == 0
-    try:
-        sub_file = open(subtitle_path, "a", encoding="utf-8")
-    except OSError as exc:
-        raise OneClickSubtitleError(f"字幕文件创建失败：{exc}", 0) from exc
-    written = 0
-    translated = 0
-    try:
-        if header_needed:
-            sub_file.write(ASS_HEADER)  # 头段一次（续做时文件已含头，不重复）
-            sub_file.flush()
-
-        # 4) 时间戳 ASR（asr_rt 三键不回退；中断/空结果分别明确处理）
+    # ---- 阶段一：识别（唯一产出 = 识别缓存；中断不碰 ASS） -----------------
+    asr_stopped = False
+    sentences: list[AsrSentence] = []
+    cache_writer = None
+    if not skip_recognition:
+        wav = extract(video_path=video_path, start_s=resume_start_ms / 1000.0, end_s=total_s_all)
+        if wav is None:
+            raise RuntimeError("一键字幕失败：音频提取失败（无音轨或解码失败）")
         asr_base_url, asr_model, asr_api_key = resolve_asr_rt_options(config)
         collector = asr_collector or collect_sentences
         stage_state = {"monotonic": 0.0, "start": time.monotonic()}
@@ -789,30 +1056,61 @@ def run_one_click(
                     f"已识别 {sentence_count} 句，已用时 {elapsed:.0f} 秒）"
                 )
 
-        if file_exists:
+        if resume_from == "cache":
             emit_stage(
-                f"一键字幕：检测到已有字幕 {resume_count} 条，"
+                f"一键字幕：检测到识别缓存 {state.sentence_count} 句，"
+                f"续做起点 {format_mmss(resume_end_ms)}（向前回溯 {RESUME_OVERLAP_S:.0f} 秒）"
+            )
+        elif resume_from == "ass":
+            emit_stage(
+                f"一键字幕：检测到已有字幕 {ass_entry_count} 条（无识别缓存），"
                 f"续做起点 {format_mmss(resume_end_ms)}（向前回溯 {RESUME_OVERLAP_S:.0f} 秒）"
             )
         emit_stage(f"一键字幕：开始识别（音频 {total_s_all:.0f} 秒）")
-        sentences, asr_stopped = collector(
-            wav,
-            base_url=asr_base_url,
-            api_key=asr_api_key,
-            model=asr_model,
-            on_progress=_on_asr_progress,
-            is_stopped=stopped,
+        cache_writer = CacheWriter(
+            cache_path,
+            meta={
+                "video_path": video_path,
+                "audio_duration_ms": int(duration_ms),
+                "model": getattr(config, "model_asr_rt", ""),
+            },
+            write_meta=not state.exists,
         )
-        if asr_stopped:
-            emit_stage(f"一键字幕已中断（识别阶段），已保留 {resume_count} 条（本次未新增条目）")
-            return 0
-        if not sentences:
-            scope = "续做起点之后的剩余音频" if file_exists else "音频"
-            raise RuntimeError(f"一键字幕失败：{scope}未识别到语音内容")
-        # 续做：识别句时间戳平移到绝对时间轴，再按句末时间对齐去重——
-        # 丢弃 end <= 续做起点的重叠句（回溯段重识别的旧内容），保留
-        # 被中断半句之后的完整新句（其真实起点不早于边界，回溯窗口已
-        # 保证其被完整重识别，不会漏句首）
+
+        def _on_sentence(sentence: AsrSentence) -> None:
+            # 续做：平移到绝对时间轴 + 句末时间对齐去重（end <= 续做起点
+            # 的回溯段旧句不写缓存）；写入缓存即最终事实，阶段二无需二次
+            # 去重。每条追加后立即 flush（进程中断零丢失）
+            item = sentence
+            if resume_start_ms:
+                item = AsrSentence(
+                    begin_ms=sentence.begin_ms + resume_start_ms,
+                    end_ms=sentence.end_ms + resume_start_ms,
+                    text=sentence.text,
+                )
+            if resume_from != "none" and item.end_ms <= resume_end_ms:
+                return
+            if cache_writer is not None:
+                cache_writer.append_sentence(item)
+
+        try:
+            sentences, asr_stopped = collector(
+                wav,
+                base_url=asr_base_url,
+                api_key=asr_api_key,
+                model=asr_model,
+                on_progress=_on_asr_progress,
+                on_sentence=_on_sentence,
+                is_stopped=stopped,
+            )
+        except BaseException:
+            cache_writer.close()  # 识别未完成：缓存保持 partial（不标 complete）
+            raise
+        else:
+            if not asr_stopped:
+                cache_writer.mark_complete()
+                recognized_complete = True
+            cache_writer.close()
         if resume_start_ms:
             sentences = [
                 AsrSentence(
@@ -822,14 +1120,56 @@ def run_one_click(
                 )
                 for s in sentences
             ]
-        if file_exists:
+        if resume_from != "none":
             sentences = [s for s in sentences if s.end_ms > resume_end_ms]
-            if not sentences:
+            if not sentences and not asr_stopped:
                 emit_stage("一键字幕：续做区间未产生新句（回溯段与已有字幕重叠）")
                 return 0
-        emit_stage(f"一键字幕：识别完成，本次 {len(sentences)} 句，开始翻译")
+        if asr_stopped:
+            new_end = max((s.end_ms for s in sentences), default=0)
+            cache_last_end = max(resume_end_ms if resume_from != "none" else 0, new_end)
+            cached_total = (state.sentence_count if resume_from == "cache" else 0) + len(sentences)
+            emit_stage(
+                f"一键字幕已中断（识别阶段），缓存已保留 {cached_total} 句，"
+                f"可从 {format_mmss(cache_last_end)} 续做"
+            )
+            return 0
+        emit_stage(f"一键字幕：识别完成，本次 {len(sentences)} 句，开始编排翻译")
+        if resume_from == "cache":
+            # 缓存即句子全集（含续做前已识别句）：阶段二统一从缓存重放，
+            # 旧句与新句一并编排，避免只写新增句造成条目缺失
+            sentences = load_cache_sentences(cache_path)
+            emit_stage(f"一键字幕：缓存共 {len(sentences)} 句，开始编排翻译")
 
-        # 5) 分组批量翻译 + 逐批编排落盘（flush 中断保留；批末行不越句尾防跨批重叠）
+    # ---- 阶段二：编排生成（分行 → 批量翻译 → 时间轴 → ASS） -----------------
+    if skip_recognition:
+        sentences = load_cache_sentences(cache_path)
+        if not sentences:
+            raise RuntimeError(
+                "一键字幕失败：识别缓存完整但未读到任何句子（缓存可能损坏）；请删除识别缓存后重试"
+            )
+        emit_stage(f"一键字幕：识别缓存完整（{len(sentences)} 句），跳过识别直接编排翻译")
+    if not sentences:
+        scope = "续做起点之后的剩余音频" if resume_from != "none" else "音频"
+        raise RuntimeError(f"一键字幕失败：{scope}未识别到语音内容")
+
+    # 缓存识别完整 → 完整重建 ASS（从缓存重放，自愈上次编排中断的半成品）；
+    # 其余（全新/续做新增）→ 追加模式保留已有条目
+    rebuild_ass = skip_recognition
+    header_needed = rebuild_ass or (
+        not Path(subtitle_path).is_file() or Path(subtitle_path).stat().st_size == 0
+    )
+    try:
+        sub_file = open(subtitle_path, "w" if rebuild_ass else "a", encoding="utf-8")
+    except OSError as exc:
+        raise OneClickSubtitleError(f"字幕文件创建失败：{exc}", 0) from exc
+    written = 0
+    translated = 0
+    try:
+        if header_needed:
+            sub_file.write(ASS_HEADER)  # 头段一次（续做时文件已含头，不重复）
+            sub_file.flush()
+        # 分组批量翻译 + 逐批编排落盘（flush 中断保留；批末行不越句尾防跨批重叠）
         total = len(sentences)
         try:
             batches = iter_translate_batches(
@@ -856,14 +1196,20 @@ def run_one_click(
         except TranslationError as exc:
             # EndpointUnavailable 是 TranslationError 子类，一并收敛
             raise OneClickSubtitleError(str(exc), written) from exc
+        if recognized_complete:
+            # 完整识别 + 编排成功：标记字幕已从完整缓存生成过（下次点击
+            # 直接提示完成，不再重复翻译；写入失败仅记日志不影响字幕）
+            append_cache_status(cache_path, "ass_done")
         if stopped():
             emit_progress(
                 translated,
                 total,
-                f"已中断，保留已落盘 {written} 条（累计 {resume_count + written} 条）",
+                f"已中断（编排阶段），保留已落盘 {written} 条"
+                f"（识别缓存 {len(sentences)} 句已完整保留，再次点击将从缓存直接编排）",
             )
         else:
-            emit_stage(f"一键字幕：本次新增 {written} 条，累计共 {resume_count + written} 条")
+            total_entries = written if rebuild_ass else ass_entry_count + written
+            emit_stage(f"一键字幕：本次新增 {written} 条，累计共 {total_entries} 条")
         return written
     except OSError as exc:
         raise OneClickSubtitleError(f"字幕文件写入失败：{exc}", written) from exc

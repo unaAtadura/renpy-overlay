@@ -6,6 +6,8 @@
 """
 
 import io
+import json
+import logging
 import threading
 import time
 import wave as wave_module
@@ -27,14 +29,21 @@ from renpy_overlay.video.one_click_subtitle import (
     MAX_LINE_CHARS,
     SUBTITLE_ZH_SYSTEM_PROMPT,
     AsrSentence,
+    CacheState,
+    CacheWriter,
     OneClickSubtitleError,
     SentencePlan,
+    append_cache_status,
+    cache_path_for,
     collect_sentences,
     count_chars,
     format_mmss,
     iter_translate_batches,
+    load_cache_sentences,
+    match_cache_meta,
     parse_batch_reply,
     plan_subtitle_entries,
+    read_cache_state,
     read_resume_point,
     run_one_click,
     split_src_aligned,
@@ -60,16 +69,22 @@ def _write_ass(path: str, entries: list[SubtitleEntry]) -> None:
 
 
 class _FakeAsrClient:
-    """collect_sentences 的注入替身：记录调用，返回预置句子。"""
+    """collect_sentences 的注入替身：记录调用，返回预置句子。
+
+    句子在每次 send() 时逐条经 ``on_sentence`` 回调发出（模拟到达时
+    逐句写缓存的时序）。
+    """
 
     created: list["_FakeAsrClient"] = []
     pending: list[AsrSentence] = []
     pending_error: str | None = None
 
-    def __init__(self, base_url: str, api_key: str, model: str) -> None:
+    def __init__(self, base_url: str, api_key: str, model: str, on_sentence=None) -> None:
         self.base_url = base_url
         self.api_key = api_key
         self.model = model
+        self._on_sentence = on_sentence
+        self._emitted = 0
         self.started = False
         self.frames: list[bytes] = []
         self.stop_called = False
@@ -82,6 +97,9 @@ class _FakeAsrClient:
 
     def send(self, pcm: bytes) -> None:
         self.frames.append(pcm)
+        if self._on_sentence is not None and self._emitted < len(self.sentences):
+            self._on_sentence(self.sentences[self._emitted])
+            self._emitted += 1
 
     def stop(self) -> None:
         self.stop_called = True
@@ -370,7 +388,7 @@ class TestCollectSentences:
 
     def test_start_failure_raises_readable(self):
         class _FailStart:
-            def __init__(self, base_url, api_key, model):
+            def __init__(self, base_url, api_key, model, on_sentence=None):
                 pass
 
             def start(self):
@@ -407,6 +425,127 @@ class TestReadResumePoint:
         assert format_mmss(8000) == "00:08"
         assert format_mmss(65_430) == "01:05"
         assert format_mmss(-5) == "00:00"
+
+
+class TestCacheFile:
+    """识别缓存（JSONL）读写：追加即落盘、损坏行容错、元数据匹配。"""
+
+    def _meta(self):
+        return {
+            "video_path": "video.mp4",
+            "audio_duration_ms": 10000,
+            "model": "fun-asr-realtime-2026-02-28",
+        }
+
+    def _state(self, meta):
+        return CacheState(
+            exists=True,
+            complete=False,
+            ass_done=False,
+            resume_end_ms=0,
+            sentence_count=0,
+            meta=meta,
+        )
+
+    def test_cache_path_for(self):
+        assert cache_path_for("X.ass") == "X.ass.cache"
+
+    def test_append_flushes_immediately(self, tmp_path):
+        p = tmp_path / "a.ass.cache"
+        writer = CacheWriter(str(p), meta=self._meta())
+        writer.append_sentence(AsrSentence(0, 100, "x"))
+        # 关闭前即可读到（每条追加后立即 flush，进程中断零丢失）
+        assert len(p.read_text(encoding="utf-8").splitlines()) == 2  # meta + sentence
+        writer.append_sentence(AsrSentence(200, 300, "y"))
+        writer.mark_complete()
+        writer.close()
+        lines = [json.loads(x) for x in p.read_text(encoding="utf-8").splitlines()]
+        assert [x["type"] for x in lines] == ["meta", "sentence", "sentence", "status"]
+        assert lines[0]["video_path"] == "video.mp4"
+        assert lines[-1]["value"] == "complete"
+        writer.append_sentence(AsrSentence(1, 2, "z"))  # 关闭后追加：静默忽略
+        assert len(p.read_text(encoding="utf-8").splitlines()) == 4
+
+    def test_read_cache_state_variants(self, tmp_path):
+        assert not read_cache_state(str(tmp_path / "none.cache")).exists
+        # 仅 meta：partial 无句子
+        p = tmp_path / "partial.cache"
+        writer = CacheWriter(str(p), meta=self._meta())
+        writer.close()
+        state = read_cache_state(str(p))
+        assert state.exists and not state.complete and state.sentence_count == 0
+        # 完整：句子 + complete 行
+        writer = CacheWriter(str(p), meta=self._meta(), write_meta=False)
+        writer.append_sentence(AsrSentence(0, 100, "x"))
+        writer.mark_complete()
+        writer.close()
+        state = read_cache_state(str(p))
+        assert state.complete and state.sentence_count == 1 and state.resume_end_ms == 100
+
+    def test_corrupted_line_skipped_with_warning(self, tmp_path, caplog):
+        p = tmp_path / "a.ass.cache"
+        good = json.dumps(
+            {"type": "sentence", "begin_ms": 0, "end_ms": 100, "text": "x"},
+            ensure_ascii=False,
+        )
+        p.write_text(good + "\n{broken\n" + good + "\n", encoding="utf-8")
+        with caplog.at_level(logging.WARNING, logger="renpy_overlay.video.one_click_subtitle"):
+            state = read_cache_state(str(p))
+        assert state.sentence_count == 2  # 损坏行跳过，其余保留
+        assert any("损坏行" in record.message for record in caplog.records)
+
+    def test_load_cache_sentences_order_and_skip(self, tmp_path):
+        p = tmp_path / "a.ass.cache"
+        p.write_text(
+            json.dumps({"type": "meta"}, ensure_ascii=False)
+            + "\n"
+            + json.dumps(
+                {"type": "sentence", "begin_ms": 0, "end_ms": 100, "text": "a"},
+                ensure_ascii=False,
+            )
+            + "\n{broken\n"
+            + json.dumps(
+                {"type": "sentence", "begin_ms": 200, "end_ms": 300, "text": "b"},
+                ensure_ascii=False,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        sentences = load_cache_sentences(str(p))
+        assert [(s.begin_ms, s.end_ms, s.text) for s in sentences] == [
+            (0, 100, "a"),
+            (200, 300, "b"),
+        ]
+
+    def test_match_cache_meta(self):
+        matched, reason, warnings = match_cache_meta(
+            self._state(self._meta()), "video.mp4", 10000, "fun-asr-realtime-2026-02-28"
+        )
+        assert matched and not warnings and not reason
+
+    def test_match_cache_meta_path_mismatch_warns_but_matches(self):
+        moved = self._state({**self._meta(), "video_path": "other/dir/video.mp4"})
+        matched, _, warnings = match_cache_meta(
+            moved, "video.mp4", 10000, "fun-asr-realtime-2026-02-28"
+        )
+        assert matched and warnings  # 移动过文件：警告但继续续做
+
+    def test_match_cache_meta_model_mismatch_warns_but_matches(self):
+        moved = self._state({**self._meta(), "model": "qwen-audio-3.1-asr-flash-streaming"})
+        matched, _, warnings = match_cache_meta(
+            moved, "video.mp4", 10000, "fun-asr-realtime-2026-02-28"
+        )
+        assert matched and warnings  # 换模型：警告但继续续做
+
+    def test_match_cache_meta_duration_mismatch(self):
+        far = self._state({**self._meta(), "audio_duration_ms": 99999})
+        matched, reason, _ = match_cache_meta(
+            far, "video.mp4", 10000, "fun-asr-realtime-2026-02-28"
+        )
+        assert not matched and "音轨时长不一致" in reason
+
+    def test_match_cache_meta_none_tolerated(self):
+        assert match_cache_meta(self._state(None), "video.mp4", 10000, "m")[0]
 
 
 # ---------------------------------------------------------------------------
@@ -603,23 +742,188 @@ class TestRunOneClick:
         assert entries[0].text_zh == "hello world"
         assert entries[0].text_src == "hello world"  # 双语原文与中文对应
 
-    def test_empty_recognition_raises_with_header_only_file(self, tmp_path):
+    def test_empty_recognition_raises_without_ass(self, tmp_path):
         sub = str(tmp_path / "video.ass")
-        with pytest.raises(RuntimeError, match="未识别到语音内容"):
+        cache = cache_path_for(sub)
+        with pytest.raises(RuntimeError, match="音频未识别到语音内容"):
             self._run(tmp_path, sentences=[])
-        # 早期落盘：字幕头已可见（不再“零落盘”）
-        text = Path(sub).read_text(encoding="utf-8")
-        assert text.startswith(ASS_HEADER)
-        assert parse_ass(text) == []
+        # 两阶段：识别阶段中断/空结果 → 只留缓存，不创建 ASS
+        assert not Path(sub).exists()
+        assert read_cache_state(cache).exists  # 缓存已建（仅元数据，无句子）
 
-    def test_asr_interrupted_keeps_header_only_file(self, tmp_path):
+    def test_recognition_interrupt_keeps_cache_only(self, tmp_path):
+        sub = str(tmp_path / "video.ass")
+        cache = cache_path_for(sub)
         stages: list[str] = []
-        sub, written = self._run(tmp_path, stopped_asr=True, stage=stages.append)
+        sentences = [AsrSentence(0, 2000, "hello world"), AsrSentence(3000, 5000, "goodbye")]
+        flag = {"stop": False}
+
+        def collector(wav, on_sentence=None, **kwargs):
+            for s in sentences[:1]:  # 只到达第一句即被停止
+                if on_sentence:
+                    on_sentence(s)
+            flag["stop"] = True
+            return (list(sentences[:1]), True)
+
+        written = run_one_click(
+            video_path="video.mp4",
+            duration_ms=10000,
+            subtitle_path=sub,
+            config=_FakeConfig(),
+            translate_fn=_protocol_translate,
+            asr_collector=collector,
+            extract_fn=(lambda **kwargs: b"wav"),
+            stage=stages.append,
+            is_stopped=lambda: flag["stop"],
+        )
         assert written == 0
-        assert any("识别阶段" in line for line in stages)  # 中断有明确说明
+        assert not Path(sub).exists()  # 识别阶段中断：不创建 ASS
+        state = read_cache_state(cache)
+        assert state.exists and not state.complete  # 缓存 partial（无 complete 行）
+        assert state.sentence_count == 1  # 已识别句全部留存
+        assert any("缓存已保留 1 句" in line for line in stages)
+        assert any("可从 00:02" in line for line in stages)  # 已留存句末尾为续做起点
+
+    def _cache_meta(self):
+        return {
+            "video_path": "video.mp4",
+            "audio_duration_ms": 10000,
+            "model": "fun-asr-realtime-2026-02-28",
+        }
+
+    def test_cache_partial_resumes_recognition(self, tmp_path):
+        sub = str(tmp_path / "video.ass")
+        cache = cache_path_for(sub)
+        writer = CacheWriter(cache, meta=self._cache_meta())
+        writer.append_sentence(AsrSentence(1000, 4000, "old"))
+        writer.close()  # partial：无 complete 行
+        sentences = [
+            AsrSentence(0, 3000, "dup"),  # 平移后 1000-4000：与缓存重叠 → 丢弃（不写缓存）
+            AsrSentence(3000, 6000, "new"),  # 平移后 4000-7000：新句 → 追加
+        ]
+        extract_calls: list[dict] = []
+        stages: list[str] = []
+
+        def collector(wav, on_sentence=None, **kwargs):
+            for s in sentences:
+                if on_sentence:
+                    on_sentence(s)
+            return (list(sentences), False)
+
+        written = run_one_click(
+            video_path="video.mp4",
+            duration_ms=10000,
+            subtitle_path=sub,
+            config=_FakeConfig(),
+            translate_fn=_protocol_translate,
+            asr_collector=collector,
+            extract_fn=(lambda **kwargs: extract_calls.append(kwargs) or b"wav"),
+            stage=stages.append,
+        )
+        assert written == 2  # 阶段二从缓存全集重放（old + new）
+        assert extract_calls[0]["start_s"] == pytest.approx(1.0)  # 4000 - 回溯 3000
+        lines = [
+            json.loads(x) for x in Path(cache).read_text(encoding="utf-8").splitlines() if x.strip()
+        ]
+        assert [x["type"] for x in lines] == [
+            "meta",
+            "sentence",
+            "sentence",
+            "status",
+            "status",
+        ]
+        assert lines[-2]["value"] == "complete"  # 识别完成
+        assert lines[-1]["value"] == "ass_done"  # 字幕已从完整缓存生成
+        assert [x["text"] for x in lines if x["type"] == "sentence"] == ["old", "new"]
+        entries = parse_ass(Path(sub).read_text(encoding="utf-8"))
+        assert [e.text_zh for e in entries] == ["old", "new"]
+        assert any("续做起点 00:04" in line for line in stages)
+
+    def test_cache_complete_skips_recognition_and_rebuilds_ass(self, tmp_path):
+        sub = str(tmp_path / "video.ass")
+        cache = cache_path_for(sub)
+        writer = CacheWriter(cache, meta=self._cache_meta())
+        writer.append_sentence(AsrSentence(0, 2000, "hello world"))
+        writer.append_sentence(AsrSentence(3000, 5000, "goodbye"))
+        writer.mark_complete()
+        writer.close()
+        calls = {"collect": 0}
+
+        def collector(wav, on_sentence=None, **kwargs):
+            calls["collect"] += 1
+            return ([], False)
+
+        stages: list[str] = []
+        written = run_one_click(
+            video_path="video.mp4",
+            duration_ms=10000,
+            subtitle_path=sub,
+            config=_FakeConfig(),
+            translate_fn=_protocol_translate,
+            asr_collector=collector,
+            extract_fn=(lambda **kwargs: b"wav"),
+            stage=stages.append,
+        )
+        assert calls["collect"] == 0  # 缓存完整：跳过识别
+        assert written == 2
         text = Path(sub).read_text(encoding="utf-8")
-        assert text.startswith(ASS_HEADER)
-        assert parse_ass(text) == []
+        assert text.count("[Events]") == 1  # 头段只写一次
+        assert [e.text_zh for e in parse_ass(text)] == ["hello world", "goodbye"]
+        assert any("跳过识别" in line for line in stages)
+        state = read_cache_state(cache)
+        assert state.ass_done  # 完整生成后标记 ass_done
+
+    def test_cache_ass_done_returns_zero_when_ass_exists(self, tmp_path):
+        sub = str(tmp_path / "video.ass")
+        cache = cache_path_for(sub)
+        writer = CacheWriter(cache, meta=self._cache_meta())
+        writer.append_sentence(AsrSentence(0, 2000, "hello world"))
+        writer.mark_complete()
+        writer.close()
+        append_cache_status(cache, "ass_done")
+        _write_ass(sub, [SubtitleEntry(0, 2000, "hello world", "hello world")])
+        stages: list[str] = []
+        written = run_one_click(
+            video_path="video.mp4",
+            duration_ms=10000,
+            subtitle_path=sub,
+            config=_FakeConfig(),
+            translate_fn=_protocol_translate,
+            asr_collector=lambda wav, on_sentence=None, **kwargs: ([], False),
+            extract_fn=(lambda **kwargs: b"wav"),
+            stage=stages.append,
+        )
+        assert written == 0
+        assert any("字幕已生成且识别缓存完整" in line for line in stages)
+        assert len(parse_ass(Path(sub).read_text(encoding="utf-8"))) == 1  # 未被重写
+
+    def test_cache_meta_mismatch_backs_up_and_restarts(self, tmp_path):
+        sub = str(tmp_path / "video.ass")
+        cache = cache_path_for(sub)
+        writer = CacheWriter(cache, meta={**self._cache_meta(), "audio_duration_ms": 99999})
+        writer.append_sentence(AsrSentence(0, 1000, "other"))
+        writer.close()
+        stages: list[str] = []
+        extract_calls: list[dict] = []
+        written = run_one_click(
+            video_path="video.mp4",
+            duration_ms=10000,
+            subtitle_path=sub,
+            config=_FakeConfig(),
+            translate_fn=_protocol_translate,
+            asr_collector=lambda wav, on_sentence=None, **kwargs: (
+                [AsrSentence(0, 2000, "hello world")],
+                False,
+            ),
+            extract_fn=(lambda **kwargs: extract_calls.append(kwargs) or b"wav"),
+            stage=stages.append,
+        )
+        assert written == 1
+        assert Path(cache + ".bak").exists()  # 旧缓存已备份（数据保全）
+        assert extract_calls[0]["start_s"] == pytest.approx(0.0)  # 从头识别
+        assert any("不一致" in line for line in stages)
+        lines = [json.loads(x) for x in Path(cache).read_text(encoding="utf-8").splitlines()]
+        assert lines[0]["audio_duration_ms"] == 10000  # 新缓存使用本轮元数据
 
     def test_extract_failure_raises_without_file(self, tmp_path):
         sub = str(tmp_path / "video.ass")
