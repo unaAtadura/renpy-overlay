@@ -85,6 +85,7 @@ from .player.engine import PlaybackState
 from .player.renderer_sdl2 import SdlVideoRenderer
 from .player_pane import STEP_MS, PlayerPane, frame_duration_ms
 from .resource_panel import ResourcePanel
+from .subtitle_overlay import FullscreenSubtitleController, load_fullscreen_subtitle
 from .timeline_view import TimelineView
 from .view_state import ViewState
 from .waveform import cached_waveform
@@ -439,6 +440,10 @@ class EditorWindow(QMainWindow):
         #: 全屏渲染路径（"sdl"=SDL 独立窗口默认；"qt"=attach 保底回退；
         #: 非法值已由宿主配置层回退为 "qt"）
         self._fullscreen_mode = getattr(config, "fullscreen_mode", "qt")
+        #: 全屏字幕控制器（进入全屏创建、退出清理；None = 非全屏态）
+        self._subtitle: FullscreenSubtitleController | None = None
+        #: 当前视频像素尺寸（probe 回报；全屏字幕几何换算基准）
+        self._video_wh = (0, 0)
         self._fps = 30.0
 
         #: 切片预览播放：到达终点自动暂停（蒙版点击「播放至终点」）
@@ -566,6 +571,7 @@ class EditorWindow(QMainWindow):
 
         info = probe_media_info(path)
         duration_ms = info.duration_ms if info else 0
+        self._video_wh = (info.width, info.height) if info else (0, 0)
         self._model.load_source(path, duration_ms)
         self._fps = info.fps if info else 30.0
         self._timeline.set_fps(self._fps)
@@ -604,6 +610,9 @@ class EditorWindow(QMainWindow):
         timeline_ms = self._model.source_to_timeline(source_ms)
         self._timeline.set_position(timeline_ms)
         self._waveform.set_position(timeline_ms)
+        if self._subtitle is not None:
+            # 全屏字幕逐帧同步：随上屏帧即时刷新（seek/步进/拖动后不滞后）
+            self._subtitle.update_position(source_ms)
         # 切片预览：到达终点自动暂停（蒙版点击「播放至终点」）
         end = self._preview_end_ms
         if end is not None and source_ms >= end:
@@ -633,6 +642,7 @@ class EditorWindow(QMainWindow):
             self._player.ensure_sdl()
             renderer = SdlVideoRenderer(
                 **self._player.renderer_wiring(),
+                subtitle_provider=self._fullscreen_subtitle_snapshot,
                 on_event=self._on_sdl_event,
                 on_rebind_done=self._on_rebind_done_cb,
             )
@@ -660,6 +670,12 @@ class EditorWindow(QMainWindow):
                 if self._pending_was_playing:
                     self._player.play()
                 self._launch_overlay()
+                if self._subtitle is not None and self._renderer is not None:
+                    # 字幕几何就绪（SDL 回传物理窗口尺寸）；暂停态进入
+                    # 无新帧回报，立即按当前位置发布快照并重绘
+                    geo = self._renderer.fullscreen_geometry
+                    self._subtitle.configure_window(geo[2], geo[3])
+                    self._subtitle.update_position(self._player.position())
                 logger.info(
                     "进入全屏播放（SDL 独立窗口；Esc 退出 / 空格播放暂停 / ←→ 步进）"
                 )
@@ -692,6 +708,7 @@ class EditorWindow(QMainWindow):
             return
         overlay = FullscreenOverlay(self._player)
         overlay.exit_requested.connect(self._exit_fullscreen)
+        overlay.visibility_changed.connect(self._on_overlay_visibility)
         self._overlay = overlay
         overlay.launch_at(geo)
 
@@ -747,18 +764,50 @@ class EditorWindow(QMainWindow):
         if self._renderer is None:
             # 渲染线程未启动（pane 未显示过）：先建线程再切全屏
             self._attach_renderer(self._pane.canvas().native_hwnd())
+        self._build_fullscreen_subtitle()  # 每次进入全屏按当前视频重新加载
         if not self._renderer.rebind_fullscreen():
-            return  # 并发拒绝（日志已打；维持当前态）
+            self._subtitle = None  # 并发拒绝（日志已打；回滚防残留快照）
+            return  # 维持当前态
         self._fullscreen_kind = "sdl-pending"
         self._pending_was_playing = was_playing
         logger.info("进入全屏：rebind 命令已投递，等待渲染线程完成")
+
+    def _build_fullscreen_subtitle(self) -> None:
+        """按当前视频自动加载同名 ASS（静默降级，见 subtitle_overlay）。"""
+        self._subtitle = None
+        path = self._pane.current_video_path()
+        if not path:
+            logger.info("全屏字幕：无当前视频路径，跳过加载")
+            return
+        video_w, video_h = self._video_wh
+        self._subtitle = FullscreenSubtitleController(
+            load_fullscreen_subtitle(path),
+            video_w=video_w,
+            video_h=video_h,
+            on_change=self._on_subtitle_change,
+        )
+
+    def _on_subtitle_change(self) -> None:
+        """字幕快照变化（SDL 路径）：请求渲染器重绘（暂停态及时生效）。"""
+        if self._renderer is not None:
+            self._renderer.request_repaint()
+
+    def _fullscreen_subtitle_snapshot(self):
+        """渲染线程 provider：当前全屏字幕快照（None = 未启用/已退出）。"""
+        return self._subtitle.snapshot() if self._subtitle is not None else None
+
+    def _on_overlay_visibility(self, visible: bool) -> None:
+        """SDL 全屏控制条显隐 → 字幕让位/回落（变化即重发布+重绘）。"""
+        if self._subtitle is not None:
+            self._subtitle.set_bar_visible(visible)
 
     def _enter_fullscreen_attach(self) -> None:
         """attach 保底路径：Qt 顶层窗口 + 画布重绑（本机存在窗口不可见风险）。"""
         was_playing = self._player.playbackState() == PlaybackState.Playing
         if not was_playing:
             self._pane.pause_engine()  # 暂停态保持暂停；播放态不中断音频
-        fullscreen = FullscreenPlayer(self._player)
+        self._build_fullscreen_subtitle()  # 每次进入全屏按当前视频重新加载
+        fullscreen = FullscreenPlayer(self._player, subtitle=self._subtitle)
         fullscreen.exit_requested.connect(self._exit_fullscreen)
         fullscreen.seek_requested.connect(
             lambda delta: self._pane._seek_by(delta)
@@ -772,6 +821,9 @@ class EditorWindow(QMainWindow):
         if was_playing:
             self._player.play()
         fullscreen.sync_from_player()  # 状态继承显示
+        if self._subtitle is not None:
+            # 暂停态进入全屏无新帧回报：立即按当前位置显示首条字幕
+            self._subtitle.update_position(self._player.position())
         fullscreen.start_ui_timer()
         self._fullscreen_kind = "attach"
         # 窗口层状态校验打点：500ms 后实锤"show 了但不可见/未激活"还是"从未 show"
@@ -797,6 +849,9 @@ class EditorWindow(QMainWindow):
         # 全屏面板音量改动回同步嵌入音量条（引擎音量已实时更新，仅补 UI）
         self._pane.sync_volume_ui(self._player.volume())
         if kind == "sdl":
+            if self._subtitle is not None:
+                self._subtitle.reset()  # 停止字幕渲染并清理（嵌入无残留）
+                self._subtitle = None
             if not self._renderer.rebind_embed(self._pane.canvas().native_hwnd()):
                 return  # 并发拒绝（日志已打）
             self._fullscreen_kind = "sdl-exit-pending"
@@ -807,6 +862,9 @@ class EditorWindow(QMainWindow):
             logger.info("退出全屏：嵌入画布重绑已投递")
             return
         if kind == "attach":
+            if self._subtitle is not None:
+                self._subtitle.reset()  # 停止字幕渲染并清理（嵌入无残留）
+                self._subtitle = None
             fullscreen, self._fullscreen = self._fullscreen, None
             fullscreen.stop_ui_timer()
             # 延迟关闭：渲染器离开旧画布（embed 完成回调）后再 close，

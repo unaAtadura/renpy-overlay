@@ -5,11 +5,14 @@ FullscreenPlayer（attach 保底路径）：单引擎双视图 + 底部悬浮控
 :class:`~renpy_overlay.video.clip.player.engine.VideoPlayer`（渲染线程 rebind 本
 窗口画布句柄），「视频播放与全屏播放互不干扰」落实为快捷键按焦点
 窗口路由——本窗口持有焦点时 space/left/right 仅作用于全屏视图，
-不会误操作嵌入面板。
+不会误操作嵌入面板。attach 路径另承载全屏字幕标签（Qt 自绘，
+Qt 绘制约束见 subtitle_overlay 模块注释）。
 
 FullscreenOverlay（SDL 独立全屏路径）：无边框置顶工具窗口承载悬浮
 控制面板（按钮/时长/进度/退出），不抢焦点；鼠标活动双通道——面板
-上 Qt 直驱，面板外经 SDL 事件桥接（renderer 节流转发）。
+上 Qt 直驱，面板外经 SDL 事件桥接（renderer 节流转发）；面板显隐
+经 visibility_changed 信号回传宿主，供全屏字幕让位/回落（SDL 路径
+字幕由渲染器叠加，见 subtitle_overlay）。
 """
 
 from __future__ import annotations
@@ -32,6 +35,7 @@ from PyQt6.QtWidgets import (
 from .player.engine import PlaybackState
 from .player.sync_clock import DEFAULT_FPS
 from .player_pane import SdlCanvas, format_duration, is_playback_toggle_key
+from .subtitle_overlay import SubtitleLabel
 
 logger = logging.getLogger("renpy_overlay.video.clip.fullscreen_player")
 
@@ -46,7 +50,7 @@ class FullscreenPlayer(QWidget):
     exit_requested = pyqtSignal()
     seek_requested = pyqtSignal(int)  # 步进请求（毫秒；正进负退）
 
-    def __init__(self, player, *, parent=None) -> None:
+    def __init__(self, player, *, subtitle=None, parent=None) -> None:
         # 不加 FramelessWindowHint：Windows 下 Frameless+FullScreen 组合
         # 存在窗口不置前/不显示的已知问题（实测两次修复后仍不可见）；
         # WindowFullScreen 状态本身即无边框
@@ -63,6 +67,13 @@ class FullscreenPlayer(QWidget):
 
         self._canvas = SdlCanvas(self)
         self._canvas.setMouseTracking(True)
+
+        # ---- 全屏字幕标签（attach 路径：Qt 自绘；SDL 路径不经本窗口） ----------
+        # 原生属性与画布（原生子 HWND）构成兄弟层序，raise_ 保字幕在上；
+        # 鼠标穿透（标签内 WA_TransparentForMouseEvents）不影响控制条唤醒
+        self._subtitle_label = SubtitleLabel(self._canvas)
+        if subtitle is not None:
+            subtitle.bind_label(self._subtitle_label)
 
         # ---- 悬浮控制条 -------------------------------------------------------
         self._bar = QFrame(self)
@@ -135,12 +146,14 @@ class FullscreenPlayer(QWidget):
         self._place_bar()
         self._bar.show()
         self._bar.raise_()
+        self._subtitle_label.set_bar_visible(True)  # 字幕上移让位
         self._idle_timer.start()
 
     def _hide_bar(self) -> None:
         if self._bar.isVisible():
             logger.info("悬浮条隐藏（3s 无鼠标活动）")
             self._bar.hide()
+            self._subtitle_label.set_bar_visible(False)  # 字幕回落
 
     def _place_bar(self) -> None:
         width = max(420, min(640, self.width() // 2))
@@ -168,11 +181,14 @@ class FullscreenPlayer(QWidget):
         event.accept()
 
     def resizeEvent(self, event) -> None:  # noqa: N802
-        # _bar 在构造尾部才创建：全屏窗口构造期 setWindowState 触发的
-        # resizeEvent 早于 _bar 初始化，需容错（实测崩溃）
+        # _bar/_subtitle_label 在构造尾部才创建：全屏窗口构造期
+        # setWindowState 触发的 resizeEvent 早于二者初始化，需容错（实测崩溃）
         bar = getattr(self, "_bar", None)
         if bar is not None and bar.isVisible():
             self._place_bar()
+        label = getattr(self, "_subtitle_label", None)
+        if label is not None:
+            label.reposition()
         super().resizeEvent(event)
 
     # ---- 窗口层诊断（attach 路径专用：实锤"show 了但不可见"还是"从未 show"） ------
@@ -266,6 +282,7 @@ class FullscreenOverlay(QWidget):
     """
 
     exit_requested = pyqtSignal()
+    visibility_changed = pyqtSignal(bool)  # 面板显隐（全屏字幕让位/回落同步）
 
     def __init__(self, player, *, parent=None) -> None:
         super().__init__(
@@ -357,6 +374,7 @@ class FullscreenOverlay(QWidget):
         self.show()
         self.raise_()
         self.start_ui_timer()
+        self._emit_visibility(True)
         logger.info(
             "悬浮面板已显示（SDL 全屏）：screen_logic=%s sdl_phys=%s "
             "pos=(%d,%d) size=%dx%d dpr=%.2f",
@@ -377,6 +395,7 @@ class FullscreenOverlay(QWidget):
         if not self.isVisible():
             self.show()
             self.raise_()
+            self._emit_visibility(True)
             logger.info("悬浮面板重现（鼠标活动）")
         self._idle_timer.start()
 
@@ -396,6 +415,11 @@ class FullscreenOverlay(QWidget):
         if self.isVisible():
             logger.info("悬浮面板隐藏（3s 无鼠标活动）")
             self.hide()
+            self._emit_visibility(False)
+
+    def _emit_visibility(self, visible: bool) -> None:
+        """面板显隐回传宿主（仅状态翻转时调用；全屏字幕让位同步）。"""
+        self.visibility_changed.emit(visible)
 
     def start_ui_timer(self) -> None:
         self._position_timer.start()
