@@ -37,7 +37,7 @@ import time
 
 import sdl2
 
-from .sync_clock import pace_wait_ms, should_drop, wall_clock_ms
+from .sync_clock import pace_wait_ms, renderer_clock_ms, should_drop
 
 logger = logging.getLogger("renpy_overlay.video.clip.player.renderer_sdl2")
 
@@ -486,11 +486,20 @@ class SdlVideoRenderer(threading.Thread):
         self._on_presented(frame)
 
     def _current_clock(self) -> float:
-        """主时钟：音频优先，None（无音轨/基准失效）回退墙钟推算。"""
-        ms = self._clock_provider()
-        if ms is not None:
-            return ms
-        return wall_clock_ms(self._wall_base_pts, self._wall_base_wall, self._clock_ms())
+        """主时钟：音频优先，None（无音轨/基准失效）回退墙钟推算。
+
+        回退基线跟随最后上屏帧（理由见 sync_clock.renderer_clock_ms）。
+        """
+        return float(
+            renderer_clock_ms(
+                self._clock_provider(),
+                self._last_frame.pts_ms if self._last_frame is not None else None,
+                self._last_present_wall,
+                self._wall_base_pts,
+                self._wall_base_wall,
+                self._clock_ms(),
+            )
+        )
 
     # ---- SDL 纹理操作（渲染线程内） ---------------------------------------------
 
