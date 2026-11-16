@@ -3,9 +3,20 @@
 对应目录：`tests/`（70 个测试文件）。运行命令：
 
 ```bash
-uv run pytest          # 单元测试
-uv run ruff check .    # 静态检查
+uv run pytest                    # 单元测试
+uv run ruff check .              # 静态检查
+uv run ruff format --check .     # 格式检查（与 check 一并跑）
+uv run pre-commit run --all-files  # 提交前门禁全量自检（check + format）
 ```
+
+**格式门禁**（2026-11 起）：全仓库已完成 ruff format 基线（224 个
+Python 文件全部洁净），此后以「基线洁净 + 增量门禁」代替人工全量
+format——`.pre-commit-config.yaml` 在提交时自动跑 `ruff check` 与
+`ruff format --check`（激活：`uv run pre-commit install`；payload/
+为 py2.7 兼容注入代码，已在 pyproject `extend-exclude` 与钩子
+exclude 双重排除）。新代码建议在 IDE 开启保存时自动格式化——仅在
+基线已洁净后开启才是安全的（否则会对历史脏文件产生整文件重排）。
+格式化变更不得与功能变更混入同一提交。
 
 ## 1. 测试约定
 
