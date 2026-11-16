@@ -4,7 +4,7 @@
 
     上部：左 资源窗口 | 中 视频播放器 | 右 日志窗口
     下部：快捷按钮行（分割/删除/合并/退回/标记切片/上一帧/下一帧/
-          制作字幕/加载字幕/应用）→ 时间轴 → 声波图
+          制作字幕/一键字幕/加载字幕/应用）→ 时间轴 → 声波图
 
 渲染管理（决策 2 演进）：单引擎双视图——渲染线程常驻，SDL 窗口/
 渲染器/纹理全部在渲染线程内经 rebind 命令创建切换（创建线程=
@@ -45,7 +45,9 @@ from PyQt6.QtWidgets import (
 
 from ...translator import TranslationError, translate_text
 from ..asr import recognize_audio, resolve_asr_options
+from ..asr_rt import DASHSCOPE_AVAILABLE, resolve_asr_rt_options
 from ..av_media import extract_wav
+from ..one_click_subtitle import OneClickSubtitleWorker
 from .editing.clip_marker import ClipMarkerModel
 from .editing.commands import (
     DeleteCommand,
@@ -481,6 +483,7 @@ class EditorWindow(QMainWindow):
             ("prev_frame", "上一帧 C-←", lambda: self._pane._seek_by(-frame_duration_ms(self._fps))),
             ("next_frame", "下一帧 C-→", lambda: self._pane._seek_by(frame_duration_ms(self._fps))),
             ("make_subtitles", "制作字幕", self._make_subtitles),
+            ("one_click_subtitles", "一键字幕", self._one_click_subtitles),
             ("load_subtitles", "加载字幕", self._load_subtitles),
             ("apply", "应用", self._apply_export),
         ):
@@ -1033,6 +1036,105 @@ class EditorWindow(QMainWindow):
         self._log_panel.append_info(
             f"字幕制作已启动：{len(segments)} 个切片 → {subtitle_path}",
             category="字幕",
+        )
+
+    def _one_click_subtitles(self) -> None:
+        """一键字幕：二次确认 → 整段视频时间戳 ASR+批量翻译 → 双语 ASS 落盘。
+
+        与制作字幕同模式：进行中再次点击停止（保留已落盘内容）；配置
+        复用实时 ASR 三键（不回退，任一为空即不可用）与翻译主链；
+        期间占用 API 互斥槽，阻塞其余 API 请求。
+        """
+        worker = getattr(self, "_oneclick_worker", None)
+        if worker is not None and worker.isRunning():
+            worker.stop()  # 制作中再次点击：停止制作
+            self._log_panel.append_info(
+                "正在停止一键字幕（保留已落盘内容）…", category="字幕"
+            )
+            return
+        video_path = self._pane.current_video_path()
+        if video_path is None:
+            self._log_panel.append_info(
+                "一键字幕无效：未打开视频", category="字幕"
+            )
+            return
+        duration_ms = self._model.total_duration_ms()
+        if duration_ms <= 0:
+            self._log_panel.append_warning(
+                "一键字幕无效：视频时长未知", category="字幕"
+            )
+            return
+        if not DASHSCOPE_AVAILABLE:
+            self._log_panel.append_warning(
+                "一键字幕不可用：缺少 dashscope 依赖（pip install dashscope）",
+                category="字幕",
+            )
+            return
+        cfg = self._config
+        # asr_rt 三键不回退（任一为空即未配置，与实时语音识别同口径）+ 翻译主链校验
+        asr_base_url, asr_model, _asr_key = resolve_asr_rt_options(cfg)
+        if not (asr_base_url and asr_model and cfg.api_base_url and cfg.model):
+            self._log_panel.append_warning(
+                "一键字幕不可用：实时 ASR/翻译 API 配置缺失（config.json）",
+                category="字幕",
+            )
+            return
+        subtitle_path = self._subtitle_path_for(video_path)
+        sub_path = Path(subtitle_path)
+        if sub_path.exists():  # 制作前删除同名字幕，无法删除则中止
+            try:
+                sub_path.unlink()
+                self._log_panel.append_info(
+                    f"已删除旧字幕文件：{subtitle_path}", category="字幕"
+                )
+            except OSError as exc:
+                self._log_panel.append_error(
+                    f"旧字幕删除失败，中止一键字幕（{subtitle_path}）：{exc}",
+                    category="字幕",
+                )
+                return
+        answer = QMessageBox.question(
+            self,
+            "一键字幕",
+            f"将对整段视频（约 {duration_ms / 60000:.1f} 分钟）执行 语音识别 + 翻译，"
+            f"无需切片。\n输出：{subtitle_path}\n"
+            f"制作中再次点击「一键字幕」可停止。是否继续？",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            self._log_panel.append_info("一键字幕已取消", category="字幕")
+            return
+        worker = OneClickSubtitleWorker(
+            video_path=video_path,
+            duration_ms=duration_ms,
+            subtitle_path=subtitle_path,
+            config=self._config,
+            api_acquire=self._api_acquire,
+            api_release=self._api_release,
+            parent=self,
+        )
+        worker.stage.connect(
+            lambda line: self._log_panel.append_progress(line, category="字幕")
+        )
+        worker.entry_progress.connect(
+            lambda done, total, note: self._log_panel.append_progress(
+                f"一键字幕进度：{done} / {total} {note}", category="字幕"
+            )
+        )
+        worker.finished_ok.connect(
+            lambda n: self._log_panel.append_success(
+                f"一键字幕完成：共 {n} 条 → {subtitle_path}", category="字幕"
+            )
+        )
+        worker.failed.connect(
+            lambda msg: self._log_panel.append_error(
+                f"一键字幕失败：{msg}", category="字幕"
+            )
+        )
+        worker.finished.connect(lambda: setattr(self, "_oneclick_worker", None))
+        self._oneclick_worker = worker
+        worker.start()
+        self._log_panel.append_info(
+            f"一键字幕已启动：整段视频 → {subtitle_path}", category="字幕"
         )
 
     def _load_subtitles(self) -> None:
