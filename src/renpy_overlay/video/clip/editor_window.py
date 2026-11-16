@@ -50,7 +50,10 @@ from ..av_media import extract_wav
 from ..one_click_subtitle import (
     OneClickSubtitleError,
     OneClickSubtitleWorker,
+    cache_path_for,
     format_mmss,
+    match_cache_meta,
+    read_cache_state,
     read_resume_point,
 )
 from .editing.clip_marker import ClipMarkerModel
@@ -1084,27 +1087,60 @@ class EditorWindow(QMainWindow):
             )
             return
         subtitle_path = self._subtitle_path_for(video_path)
-        # 断点续做预检：已有字幕则从其末尾回溯续做；从头重做 = 手动删除
-        # 同名 .ass 后再点（替代原「自动删除旧字幕」，删除失败即中止的
-        # 保护语义转为：读取失败/状态未知时中止）
+        # 断点状态预检：识别缓存（JSONL）为主、ASS 兜底；异常走错误通道
+        # 并中止。从头重做 = 手动删除同名字幕与 .ass.cache 缓存文件
         try:
-            _exists, resume_end_ms, resume_count = read_resume_point(subtitle_path)
+            state = read_cache_state(cache_path_for(subtitle_path))
         except OneClickSubtitleError as exc:
             self._log_panel.append_error(
-                f"一键字幕续做状态未知，中止（{exc}）；如需从头重做请手动删除该文件",
+                f"一键字幕识别缓存读取失败，中止（{exc}）；"
+                f"如需从头重做请手动删除该缓存文件",
                 category="字幕",
             )
             return
-        resume_hint = ""
-        if resume_count:
-            resume_hint = (
-                f"检测到已有字幕 {resume_count} 条，将从 {format_mmss(resume_end_ms)} "
-                f"续做（向前回溯 3 秒）。\n如需从头重做，请先删除同名 .ass 文件。\n"
-            )
-        elif _exists:
+        matched, mismatch_reason, meta_warnings = match_cache_meta(
+            state, video_path, duration_ms, getattr(self._config, "model_asr_rt", "")
+        )
+        for line in meta_warnings:
+            self._log_panel.append_warning(line, category="字幕")
+        if not matched:
             self._log_panel.append_error(
-                "已有字幕文件不含有效条目（可能曾中断于识别阶段），将从头识别",
+                f"识别缓存与本轮视频信息不一致（{mismatch_reason}），"
+                f"将备份旧缓存后从头识别",
                 category="字幕",
+            )
+        if Path(subtitle_path).is_file():
+            _ass_exists, _ass_end_ms, ass_entry_count = read_resume_point(subtitle_path)
+        else:
+            _ass_exists, _ass_end_ms, ass_entry_count = False, 0, 0
+        redo_hint = "如需从头重做，请删除同名字幕与识别缓存文件。\n"
+        resume_hint = ""
+        if not matched:
+            resume_hint = (
+                f"识别缓存与本轮视频信息不一致（{mismatch_reason}），"
+                f"将备份旧缓存后从头识别。\n{redo_hint}"
+            )
+        elif state.exists and state.ass_done and ass_entry_count:
+            self._log_panel.append_info(
+                f"字幕已生成且识别缓存完整（{state.sentence_count} 句）；"
+                f"重做请删除同名字幕与识别缓存文件",
+                category="字幕",
+            )
+            return
+        elif state.exists and state.complete:
+            resume_hint = (
+                f"识别缓存完整（{state.sentence_count} 句），将跳过识别直接生成字幕。\n"
+                f"{redo_hint}"
+            )
+        elif state.exists:
+            resume_hint = (
+                f"识别缓存已有 {state.sentence_count} 句，将从 {format_mmss(state.resume_end_ms)} "
+                f"续做（向前回溯 3 秒）。\n{redo_hint}"
+            )
+        elif ass_entry_count:
+            resume_hint = (
+                f"无识别缓存；已有字幕 {ass_entry_count} 条，将从 {format_mmss(_ass_end_ms)} "
+                f"续做（向前回溯 3 秒）。\n{redo_hint}"
             )
         answer = QMessageBox.question(
             self,
