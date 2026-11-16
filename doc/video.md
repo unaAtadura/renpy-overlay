@@ -1,6 +1,6 @@
 # 视频录制与剪辑
 
-对应源码：`src/renpy_overlay/video/`（recorder / screen_capture / audio_capture / av_media）与 `video/clip/` 子包（剪辑窗口、SDL2 播放引擎、剪辑模型）；宿主入口 `stream/video_flow.py`。测试：`test_video_recorder.py`、`test_video_audio_capture.py`、`test_video_av_media.py`、`test_screen_capture.py`、`test_clip_*.py` 系列（18 个文件）、`test_video_clip_flow.py`。
+对应源码：`src/renpy_overlay/video/`（recorder / screen_capture / audio_capture / av_media）与 `video/clip/` 子包（剪辑窗口、SDL2 播放引擎、剪辑模型）；宿主入口 `stream/video_flow.py`。测试：`test_video_recorder.py`、`test_video_audio_capture.py`、`test_video_av_media.py`、`test_screen_capture.py`、`test_clip_*.py` 系列（18 个文件）、`test_one_click_subtitle.py`、`test_video_clip_flow.py`。
 
 ## 1. 视频录制（recorder.py / screen_capture.py / audio_capture.py）
 
@@ -42,7 +42,10 @@
 
 - `model.py`：时间轴 / 切片标记数据模型；`clip_marker.py`：f 键切片标记（**重叠分步时序**：一次按键只做一步变更）；`commands.py`：命令流（Ctrl+z 退回、c 合并、Del 删除）；
 - `exporter.py`：**导出两模式**——重编码（帧精确，CRF 可调默认 18）或关键帧吸附（无损流拷贝，边界对齐关键帧）；导出前**预估大小**（三级回退估算）、可中断（`_ExportWorker` QThread，半成品自动清理）；
-- `subtitle.py`：「制作字幕」逐切片截取音轨转 16k wav（`av_media.extract_wav`）发 ASR 模型转写 + 翻译成中文，生成**双语 ASS 字幕**（与视频同名）；制作期间占用 API 互斥槽（与实时语音识别同模式阻塞其余请求）；再次点击停止并保留已落盘内容；「加载字幕」解析同名 ASS 映射为切片标记。
+- `subtitle.py`：「制作字幕」逐切片截取音轨转 16k wav（`av_media.extract_wav`）发 ASR 模型转写 + 翻译成中文，生成**双语 ASS 字幕**（与视频同名）；制作期间占用 API 互斥槽（与实时语音识别同模式阻塞其余请求）；再次点击停止并保留已落盘内容；「加载字幕」解析同名 ASS 映射为切片标记；
+- `one_click_subtitle.py`（独立模块，删除模块 + 按钮接线即可整体移除）：**「一键字幕」整段视频直接生成双语 ASS，无需人工切片**——整段音轨 `extract_wav` → DashScope `Recognition` 流式喂入实时 ASR 三键（`model_asr_rt`，fun-asr realtime 系；句末事件自带毫秒时间戳；dashscope 延迟导入，缺失降级提示）→ **分组批量翻译**（约 10 句/次「编号|译文」协议 +「/」分行标记；协议失败自动回退逐句）→ 中文编排 → 双语 ASS 逐批追加落盘（头段一次 + flush，中断保留已写内容）；入口在「制作字幕」与「加载字幕」之间，交互同制作字幕（二次确认、进行中再点停止、日志区域实时进度 category="字幕"、期间占用 API 互斥槽）；
+
+**一键字幕的字幕规则**：每行中文最多 16 字（按非空白字符数计，含标点）；断行优先句末标点 → 句中标点 → 空格 → CJK 硬切兜底（ASCII 词内不落刀，不可分割的超长英文词允许超宽）；行显示至下一行起点、至多 5 秒（末行无后续时放宽 5 秒；间隙充足时自动满足 ≥1 秒，紧邻后续行时防重叠优先、可能短于 1 秒）；连续文本行时长随语音节奏（句 span 按行字数加权分摊），正常语速下阅读速度落在约 5–7 字/秒；原文按中文行字数加权切块对应（同句多行为近似对齐）；产物与「加载字幕」兼容（时间轴映射切片）。**已知限制**：无词典场景 CJK 长串硬切可能词内断开（记 warning，翻译协议正常返回时不触发）；ASR 阶段中断/空识别不生成字幕文件（旧同名字幕已在开始时删除）；识别/翻译期间其余 API 请求被互斥阻塞。
 
 ## 5. 与宿主的降级关系
 
@@ -54,4 +57,5 @@
 
 - 音轨截取与合并实现细节：本文 §1 / [asr.md](asr.md) §1
 - 制作字幕的 ASR 客户端：[asr.md](asr.md)
+- 一键字幕复用的实时识别链路与三键配置：[asr.md](asr.md) §4/§5
 - 全屏渲染路径配置：[config.md](config.md)
