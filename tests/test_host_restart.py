@@ -23,13 +23,9 @@ def _bare_core(restart_args=None, target_pid=42, on_quit=None) -> StreamOverlayC
 def test_request_restart_spawns_then_quits(monkeypatch):
     """成功路径：spawn 收到 cli 组装的实参，随后才触发 on_quit 退出链。"""
     calls: list[list[str]] = []
-    monkeypatch.setattr(
-        _SPAWN_TARGET, lambda extra: calls.append(list(extra)) or True
-    )
+    monkeypatch.setattr(_SPAWN_TARGET, lambda extra: calls.append(list(extra)) or True)
     quit_calls: list[int] = []
-    core = _bare_core(
-        restart_args=["--pid", "42"], on_quit=lambda: quit_calls.append(1)
-    )
+    core = _bare_core(restart_args=["--pid", "42"], on_quit=lambda: quit_calls.append(1))
     assert core.request_restart() is None
     assert calls == [["--pid", "42"]]
     assert quit_calls == [1]
@@ -39,9 +35,7 @@ def test_request_restart_failure_returns_error_and_keeps_session(monkeypatch):
     """失败路径：返回错误串供设置窗口提示，不触发退出（当前会话保留）。"""
     monkeypatch.setattr(_SPAWN_TARGET, lambda extra: False)
     quit_calls: list[int] = []
-    core = _bare_core(
-        restart_args=["--pid", "42"], on_quit=lambda: quit_calls.append(1)
-    )
+    core = _bare_core(restart_args=["--pid", "42"], on_quit=lambda: quit_calls.append(1))
     error = core.request_restart()
     assert error is not None and "启动新实例失败" in error
     assert quit_calls == []
@@ -50,9 +44,7 @@ def test_request_restart_failure_returns_error_and_keeps_session(monkeypatch):
 def test_request_restart_falls_back_to_target_pid(monkeypatch):
     """restart_args 缺省（旧入口未传）：回退自组 --pid <target_pid>。"""
     calls: list[list[str]] = []
-    monkeypatch.setattr(
-        _SPAWN_TARGET, lambda extra: calls.append(list(extra)) or True
-    )
+    monkeypatch.setattr(_SPAWN_TARGET, lambda extra: calls.append(list(extra)) or True)
     core = _bare_core(restart_args=None, target_pid=7, on_quit=lambda: None)
     assert core.request_restart() is None
     assert calls == [["--pid", "7"]]

@@ -184,10 +184,7 @@ def test_quick_menu_anchor_invalid_fields_fall_back():
 
 
 def test_screenshot_entries_truncated_to_limit():
-    entries = [
-        (i * 10, 0, 300, 200, False)
-        for i in range(layout.MAX_SCREENSHOT_WINDOWS + 4)
-    ]
+    entries = [(i * 10, 0, 300, 200, False) for i in range(layout.MAX_SCREENSHOT_WINDOWS + 4)]
     state = layout.parse_layout(_snapshot(screenshot_windows=entries))
     # 需求：不得超过 8 个——截断保留前 8 个（创建序优先）
     assert len(state.screenshot_windows) == layout.MAX_SCREENSHOT_WINDOWS

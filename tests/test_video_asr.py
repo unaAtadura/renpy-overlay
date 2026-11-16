@@ -90,7 +90,7 @@ def test_audio_content_embeds_base64_as_data_url():
     data = content["input_audio"]["data"]
     prefix = "data:audio/wav;base64,"
     assert data.startswith(prefix)
-    assert base64.b64decode(data[len(prefix):]) == _WAV
+    assert base64.b64decode(data[len(prefix) :]) == _WAV
 
 
 def test_is_dedicated_asr_model():

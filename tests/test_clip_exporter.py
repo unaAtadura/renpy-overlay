@@ -165,9 +165,7 @@ class TestPassthrough:
 
         with av.open(video) as c:
             src_ms = int(c.duration / 1000)
-        estimate, _ = estimate_export_size(
-            [TrackClip(1, video, 0, src_ms, 0)]
-        )
+        estimate, _ = estimate_export_size([TrackClip(1, video, 0, src_ms, 0)])
         assert estimate is not None
         assert estimate.bytes_estimate == os.path.getsize(video)
         assert "直通复制" in estimate.method
@@ -223,9 +221,7 @@ class TestSandwichPlan:
     KF = [0, 1_000, 2_000, 3_000, 4_000, 5_000]
 
     def test_cut_in_middle(self):
-        plans = _build_cut_plan(
-            [TrackClip(1, "s.mp4", 500, 2_500, 0)], self.KF
-        )
+        plans = _build_cut_plan([TrackClip(1, "s.mp4", 500, 2_500, 0)], self.KF)
         assert [(p.kind, p.src_start_ms, p.src_end_ms, p.timeline_start_ms) for p in plans] == [
             ("encode", 500, 1_000, 0),
             ("copy", 1_000, 2_000, 500),
@@ -233,31 +229,23 @@ class TestSandwichPlan:
         ]
 
     def test_exact_keyframe_boundaries_all_copy(self):
-        plans = _build_cut_plan(
-            [TrackClip(1, "s.mp4", 1_000, 2_000, 0)], self.KF
-        )
+        plans = _build_cut_plan([TrackClip(1, "s.mp4", 1_000, 2_000, 0)], self.KF)
         assert [(p.kind, p.src_start_ms, p.src_end_ms) for p in plans] == [
             ("copy", 1_000, 2_000),
         ]
 
     def test_shorter_than_gop_degrades_to_encode(self):
-        plans = _build_cut_plan(
-            [TrackClip(1, "s.mp4", 400, 600, 0)], self.KF
-        )
+        plans = _build_cut_plan([TrackClip(1, "s.mp4", 400, 600, 0)], self.KF)
         assert [(p.kind, p.src_start_ms, p.src_end_ms) for p in plans] == [
             ("encode", 400, 600),
         ]
 
     def test_timeline_offset_accumulates(self):
-        plans = _build_cut_plan(
-            [TrackClip(1, "s.mp4", 500, 2_500, 100)], self.KF
-        )
+        plans = _build_cut_plan([TrackClip(1, "s.mp4", 500, 2_500, 100)], self.KF)
         assert [p.timeline_start_ms for p in plans] == [100, 600, 1_600]
 
     def test_no_keyframes_degrades_to_encode(self):
-        plans = _build_cut_plan(
-            [TrackClip(1, "s.mp4", 500, 2_500, 0)], []
-        )
+        plans = _build_cut_plan([TrackClip(1, "s.mp4", 500, 2_500, 0)], [])
         assert [(p.kind, p.src_start_ms, p.src_end_ms) for p in plans] == [
             ("encode", 500, 2_500),
         ]
@@ -351,9 +339,7 @@ class TestSnapMode:
             a_tb = float(a[0].time_base)
             for packet in c.demux(a[0]):
                 if packet.pts is not None:
-                    last_a_ms = max(
-                        last_a_ms, packet.pts * a_tb * 1000
-                    )
+                    last_a_ms = max(last_a_ms, packet.pts * a_tb * 1000)
             assert abs(last_a_ms - expected_video_s * 1000) < 250
 
     def test_snap_start_snaps_to_floor_when_closer(self, gop_video, tmp_path):
@@ -461,9 +447,7 @@ class TestExportProgressCallback:
         assert total > 0
         assert dones == sorted(dones)  # 单调递增
         assert dones[-1] >= total * 0.9  # 帧裁剪/关键帧提前量容差
-        assert any(
-            "已完成片段" in note or "区块完成" in note for _, _, note in seen
-        )
+        assert any("已完成片段" in note or "区块完成" in note for _, _, note in seen)
 
     def test_progress_exception_not_fatal(self, video, tmp_path):
         """进度回调抛异常 → 导出不中断、文件正常产出（需求 4）。"""
@@ -590,16 +574,12 @@ class TestInterleavedMux:
                     last_a = ms
                 elif last_a is not None:
                     worst = max(worst, abs(ms - last_a))
-        assert worst <= 500, (
-            f"全文件音视最大滞后 {worst:.0f}ms（>500ms 即归并时基错位复发）"
-        )
+        assert worst <= 500, f"全文件音视最大滞后 {worst:.0f}ms（>500ms 即归并时基错位复发）"
 
     def test_snap_interleaves(self, tmp_path):
         src = _make_av_media(tmp_path, gop=True)
         out = tmp_path / "out.mp4"
-        export_clips(
-            [TrackClip(1, src, 0, 3_000, 0)], out, mode="snap"
-        )
+        export_clips([TrackClip(1, src, 0, 3_000, 0)], out, mode="snap")
         idx = _first_audio_packet_index(out)
         assert 0 < idx <= self.LIMIT, f"首音频包位置 {idx}（>={self.LIMIT} 即交错劣化）"
         with av.open(str(out)) as c:

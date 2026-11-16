@@ -16,6 +16,7 @@ from renpy_overlay.video.clip.player.queues import AudioRingBuffer, BoundedFrame
 
 # ---------------------------------------------------------------- 假 av 对象
 
+
 class FakePlane:
     def __init__(self, data: bytes):
         self.buffer_ptr = 0
@@ -83,17 +84,12 @@ class FakeContainer:
         self.seek_calls = []
         self._pos_index = 0  # demux 位置：seek(ts) 后指向首个 pts ≥ ts 的视频包
         audio = [audio_stream] if audio_stream is not None else []
-        self.streams = type(
-            "Streams", (), {"video": [video_stream], "audio": audio}
-        )()
+        self.streams = type("Streams", (), {"video": [video_stream], "audio": audio})()
 
     def demux(self, *streams):
         wanted = set(id(s) for s in streams)
         if id(self._video) in wanted:
-            items = [
-                p for p in self._packets[self._pos_index :]
-                if id(p.stream) == id(self._video)
-            ]
+            items = [p for p in self._packets[self._pos_index :] if id(p.stream) == id(self._video)]
         else:
             items = [p for p in self._packets if id(p.stream) in wanted]
         return iter(items)
@@ -113,11 +109,11 @@ def make_engine(video_ms, audio_ms=None, audio_chunk=b"\x00" * 96_000):
     video = FakeVideoStream()
     audio = FakeAudioStream() if audio_ms is not None else None
     # 按 pts 交错排列（真实容器 demux 语义：音视频交织）
-    vp = [FakePacket(video, [FakeFrame(ms / 1000.0)], dts=ms, pos=100 + i,
-                     is_keyframe=(i % 5 == 0))
-          for i, ms in enumerate(video_ms)]
-    ap = [FakePacket(audio, [FakeAudioFrame(ms / 1000.0)], dts=ms)
-          for ms in (audio_ms or [])]
+    vp = [
+        FakePacket(video, [FakeFrame(ms / 1000.0)], dts=ms, pos=100 + i, is_keyframe=(i % 5 == 0))
+        for i, ms in enumerate(video_ms)
+    ]
+    ap = [FakePacket(audio, [FakeAudioFrame(ms / 1000.0)], dts=ms) for ms in (audio_ms or [])]
     packets = sorted(vp + ap, key=lambda p: p.dts)
     container = FakeContainer(packets, video, audio)
     records = {"display": [], "audio_written": [], "flushed": 0, "now": 0.0}

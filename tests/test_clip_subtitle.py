@@ -70,9 +70,7 @@ class TestAssHeader:
 
     def test_style_line_default(self):
         style_lines = [
-            ln
-            for ln in ASS_HEADER.splitlines()
-            if ln.startswith(f"Style: {ASS_STYLE_NAME},")
+            ln for ln in ASS_HEADER.splitlines() if ln.startswith(f"Style: {ASS_STYLE_NAME},")
         ]
         assert len(style_lines) == 1
         fields = style_lines[0].split(": ", 1)[1].split(",")
@@ -81,9 +79,7 @@ class TestAssHeader:
         assert fields[22] == "1"  # Encoding=default charset
 
     def test_events_format_line(self):
-        format_lines = [
-            ln for ln in ASS_HEADER.splitlines() if ln.startswith("Format:")
-        ]
+        format_lines = [ln for ln in ASS_HEADER.splitlines() if ln.startswith("Format:")]
         events_format = format_lines[-1]
         names = [f.strip() for f in events_format.split(":", 1)[1].split(",")]
         assert names[:3] == ["Layer", "Start", "End"]
@@ -97,15 +93,12 @@ class TestBuildAssDialogue:
     def test_bilingual_uses_hard_newline(self):
         line = build_ass_dialogue(SubtitleEntry(1_000, 3_000, "你好世界", "Hello world"))
         assert line == (
-            "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,"
-            "你好世界\\NHello world\n"
+            "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,你好世界\\NHello world\n"
         )
 
     def test_single_language_when_src_empty(self):
         line = build_ass_dialogue(SubtitleEntry(0, 500, "只有中文", ""))
-        assert line == (
-            "Dialogue: 0,0:00:00.00,0:00:00.50,Default,,0,0,0,,只有中文\n"
-        )
+        assert line == ("Dialogue: 0,0:00:00.00,0:00:00.50,Default,,0,0,0,,只有中文\n")
         assert "\\N" not in line
 
     def test_field_count_keeps_text_commas(self):
@@ -162,17 +155,13 @@ class TestParseAss:
         assert parsed == []
 
     def test_dialogue_only_minimal(self):
-        parsed = parse_ass(
-            "Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,中文\\N原文\n"
-        )
+        parsed = parse_ass("Dialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,中文\\N原文\n")
         assert len(parsed) == 1
         assert (parsed[0].start_ms, parsed[0].end_ms) == (1_000, 3_000)
         assert (parsed[0].text_zh, parsed[0].text_src) == ("中文", "原文")
 
     def test_text_field_keeps_commas(self):
-        parsed = parse_ass(
-            "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,好,好吗\n"
-        )
+        parsed = parse_ass("Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,好,好吗\n")
         assert parsed[0].text_zh == "好,好吗"
 
     def test_skips_invalid_time_lines(self):
@@ -213,8 +202,7 @@ class TestParseAss:
 
     def test_crlf_and_blank_lines(self):
         parsed = parse_ass(
-            "[Events]\r\n\r\n"
-            "Dialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,中\\Nen\r\n"
+            "[Events]\r\n\r\nDialogue: 0,0:00:01.00,0:00:02.00,Default,,0,0,0,,中\\Nen\r\n"
         )
         assert len(parsed) == 1
         assert parsed[0].text_zh == "中"

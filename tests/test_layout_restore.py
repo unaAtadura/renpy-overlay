@@ -174,9 +174,7 @@ class _StubAnchor:
         self._locked = True
 
     def apply_layout(self, diameter, pos=None, locked=False) -> None:
-        self.applied.append(
-            {"diameter": diameter, "pos": pos, "locked": bool(locked)}
-        )
+        self.applied.append({"diameter": diameter, "pos": pos, "locked": bool(locked)})
         self._diameter = int(diameter)
         self._locked = bool(locked)
         if pos is not None:
@@ -221,9 +219,7 @@ class _RecordingHost:
             resize=lambda w, h: None,
             set_fill_color=lambda color: None,
         )
-        self._auto_timer = SimpleNamespace(
-            setInterval=lambda ms: None, start=lambda: None
-        )
+        self._auto_timer = SimpleNamespace(setInterval=lambda ms: None, start=lambda: None)
         self._auto_translate_on = False
         self._remote_screenshot = object()  # 热重载仅转发给 HotkeyMode attach
         self._mouse_lock = SimpleNamespace(shutdown=lambda: None)
@@ -329,7 +325,9 @@ def test_apply_layout_hotkey_mode_not_reenabled_when_already_on():
     StreamOverlayCore._apply_layout(
         host,
         _layout_state(
-            stream_locked=False, stream_user_offset=None, screenshot_windows=[],
+            stream_locked=False,
+            stream_user_offset=None,
+            screenshot_windows=[],
             choice_log_open=False,
         ),
     )
@@ -449,9 +447,7 @@ def test_persist_layout_records_hotkey_enabled(tmp_path, monkeypatch):
 def test_apply_layout_restores_anchor_diameter_pos_locked():
     host = _RecordingHost()
     StreamOverlayCore._apply_layout(host, _layout_state())
-    assert host._menu_anchor.applied == [
-        {"diameter": 70, "pos": (12, 34), "locked": True}
-    ]
+    assert host._menu_anchor.applied == [{"diameter": 70, "pos": (12, 34), "locked": True}]
 
 
 def test_apply_layout_anchor_offscreen_falls_back_to_default_pos():
@@ -467,9 +463,7 @@ def test_apply_layout_anchor_offscreen_falls_back_to_default_pos():
         ),
     )
     # 坐标落到屏幕之外：回退默认位置（不移动），直径与锁定态照常应用
-    assert host._menu_anchor.applied == [
-        {"diameter": 50, "pos": None, "locked": False}
-    ]
+    assert host._menu_anchor.applied == [{"diameter": 50, "pos": None, "locked": False}]
 
 
 def test_apply_layout_anchor_no_record_keeps_initial_pos():
@@ -668,9 +662,7 @@ class _ChoiceHost:
 
 
 def _patch_log_window(monkeypatch):
-    monkeypatch.setattr(
-        "renpy_overlay.stream.choice_log_window.ChoiceLogWindow", _FakeLogWindow
-    )
+    monkeypatch.setattr("renpy_overlay.stream.choice_log_window.ChoiceLogWindow", _FakeLogWindow)
 
 
 def test_open_choice_log_uses_layout_position_when_onscreen(monkeypatch):
@@ -713,9 +705,7 @@ def test_open_choice_log_skipped_when_already_open(monkeypatch):
             super().__init__(log, width, height)
             created.append(self)
 
-    monkeypatch.setattr(
-        "renpy_overlay.stream.choice_log_window.ChoiceLogWindow", _TrackedLogWindow
-    )
+    monkeypatch.setattr("renpy_overlay.stream.choice_log_window.ChoiceLogWindow", _TrackedLogWindow)
     host = _ChoiceHost([(0, 0, 1920, 1080)])
     host._choice_log_window = object()
     InjectionFlowMixin._open_choice_log(host, 150, 300, pos=(0, 0))

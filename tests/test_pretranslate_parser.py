@@ -41,20 +41,20 @@ def test_say_three_forms():
 def test_say_escapes_and_triple_quotes():
     script = 'e "Line \\"quoted\\" and \\n newline"\n'
     assert extract_from_rpy(script) == ['Line "quoted" and \n newline']
-    script3 = "e \"\"\"first\nsecond\"\"\"\n"
+    script3 = 'e """first\nsecond"""\n'
     assert extract_from_rpy(script3) == ["first\nsecond"]
 
 
 def test_non_say_lines_skipped():
     script = (
-        "# 注释 e \"not a say\"\n"
-        "define e = Character(\"Eileen\")\n"
+        '# 注释 e "not a say"\n'
+        'define e = Character("Eileen")\n'
         "default points = 0\n"
-        "image bg room = \"room.png\"\n"
+        'image bg room = "room.png"\n'
         "show eileen happy\n"
-        "play music \"song.ogg\"\n"
+        'play music "song.ogg"\n'
         "jump start_label\n"
-        "$ x = \"not a say\"\n"
+        '$ x = "not a say"\n'
         "if points > 1:\n"
         '    e "Inside if still collected."\n'
     )
@@ -74,12 +74,7 @@ def test_menu_group_collected_in_order():
 
 def test_menu_set_and_caption_lines_do_not_break_group():
     script = (
-        "menu chapter_choices:\n"
-        "    set chosen\n"
-        '    "A":\n'
-        "        pass\n"
-        '    "B":\n'
-        "        pass\n"
+        'menu chapter_choices:\n    set chosen\n    "A":\n        pass\n    "B":\n        pass\n'
     )
     assert extract_from_rpy(script) == ["A", "B"]
 
@@ -130,14 +125,7 @@ def test_menu_inner_flow_lines_not_collected():
 
 def test_menu_inner_multiline_say_collected():
     """选项体内的三引号跨行 say 经缓冲吸收后正常落块。"""
-    script = (
-        "menu:\n"
-        '    "A":\n'
-        '        e """first\n'
-        'second"""\n'
-        '    "B":\n'
-        "        pass\n"
-    )
+    script = 'menu:\n    "A":\n        e """first\nsecond"""\n    "B":\n        pass\n'
     assert extract_blocks(script) == [
         ("say", ["first\nsecond"]),
         ("menu", ["A", "B"]),
@@ -149,11 +137,7 @@ def test_collect_texts_menu_inner_say_and_dedupe(tmp_path):
     game = tmp_path / "game"
     game.mkdir()
     (game / "a.rpy").write_text(
-        "menu:\n"
-        '    " A ":\n'
-        '        e " {w}Inner  "\n'
-        "        jump next\n"
-        'e "Inner"\n',
+        'menu:\n    " A ":\n        e " {w}Inner  "\n        jump next\ne "Inner"\n',
         encoding="utf-8",
     )
     texts = collect_texts(["game/a.rpy"], tmp_path)
@@ -173,11 +157,7 @@ def test_translate_strings_block_collects_new_only():
 
 
 def test_translate_label_block_say_lines_are_new_text():
-    script = (
-        "translate english lab_a3b2:\n"
-        '    # e "Hello"\n'
-        '    e "Bonjour"\n'
-    )
+    script = 'translate english lab_a3b2:\n    # e "Hello"\n    e "Bonjour"\n'
     assert extract_from_rpy(script) == ["Bonjour"]
 
 
@@ -292,12 +272,7 @@ def test_collect_texts_cleans_dedupes_and_filters(tmp_path):
     game = tmp_path / "game"
     game.mkdir()
     (game / "a.rpy").write_text(
-        'e "  {w}Hello  "\n'
-        'e "{i}only tags{/i}"\n'
-        '""\n'
-        "menu:\n"
-        '    " A ":\n'
-        "        pass\n",
+        'e "  {w}Hello  "\ne "{i}only tags{/i}"\n""\nmenu:\n    " A ":\n        pass\n',
         encoding="utf-8",
     )
     (game / "broken.rpy").write_bytes(b"\xff\xfe\xfa")  # 非法内容也不致命

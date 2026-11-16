@@ -54,12 +54,8 @@ def test_style2_subclasses_style1():
 
 def test_style2_constructor_signatures_match_style1():
     """构造签名与 style=1 完全一致（宿主装配点无需感知样式差异）。"""
-    assert inspect.signature(Style2TitleWindow.__init__) == inspect.signature(
-        TitleWindow.__init__
-    )
-    assert inspect.signature(Style2BodyWindow.__init__) == inspect.signature(
-        BodyWindow.__init__
-    )
+    assert inspect.signature(Style2TitleWindow.__init__) == inspect.signature(TitleWindow.__init__)
+    assert inspect.signature(Style2BodyWindow.__init__) == inspect.signature(BodyWindow.__init__)
 
 
 # ---- 接口契约：宿主对窗口的全部触点 ------------------------------------------

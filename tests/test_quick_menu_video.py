@@ -281,9 +281,7 @@ def test_record_video_callback_dispatch(monkeypatch):
 
 def test_missing_clip_callback_is_ignored(monkeypatch):
     """视频剪辑回调为 None 时点击菜单项不崩溃（现状兼容）。"""
-    _menu, _calls = _open(
-        monkeypatch, on_open_video_clip=None, pick=PICK_CLIP
-    )
+    _menu, _calls = _open(monkeypatch, on_open_video_clip=None, pick=PICK_CLIP)
 
 
 def test_missing_callbacks_are_ignored(monkeypatch):

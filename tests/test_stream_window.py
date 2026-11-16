@@ -290,10 +290,7 @@ def test_drag_scroll_rate_fast_zone():
     """快速区（超过 120px）：慢速的 5 倍，即每 0.2 秒 1 格滚轮。"""
     dy = DRAG_SCROLL_FAST_PX + 1.0
     fast = (
-        DRAG_SCROLL_FAST_FACTOR
-        * DRAG_SCROLL_SLOW_NOTCHES_PER_SEC
-        * WHEEL_LINES_PER_NOTCH
-        * LINE_H
+        DRAG_SCROLL_FAST_FACTOR * DRAG_SCROLL_SLOW_NOTCHES_PER_SEC * WHEEL_LINES_PER_NOTCH * LINE_H
     )
     assert body_drag_scroll_rate(-dy, LINE_H) == fast
     assert body_drag_scroll_rate(dy, LINE_H) == -fast

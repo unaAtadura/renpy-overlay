@@ -155,9 +155,7 @@ def test_clear_resets_everything():
 
 def _entry_with_states():
     log = ChoiceEffectLog()
-    log.append_menu(
-        ["A", "B"], [["$ a += 1"], []], who="", what="去哪里？", ts=1_700_000_000.0
-    )
+    log.append_menu(["A", "B"], [["$ a += 1"], []], who="", what="去哪里？", ts=1_700_000_000.0)
     log.mark_picked(0, "A")
     return log.entries()[0]
 
@@ -340,7 +338,12 @@ def test_apply_resize_delta_edges_corners_and_min_clamp():
     原点补偿保证固定侧不动（弹窗口径 min 100×150）。"""
     x, y, w, h = 100, 200, 150, 300
     assert apply_resize_delta(x, y, w, h, "e", 20, 0, 100, 150) == (100, 200, 170, 300)
-    assert apply_resize_delta(x, y, w, h, "e", -60, 0, 100, 150) == (100, 200, 100, 300)  # 钳 min_w=100
+    assert apply_resize_delta(x, y, w, h, "e", -60, 0, 100, 150) == (
+        100,
+        200,
+        100,
+        300,
+    )  # 钳 min_w=100
     assert apply_resize_delta(x, y, w, h, "w", 30, 0, 100, 150) == (130, 200, 120, 300)
     assert apply_resize_delta(x, y, w, h, "w", -30, 0, 100, 150) == (70, 200, 180, 300)
     assert apply_resize_delta(x, y, w, h, "s", 0, 40, 100, 150) == (100, 200, 150, 340)

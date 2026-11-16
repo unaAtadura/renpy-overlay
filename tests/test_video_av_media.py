@@ -180,32 +180,19 @@ def test_extract_wav_invalid_interval_skips_open():
     def _open(path, *args, **kwargs):
         raise AssertionError("区间无效时不应打开容器")
 
-    assert (
-        av_media.extract_wav(
-            video_path=VIDEO, start_s=2, end_s=2, open_fn=_open
-        )
-        is None
-    )
+    assert av_media.extract_wav(video_path=VIDEO, start_s=2, end_s=2, open_fn=_open) is None
 
 
 def test_extract_wav_without_audio_stream_returns_none():
     open_fn = _open_fn({VIDEO: lambda: _StubReadContainer(audio=False)})
-    assert (
-        av_media.extract_wav(
-            video_path=VIDEO, start_s=1, end_s=2, open_fn=open_fn
-        )
-        is None
-    )
+    assert av_media.extract_wav(video_path=VIDEO, start_s=1, end_s=2, open_fn=open_fn) is None
 
 
 def test_extract_wav_open_error_returns_none():
     def _boom(path, *args, **kwargs):
         raise OSError("cannot open")
 
-    assert (
-        av_media.extract_wav(video_path=VIDEO, start_s=1, end_s=2, open_fn=_boom)
-        is None
-    )
+    assert av_media.extract_wav(video_path=VIDEO, start_s=1, end_s=2, open_fn=_boom) is None
 
 
 def test_extract_wav_decode_error_returns_none():
@@ -214,10 +201,7 @@ def test_extract_wav_decode_error_returns_none():
             raise ValueError("decode failed")
 
     open_fn = _open_fn({VIDEO: lambda: _Broken()})
-    assert (
-        av_media.extract_wav(video_path=VIDEO, start_s=1, end_s=2, open_fn=open_fn)
-        is None
-    )
+    assert av_media.extract_wav(video_path=VIDEO, start_s=1, end_s=2, open_fn=open_fn) is None
 
 
 def test_extract_wav_seeks_to_start_by_stream_timebase():
@@ -227,7 +211,7 @@ def test_extract_wav_seeks_to_start_by_stream_timebase():
     av_media.extract_wav(
         video_path=VIDEO, start_s=4.0, end_s=1.0, open_fn=open_fn
     )  # 终点早于起点：交换后 start=1.0
-    (offset, kwargs), = container.seek_calls
+    ((offset, kwargs),) = container.seek_calls
     assert 1.0 - 1e-6 < offset * container.streams.audio[0].time_base < 1.0 + 1e-6
     assert kwargs.get("backward") is True
 
@@ -287,12 +271,11 @@ def test_merge_streams_dual_stream_call_contract():
     video_src = _StubReadContainer(packets=packets)
     audio_src = _StubReadContainer(video=False)
     muxer = _StubMuxContainer()
-    open_fn = _open_fn(
-        {VIDEO: lambda: video_src, AUDIO: lambda: audio_src, OUT: lambda: muxer}
+    open_fn = _open_fn({VIDEO: lambda: video_src, AUDIO: lambda: audio_src, OUT: lambda: muxer})
+    assert (
+        av_media.merge_streams(video_path=VIDEO, audio_path=AUDIO, out_path=OUT, open_fn=open_fn)
+        is True
     )
-    assert av_media.merge_streams(
-        video_path=VIDEO, audio_path=AUDIO, out_path=OUT, open_fn=open_fn
-    ) is True
     opened = [path for path, _, _ in open_fn.opened]
     assert opened == [VIDEO, OUT, AUDIO], "打开顺序：视频源 → 输出 → 音频源"
     assert muxer.added[0] == (
@@ -314,9 +297,10 @@ def test_merge_streams_remux_without_audio(tmp_path):
     muxer = _StubMuxContainer()
 
     open_fn = _open_fn({VIDEO: lambda: video_src, OUT: lambda: muxer})
-    assert av_media.merge_streams(
-        video_path=VIDEO, audio_path=None, out_path=OUT, open_fn=open_fn
-    ) is True
+    assert (
+        av_media.merge_streams(video_path=VIDEO, audio_path=None, out_path=OUT, open_fn=open_fn)
+        is True
+    )
     opened = [path for path, _, _ in open_fn.opened]
     assert opened == [VIDEO, OUT]
     assert muxer.added[0][1] is video_src.streams.video[0]
@@ -327,9 +311,7 @@ def test_merge_streams_open_error_returns_false():
         raise OSError("cannot open")
 
     assert (
-        av_media.merge_streams(
-            video_path=VIDEO, audio_path=AUDIO, out_path=OUT, open_fn=_boom
-        )
+        av_media.merge_streams(video_path=VIDEO, audio_path=AUDIO, out_path=OUT, open_fn=_boom)
         is False
     )
 
@@ -360,9 +342,7 @@ def test_merge_streams_real_dual_stream(tmp_path):
     out = tmp_path / "20261011-101010.mp4"
     _make_video_mkv(video, seconds=2.0)
     _make_tone_wav(audio, seconds=4.0)
-    assert av_media.merge_streams(
-        video_path=video, audio_path=audio, out_path=out
-    ) is True
+    assert av_media.merge_streams(video_path=video, audio_path=audio, out_path=out) is True
     import av
 
     with av.open(str(out)) as container:
@@ -384,9 +364,7 @@ def test_merge_streams_real_video_only_remux(tmp_path):
     video = tmp_path / "20261011-101010.tmp.mkv"
     out = tmp_path / "20261011-101010.mp4"
     _make_video_mkv(video, seconds=1.0)
-    assert av_media.merge_streams(
-        video_path=video, audio_path=None, out_path=out
-    ) is True
+    assert av_media.merge_streams(video_path=video, audio_path=None, out_path=out) is True
     with av.open(str(out)) as container:
         assert len(container.streams.video) == 1
         assert len(container.streams.audio) == 0

@@ -82,9 +82,7 @@ def test_initial_state_is_showing_label():
 
 def test_hide_all_hides_only_visible_items():
     visible_a, visible_b, hidden_c = _StubItem(), _StubItem(), _StubItem(False)
-    controller, labels = _controller(
-        [_wrap(visible_a), _wrap(hidden_c), _wrap(visible_b)]
-    )
+    controller, labels = _controller([_wrap(visible_a), _wrap(hidden_c), _wrap(visible_b)])
     controller.toggle()
     assert visible_a.hide_calls == 1
     assert visible_b.hide_calls == 1
@@ -187,7 +185,7 @@ def test_restore_suppresses_revived_before_restoring_snapshot():
     revived.visible = True  # 隐藏期间被业务流程复活
     controller.toggle()
     # hide:snap 是隐藏分支的动作；随后压回复活窗口发生在放回之前
-    #（此刻快照窗口仍隐藏，不会被误判为复活而压回）
+    # （此刻快照窗口仍隐藏，不会被误判为复活而压回）
     assert events == ["hide:snap", "hide:revived", "restore:snap"]
     assert snapshot_visible.visible is True
     assert revived.visible is False

@@ -33,9 +33,7 @@ def test_schema_matches_specification(tmp_path):
     store = open_store(str(tmp_path))
     store.close()
     connection = sqlite3.connect(tmp_path / "renpy_overlay_cache" / "chat.db")
-    columns = {
-        row[1]: (row[2], row[3]) for row in connection.execute("PRAGMA table_info(chat)")
-    }
+    columns = {row[1]: (row[2], row[3]) for row in connection.execute("PRAGMA table_info(chat)")}
     connection.close()
     # 需求给定表结构：两个消息列均 NOT NULL，主键自增
     assert columns == {

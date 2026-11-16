@@ -77,9 +77,7 @@ def test_falls_back_to_next_scheme_on_failure(monkeypatch, tmp_path):
 def test_stop_before_start_skips_recording(monkeypatch, tmp_path):
     _reset(monkeypatch)
     calls: list = []
-    monkeypatch.setattr(
-        audio_capture, "_loop_with_soundcard", _fake_loop("soundcard", calls=calls)
-    )
+    monkeypatch.setattr(audio_capture, "_loop_with_soundcard", _fake_loop("soundcard", calls=calls))
     stop = threading.Event()
     stop.set()
     assert record_loopback(tmp_path / "a.wav", stop) is False
@@ -107,15 +105,9 @@ def test_stop_during_loop_does_not_fall_back(monkeypatch, tmp_path):
 
 def test_all_schemes_fail_returns_false(monkeypatch, tmp_path):
     _reset(monkeypatch)
-    monkeypatch.setattr(
-        audio_capture, "_loop_with_soundcard", _fake_loop("soundcard", ok=False)
-    )
-    monkeypatch.setattr(
-        audio_capture, "_loop_with_pyaudiowpatch", _fake_loop("patch", ok=False)
-    )
-    monkeypatch.setattr(
-        audio_capture, "_loop_with_pyaudio", _fake_loop("pyaudio", ok=False)
-    )
+    monkeypatch.setattr(audio_capture, "_loop_with_soundcard", _fake_loop("soundcard", ok=False))
+    monkeypatch.setattr(audio_capture, "_loop_with_pyaudiowpatch", _fake_loop("patch", ok=False))
+    monkeypatch.setattr(audio_capture, "_loop_with_pyaudio", _fake_loop("pyaudio", ok=False))
     stop = threading.Event()
     assert record_loopback(tmp_path / "a.wav", stop) is False
 

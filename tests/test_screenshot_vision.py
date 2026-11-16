@@ -126,7 +126,9 @@ def test_thinking_disabled_by_default(stub_server):
 
 def test_enable_thinking_forwarded(stub_server):
     base, received = stub_server
-    vision.translate_image(_tiny_base64(), base_url=base, timeout=5, model="m", enable_thinking=True)
+    vision.translate_image(
+        _tiny_base64(), base_url=base, timeout=5, model="m", enable_thinking=True
+    )
     body = received[0]["body"]
     assert body["enable_thinking"] is True
     assert "reasoning_effort" not in body
@@ -288,9 +290,6 @@ def test_recognize_exported_from_package_root():
 def test_translate_image_with_v1_suffixed_base(stub_server):
     # 基址自带 /v1（如阿里云 compatible-mode）：请求路径不重复追加
     base, received = stub_server
-    result = vision.translate_image(
-        _tiny_base64(), base_url=f"{base}/v1", timeout=5, model="m"
-    )
+    result = vision.translate_image(_tiny_base64(), base_url=f"{base}/v1", timeout=5, model="m")
     assert result == "识别到的中文译文"
     assert received[0]["path"] == "/v1/chat/completions"
-

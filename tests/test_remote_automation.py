@@ -174,25 +174,13 @@ def test_scheme_dispatch_types_and_semantics():
     assert perceptual.signature_for(base) == grid_signature(base)
     # 判变:精确下噪点即变化;感知下噪点无变化、内容变化有
     assert exact.is_change(exact.signature_for(base), exact.signature_for(noisy))
-    assert not perceptual.is_change(
-        perceptual.signature_for(base), perceptual.signature_for(noisy)
-    )
-    assert perceptual.is_change(
-        perceptual.signature_for(base), perceptual.signature_for(other)
-    )
+    assert not perceptual.is_change(perceptual.signature_for(base), perceptual.signature_for(noisy))
+    assert perceptual.is_change(perceptual.signature_for(base), perceptual.signature_for(other))
     # 稳定确认与内存命中同向(宁漏命中不误命中)
-    assert perceptual.is_stable(
-        perceptual.signature_for(noisy), perceptual.signature_for(base)
-    )
-    assert not exact.is_stable(
-        exact.signature_for(noisy), exact.signature_for(base)
-    )
-    assert perceptual.cache_hit(
-        perceptual.signature_for(base), perceptual.signature_for(noisy)
-    )
-    assert not exact.cache_hit(
-        exact.signature_for(base), exact.signature_for(noisy)
-    )
+    assert perceptual.is_stable(perceptual.signature_for(noisy), perceptual.signature_for(base))
+    assert not exact.is_stable(exact.signature_for(noisy), exact.signature_for(base))
+    assert perceptual.cache_hit(perceptual.signature_for(base), perceptual.signature_for(noisy))
+    assert not exact.cache_hit(exact.signature_for(base), exact.signature_for(noisy))
 
 
 def test_signature_scheme_for_algo_fallback():
@@ -264,9 +252,7 @@ def test_region_means_partition_order_and_uniform():
     """分区顺序:上排四区(区 0-3)后下排四区(区 4-7);恒色签名各区等于该色。"""
     uniform = tuple([128] * 512)
     assert region_means(uniform) == (128,) * 8
-    segmented = tuple(
-        ((y // 8) * 4 + (x // 8)) * 10 for y in range(16) for x in range(32)
-    )
+    segmented = tuple(((y // 8) * 4 + (x // 8)) * 10 for y in range(16) for x in range(32))
     assert region_means(segmented) == tuple(k * 10 for k in range(8))
 
 
@@ -293,9 +279,7 @@ def test_region_means_prescreen_excludes_distant_pairs():
 def test_signature_is_informative_boundaries():
     """信息量护栏(仅感知方案写入准入):极差恰阈值可写、低一档拒写。"""
     informative = tuple([100] * 256 + [100 + SIGNATURE_CACHE_INFORMATIVE_SPREAD] * 256)
-    barely_blank = tuple(
-        [100] * 256 + [100 + SIGNATURE_CACHE_INFORMATIVE_SPREAD - 1] * 256
-    )
+    barely_blank = tuple([100] * 256 + [100 + SIGNATURE_CACHE_INFORMATIVE_SPREAD - 1] * 256)
     assert signature_is_informative(informative)
     assert not signature_is_informative(barely_blank)
     assert not signature_is_informative(tuple([128] * 512))
@@ -784,7 +768,9 @@ class _StubStore:
         self.explode = explode
         self.inserts: list[dict] = []
 
-    def insert(self, ts: int, ocr_text: str, img_original: bytes, img_thumbnail: bytes) -> int | None:
+    def insert(
+        self, ts: int, ocr_text: str, img_original: bytes, img_thumbnail: bytes
+    ) -> int | None:
         if self.explode:
             raise RuntimeError("db exploded")
         if not self.fail:
@@ -976,9 +962,7 @@ def test_auto_submit_rejected_when_busy_writes_nothing():
     store = _StubStore()
     host = _AutoHost(store)
     host._translating = True  # 任意在途翻译（互斥槽占用）
-    accepted = host._submit_remote_auto_translation(
-        _StubWindow("w"), _gradient_image(), _AUTO_SIG
-    )
+    accepted = host._submit_remote_auto_translation(_StubWindow("w"), _gradient_image(), _AUTO_SIG)
     assert accepted is False
     assert store.inserts == []
 
@@ -1047,10 +1031,8 @@ def _make_controller(
         is_busy=lambda: False,
         display=displayed.append,
         submit=lambda window, image, hash_value: (
-            submitted.append(hash_value) or True
-        )
-        if submit_ok
-        else False,
+            (submitted.append(hash_value) or True) if submit_ok else False
+        ),
         notify=lambda text: None,
         suppress_frame=lambda window, suppressed: None,
         get_windows_hidden=lambda: False,
@@ -1125,9 +1107,7 @@ def test_persistent_miss_submits_then_put_with_region_and_screenshot_id():
         displayed,
         submitted,
         persistent_lookup=lambda signature: lookups.append(signature) or None,
-        persistent_put=lambda signature, text, w, h, sid: puts.append(
-            (signature, text, w, h, sid)
-        ),
+        persistent_put=lambda signature, text, w, h, sid: puts.append((signature, text, w, h, sid)),
     )
     controller.toggle_automation()
     controller.on_trigger_clicked(_StubWindow("w"))
@@ -1146,9 +1126,7 @@ def test_persistent_put_skipped_on_abort_or_missing_text():
     controller, _ = _make_controller(
         [],
         submitted,
-        persistent_put=lambda signature, text, w, h, sid: puts.append(
-            (signature, text, w, h, sid)
-        ),
+        persistent_put=lambda signature, text, w, h, sid: puts.append((signature, text, w, h, sid)),
     )
     controller.toggle_automation()
     controller.on_trigger_clicked(_StubWindow("w"))
@@ -1165,9 +1143,7 @@ def test_pending_region_not_left_on_rejected_submit():
     controller, _ = _make_controller(
         [],
         submitted,
-        persistent_put=lambda signature, text, w, h, sid: puts.append(
-            (signature, text, w, h, sid)
-        ),
+        persistent_put=lambda signature, text, w, h, sid: puts.append((signature, text, w, h, sid)),
         submit_ok=False,
     )
     controller.toggle_automation()
@@ -1508,9 +1484,7 @@ def test_auto_worker_success_encodes_original_and_thumbnail(monkeypatch):
         flow_module, "translate_image_verified", lambda *args, **kwargs: "worker 译文"
     )
     host = _AutoHost(_StubStore())
-    host._remote_auto_worker(
-        1, _gradient_image(size=(200, 100)), _AUTO_SIG, threading.Event(), {}
-    )
+    host._remote_auto_worker(1, _gradient_image(size=(200, 100)), _AUTO_SIG, threading.Event(), {})
     item = host.worker_result()
     assert item["text"] == "worker 译文"
     assert item["aborted"] is False

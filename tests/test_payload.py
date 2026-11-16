@@ -215,9 +215,7 @@ def test_menu_choice_replay_reports_again_with_force(agent_text):
 def test_menu_captions_skips_malformed_items(agent_text):
     """items 中的非三元组元素被跳过，不影响其余选项解析。"""
     module = _load_agent_module(agent_text)
-    captions = module._menu_captions(
-        [("选项一", "a", False), "junk", (42,), ("选项二", "b", True)]
-    )
+    captions = module._menu_captions([("选项一", "a", False), "junk", (42,), ("选项二", "b", True)])
     assert captions == ["选项一", "选项二"]
 
 
@@ -278,9 +276,7 @@ def test_menu_choice_screen_fallback_poll(agent_text, monkeypatch):
     import types
 
     module = _fresh_queue_module(agent_text)
-    screen = types.SimpleNamespace(
-        scope={"items": [("Yes", "y", False), ("No", "n", False)]}
-    )
+    screen = types.SimpleNamespace(scope={"items": [("Yes", "y", False), ("No", "n", False)]})
     fake = types.SimpleNamespace(get_screen=lambda name: screen)
     monkeypatch.setitem(sys.modules, "renpy", fake)
 
@@ -794,9 +790,7 @@ def test_periodic_scan_stops_at_current_sources_before_history(agent_text, monke
     assert says == []  # 不翻 history 旧账重复上报「上一句。」
 
 
-def test_periodic_scan_falls_back_to_history_when_current_sources_empty(
-    agent_text, monkeypatch
-):
+def test_periodic_scan_falls_back_to_history_when_current_sources_empty(agent_text, monkeypatch):
     """当前句源都无值（store 无 _last_say_what、屏幕不在、语句源不可用）时，
     历史兜底仍生效。"""
     import sys
@@ -1002,7 +996,9 @@ def test_collect_effects_mixed_statements(agent_text):
             (
                 "Dalia's brownies",
                 [
-                    _fake_stmt("Python", code=_fake_stmt("PyCode", source="$ daliabrowniesyes = True")),
+                    _fake_stmt(
+                        "Python", code=_fake_stmt("PyCode", source="$ daliabrowniesyes = True")
+                    ),
                     _fake_stmt("Say", with_="dis08"),
                     _fake_stmt("Python", code=_fake_stmt("PyCode", source="dalia_points += 1")),
                     _fake_stmt(
@@ -1055,7 +1051,16 @@ def test_collect_effects_if_entries_form(agent_text):
                 [
                     _fake_stmt(
                         "If",
-                        entries=[("cond", [_fake_stmt("Python", code=_fake_stmt("PyCode", source="$ flag = True"))])],
+                        entries=[
+                            (
+                                "cond",
+                                [
+                                    _fake_stmt(
+                                        "Python", code=_fake_stmt("PyCode", source="$ flag = True")
+                                    )
+                                ],
+                            )
+                        ],
                     )
                 ],
                 "v",

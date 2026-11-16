@@ -123,11 +123,7 @@ def test_playback_metrics_stay_healthy(tmp_path):
     # 打开（等待预填充回填时钟基线，同 engine._on_worker_opened 时点）
     worker.request_open(path)
     deadline = time.monotonic() + 30
-    while (
-        worker.ctx is None
-        or worker.ctx.info is None
-        or worker.ctx.info.audio_ring_head_ms < 0
-    ):
+    while worker.ctx is None or worker.ctx.info is None or worker.ctx.info.audio_ring_head_ms < 0:
         assert time.monotonic() < deadline, "open 超时"
         time.sleep(0.05)
     audio.clock.on_write(worker.ctx.info.audio_ring_head_ms, ring.level_bytes())
@@ -206,6 +202,4 @@ def test_playback_metrics_stay_healthy(tmp_path):
     )
     assert state["dropped"] <= 15, f"dropped={state['dropped']}：持续弃帧（时钟超前）"
     assert audio.underruns == 0, f"underruns={audio.underruns}：音频断供"
-    assert audio.clock.reset_count() <= 1, (
-        f"resets={audio.clock.reset_count()}：时钟基准反复重跳"
-    )
+    assert audio.clock.reset_count() <= 1, f"resets={audio.clock.reset_count()}：时钟基准反复重跳"

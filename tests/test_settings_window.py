@@ -88,7 +88,9 @@ def test_config_fields_covered_or_hidden():
         written = set(json.loads(target.read_text(encoding="utf-8")))
     visible = visible_spec_keys()
     hidden = hidden_spec_keys()
-    assert written - visible - hidden == set(), f"未收录进设置窗口的键：{written - visible - hidden}"
+    assert written - visible - hidden == set(), (
+        f"未收录进设置窗口的键：{written - visible - hidden}"
+    )
     assert visible | hidden <= written, f"设置窗口引用了不存在的键：{visible | hidden - written}"
 
 
@@ -237,9 +239,7 @@ def test_update_config_keys_merges_without_losing_others(tmp_path):
     )
     spec = spec_by_key("max_concurrency")
     assert spec is not None
-    assert config.update_config_keys(
-        {spec.key: commit_value(spec, 16)}, path=target
-    )
+    assert config.update_config_keys({spec.key: commit_value(spec, 16)}, path=target)
     written = json.loads(target.read_text(encoding="utf-8"))
     assert written["max_concurrency"] == 16
     assert written["api_key"] == "sk-user", "未展示键不得丢失"

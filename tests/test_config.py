@@ -306,9 +306,7 @@ def test_remote_automation_invalid_values_fall_back(tmp_path):
             encoding="utf-8",
         )
         loaded = config.load_config(target)
-        assert loaded.remote_screenshot_interval == 0.5, (
-            f"interval={bad_interval!r} 应回退默认"
-        )
+        assert loaded.remote_screenshot_interval == 0.5, f"interval={bad_interval!r} 应回退默认"
         assert loaded.remote_cache_size_count == 50, f"count={bad_count!r} 应回退默认"
 
 
@@ -319,9 +317,7 @@ def test_remote_cache_persist_values_loaded(tmp_path):
     """持久化缓存两新键：合法值生效（开关 true、上限合法正整数）。"""
     target = tmp_path / "config.json"
     target.write_text(
-        json.dumps(
-            {"remote_cache_persist_enable": True, "remote_cache_db_size_count": 8000}
-        ),
+        json.dumps({"remote_cache_persist_enable": True, "remote_cache_db_size_count": 8000}),
         encoding="utf-8",
     )
     loaded = config.load_config(target)
@@ -350,9 +346,7 @@ def test_remote_cache_persist_invalid_values_fall_back(tmp_path):
         assert loaded.remote_cache_persist_enable is False, (
             f"enable={bad_enable!r} 应回退或合法生效为 False"
         )
-        assert loaded.remote_cache_db_size_count == 40000, (
-            f"size={bad_size!r} 应回退默认"
-        )
+        assert loaded.remote_cache_db_size_count == 40000, f"size={bad_size!r} 应回退默认"
 
 
 def test_remote_settle_frames_loaded_and_fall_back(tmp_path):
@@ -427,7 +421,9 @@ def test_api_key_chat_loaded_and_fallback(tmp_path):
 
 def test_api_base_url_vision_loaded_and_fallback(tmp_path):
     target = tmp_path / "config.json"
-    target.write_text(json.dumps({"api_base_url_vision": "http://127.0.0.1:9999"}), encoding="utf-8")
+    target.write_text(
+        json.dumps({"api_base_url_vision": "http://127.0.0.1:9999"}), encoding="utf-8"
+    )
     assert config.load_config(target).api_base_url_vision == "http://127.0.0.1:9999"
     target.write_text("{}", encoding="utf-8")  # 缺键：回退空串（空 = 跟随主链路 api_base_url）
     assert config.load_config(target).api_base_url_vision == ""
@@ -621,9 +617,7 @@ def test_hotkey_invalid_format_falls_back(tmp_path):
 
 def test_hotkey_invalid_type_falls_back(tmp_path):
     target = tmp_path / "config.json"
-    target.write_text(
-        json.dumps({"hotkey_main": 123, "hotkey_window_3": None}), encoding="utf-8"
-    )
+    target.write_text(json.dumps({"hotkey_main": 123, "hotkey_window_3": None}), encoding="utf-8")
     loaded = config.load_config(target)
     assert loaded.hotkey_main == "alt+t"
     assert loaded.hotkey_windows[2] == "3"
@@ -1167,14 +1161,10 @@ def test_quick_menu_anchor_diameter_loaded_and_fall_back(tmp_path):
     """快捷菜单锚点直径（需求 future_右键快捷菜单_分离）：合法值读取，
     低于下限/非数字/bool 回退默认 50（沿 _read_positive_int 同款口径）。"""
     target = tmp_path / "config.json"
-    target.write_text(
-        json.dumps({"quick_menu_anchor_diameter": 80}), encoding="utf-8"
-    )
+    target.write_text(json.dumps({"quick_menu_anchor_diameter": 80}), encoding="utf-8")
     assert config.load_config(target).quick_menu_anchor_diameter == 80
     for bad in (19, 0, -5, "50", None, True):
-        target.write_text(
-            json.dumps({"quick_menu_anchor_diameter": bad}), encoding="utf-8"
-        )
+        target.write_text(json.dumps({"quick_menu_anchor_diameter": bad}), encoding="utf-8")
         loaded = config.load_config(target)
         assert loaded.quick_menu_anchor_diameter == 50, bad
 

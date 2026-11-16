@@ -469,8 +469,7 @@ class _FakeMenu:
 def _menu_labels(fake_menu: _FakeMenu) -> list[str]:
     """菜单构建序列 → 标签列表（分隔线/子菜单用占位名）。"""
     return [
-        item.text if isinstance(item, _FakeMenuAction) else str(item)
-        for item in fake_menu.items
+        item.text if isinstance(item, _FakeMenuAction) else str(item) for item in fake_menu.items
     ]
 
 

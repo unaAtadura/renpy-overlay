@@ -124,9 +124,7 @@ def test_schema_matches_specification(tmp_path):
     store = open_store(str(tmp_path))
     store.close()
     connection = sqlite3.connect(tmp_path / "renpy_overlay_cache" / "screenshot.db")
-    columns = {
-        row[1]: row[2] for row in connection.execute("PRAGMA table_info(game_screenshot)")
-    }
+    columns = {row[1]: row[2] for row in connection.execute("PRAGMA table_info(game_screenshot)")}
     connection.close()
     assert columns == {
         "id": "INTEGER",
@@ -156,9 +154,7 @@ def test_signature_cache_schema_and_autoincrement(tmp_path):
     sequence = connection.execute(
         "SELECT seq FROM sqlite_sequence WHERE name = 'screenshot_signature_cache'"
     ).fetchone()
-    means = connection.execute(
-        "SELECT region_mean_0 FROM screenshot_signature_cache"
-    ).fetchall()
+    means = connection.execute("SELECT region_mean_0 FROM screenshot_signature_cache").fetchall()
     connection.close()
     assert columns == {
         "id": "INTEGER",
@@ -263,9 +259,7 @@ def test_signature_prune_cold_random_watermark(tmp_path):
     store._rng = random.Random(42)  # 固定随机源保证确定性
     sigs = {k: _digest(k) for k in range(105)}
     for k in range(105):
-        assert store.put_signature(
-            sigs[k], f"v{k}", None, None, None, capacity=100
-        ) is True
+        assert store.put_signature(sigs[k], f"v{k}", None, None, None, capacity=100) is True
         _set_updated_ts(store, sigs[k], 1000 + k)  # 递增：淘汰顺序稳定可控
     # k=100 写入后 count=101 触发淘汰：删 6 条至水位 95；采样仅在
     # updated_ts 最旧一半（rn≤50 ⇔ ts 1000..1049 ⇔ k0..k49）内进行
@@ -319,9 +313,12 @@ def test_perceptual_zero_tolerance_variant_hits(tmp_path):
     store = open_store(str(tmp_path))
     sig = _sig_phase(100, 0)
     variant = tuple(v + 8 for v in sig)
-    assert store.put_signature(
-        bytes(variant), "变体译文", None, None, None, means=region_means(variant)
-    ) is True
+    assert (
+        store.put_signature(
+            bytes(variant), "变体译文", None, None, None, means=region_means(variant)
+        )
+        is True
+    )
     assert store.lookup_signature(bytes(sig), region_means(sig)) == "变体译文"
     store.close()
 
@@ -342,9 +339,10 @@ def test_perceptual_blank_signature_rejected(tmp_path):
     """空白/纯色画面(网格极差 < 16)拒写:感知方案专属护栏(精确方案无护栏)。"""
     store = open_store(str(tmp_path))
     blank = tuple([128] * 512)
-    assert store.put_signature(
-        bytes(blank), "黑场", None, None, None, means=region_means(blank)
-    ) is False
+    assert (
+        store.put_signature(bytes(blank), "黑场", None, None, None, means=region_means(blank))
+        is False
+    )
     assert store.signature_cache_count() == 0
     store.close()
 
@@ -371,9 +369,9 @@ def test_mixed_algo_rows_never_cross_hit(tmp_path):
     grid = _sig_phase(100, 0)
     digest = bytes(range(32))  # 任意 32B digest 形态
     assert store.put_signature(digest, "精确", None, None, None) is True
-    assert store.put_signature(
-        bytes(grid), "感知", None, None, None, means=region_means(grid)
-    ) is True
+    assert (
+        store.put_signature(bytes(grid), "感知", None, None, None, means=region_means(grid)) is True
+    )
     assert store.signature_cache_count() == 2
     assert store.lookup_signature(digest) == "精确"
     assert store.lookup_signature(digest, region_means(grid)) == "精确"  # means 多余不影响精确路径
@@ -391,9 +389,10 @@ def test_mixed_algo_dark_boundary_never_cross_hits(tmp_path):
     digest = bytes(range(32))
     assert store.put_signature(digest, "精确", None, None, None) is True
     dark = tuple(30 if i % 10 == 0 else 2 for i in range(512))  # 极差 28 可写入;区均值 ≈5
-    assert store.put_signature(
-        bytes(dark), "暗场感知", None, None, None, means=region_means(dark)
-    ) is True
+    assert (
+        store.put_signature(bytes(dark), "暗场感知", None, None, None, means=region_means(dark))
+        is True
+    )
     means = region_means(dark)
     assert all(abs(m) <= 9 for m in means)  # 区均值确实落在 digest 行 0 的预筛容差内
     assert store.lookup_signature(bytes(dark), means) == "暗场感知"

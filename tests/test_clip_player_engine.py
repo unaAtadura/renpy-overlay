@@ -120,12 +120,8 @@ class TestRealMedia:
 
     def test_open_and_seek_real(self, media_file, monkeypatch):
         # 无 SDL 消费者：放宽水位/容量，避免空等（口径同 test_decoder）
-        monkeypatch.setattr(
-            "renpy_overlay.video.clip.player.decoder.AUDIO_CAPACITY_MS", 100_000
-        )
-        monkeypatch.setattr(
-            "renpy_overlay.video.clip.player.decoder.AUDIO_WATERMARK_MS", 100
-        )
+        monkeypatch.setattr("renpy_overlay.video.clip.player.decoder.AUDIO_CAPACITY_MS", 100_000)
+        monkeypatch.setattr("renpy_overlay.video.clip.player.decoder.AUDIO_WATERMARK_MS", 100)
         ctx, hooks = make_ctx()
         assert ctx.open(str(media_file))
         info = ctx.info
@@ -134,10 +130,7 @@ class TestRealMedia:
         # 索引由后台线程异步构建（open 返回时 index_source='pending'、
         # index=None）：轮询等待回填完成（全量 demux 约 0.1s 量级）
         deadline = time.monotonic() + 15.0
-        while (
-            (ctx.index is None or len(ctx.index) < SECONDS)
-            and time.monotonic() < deadline
-        ):
+        while (ctx.index is None or len(ctx.index) < SECONDS) and time.monotonic() < deadline:
             time.sleep(0.05)
         assert ctx.index is not None and len(ctx.index) >= SECONDS
         assert hooks.display and hooks.display[0].pts_ms >= 0  # 首帧信箱

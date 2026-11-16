@@ -436,9 +436,7 @@ def test_escape_unregister_resets_escape_modifiers(registered_ids, monkeypatch):
     """逃脱热键注销后：修饰符掩码清零，重复分发不再补发。"""
     controller, _notices, _regions, _indicators, _clip = _make_controller()
     controller.set_enabled(True)
-    assert controller._escape_modifiers == (
-        win32api.MOD_CONTROL | win32api.MOD_ALT
-    )
+    assert controller._escape_modifiers == (win32api.MOD_CONTROL | win32api.MOD_ALT)
     controller.set_enabled(False)
     assert controller._escape_modifiers == 0
     released: list[int] = []
@@ -490,9 +488,7 @@ def test_invalid_escape_hotkey_notifies(monkeypatch):
     monkeypatch.setattr(win32api, "register_hotkey", lambda *_args: True)
     ids: list[int] = []
     monkeypatch.setattr(win32api, "unregister_hotkey", ids.remove)
-    controller, notices, _regions, _indicators, _clip = _make_controller(
-        escape_hotkey="not a key"
-    )
+    controller, notices, _regions, _indicators, _clip = _make_controller(escape_hotkey="not a key")
     controller.set_enabled(True)
     assert notices == [MSG_HOTKEY_REGISTER_FAILED]  # 解析失败同样提示
     assert controller._registered is False
@@ -596,9 +592,7 @@ def test_lowlevel_mouse_proc_signature_matches_win32():
     assert argtypes is not None and len(argtypes) == 3  # nCode + wParam + lParam
 
 
-def test_on_mouse_hook_exception_degrades_to_pass_through(
-    mouse_hook, registered_ids, caplog
-):
+def test_on_mouse_hook_exception_degrades_to_pass_through(mouse_hook, registered_ids, caplog):
     """回调体内（含转发）异常必须就地捕获：返回 0 放行并记日志，不外传播。"""
     controller, _notices, regions, _indicators, _clip = _make_controller()
     controller.set_enabled(True)
@@ -646,9 +640,7 @@ def test_mouse_hook_outcome_decisions():
     rect = (100, 200, 500, 400)
     # 出界移动：钳回；出界点击/滚轮：吞掉；界内任意事件：放行
     assert mouse_hook_outcome(win32api.WM_MOUSEMOVE, (50, 300), rect) == OUTCOME_CLAMP
-    assert (
-        mouse_hook_outcome(win32api.WM_LBUTTONDOWN, (50, 300), rect) == OUTCOME_SWALLOW
-    )
+    assert mouse_hook_outcome(win32api.WM_LBUTTONDOWN, (50, 300), rect) == OUTCOME_SWALLOW
     assert mouse_hook_outcome(win32api.WM_MOUSEWHEEL, (600, 300), rect) == OUTCOME_SWALLOW
     assert mouse_hook_outcome(win32api.WM_RBUTTONDOWN, (600, 300), rect) == OUTCOME_SWALLOW
     assert mouse_hook_outcome(win32api.WM_LBUTTONDOWN, (300, 300), rect) == OUTCOME_PASS

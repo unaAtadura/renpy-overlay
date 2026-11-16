@@ -178,8 +178,7 @@ class TestMoveClamp:
         # 排序后序列位置集合：中段被推到末段右缘 10000
         assert sorted(c.timeline_start_ms for c in model.clips()) == [0, 6_000, 10_000]
         assert not any(
-            a.timeline_start_ms < b.timeline_end_ms
-            and b.timeline_start_ms < a.timeline_end_ms
+            a.timeline_start_ms < b.timeline_end_ms and b.timeline_start_ms < a.timeline_end_ms
             for a in model.clips()
             for b in model.clips()
             if a is not b
