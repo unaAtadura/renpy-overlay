@@ -47,7 +47,12 @@ from ...translator import TranslationError, translate_text
 from ..asr import recognize_audio, resolve_asr_options
 from ..asr_rt import DASHSCOPE_AVAILABLE, resolve_asr_rt_options
 from ..av_media import extract_wav
-from ..one_click_subtitle import OneClickSubtitleWorker
+from ..one_click_subtitle import (
+    OneClickSubtitleError,
+    OneClickSubtitleWorker,
+    format_mmss,
+    read_resume_point,
+)
 from .editing.clip_marker import ClipMarkerModel
 from .editing.commands import (
     DeleteCommand,
@@ -1079,23 +1084,32 @@ class EditorWindow(QMainWindow):
             )
             return
         subtitle_path = self._subtitle_path_for(video_path)
-        sub_path = Path(subtitle_path)
-        if sub_path.exists():  # 制作前删除同名字幕，无法删除则中止
-            try:
-                sub_path.unlink()
-                self._log_panel.append_info(
-                    f"已删除旧字幕文件：{subtitle_path}", category="字幕"
-                )
-            except OSError as exc:
-                self._log_panel.append_error(
-                    f"旧字幕删除失败，中止一键字幕（{subtitle_path}）：{exc}",
-                    category="字幕",
-                )
-                return
+        # 断点续做预检：已有字幕则从其末尾回溯续做；从头重做 = 手动删除
+        # 同名 .ass 后再点（替代原「自动删除旧字幕」，删除失败即中止的
+        # 保护语义转为：读取失败/状态未知时中止）
+        try:
+            _exists, resume_end_ms, resume_count = read_resume_point(subtitle_path)
+        except OneClickSubtitleError as exc:
+            self._log_panel.append_error(
+                f"一键字幕续做状态未知，中止（{exc}）；如需从头重做请手动删除该文件",
+                category="字幕",
+            )
+            return
+        resume_hint = ""
+        if resume_count:
+            resume_hint = (
+                f"检测到已有字幕 {resume_count} 条，将从 {format_mmss(resume_end_ms)} "
+                f"续做（向前回溯 3 秒）。\n如需从头重做，请先删除同名 .ass 文件。\n"
+            )
+        elif _exists:
+            self._log_panel.append_error(
+                "已有字幕文件不含有效条目（可能曾中断于识别阶段），将从头识别",
+                category="字幕",
+            )
         answer = QMessageBox.question(
             self,
             "一键字幕",
-            f"将对整段视频（约 {duration_ms / 60000:.1f} 分钟）执行 语音识别 + 翻译，"
+            f"{resume_hint}将对整段视频（约 {duration_ms / 60000:.1f} 分钟）执行 语音识别 + 翻译，"
             f"无需切片。\n输出：{subtitle_path}\n"
             f"制作中再次点击「一键字幕」可停止。是否继续？",
         )
@@ -1137,7 +1151,7 @@ class EditorWindow(QMainWindow):
 
     def _on_oneclick_ok(self, count: int) -> None:
         self._log_panel.append_success(
-            f"一键字幕完成：共 {count} 条 → {self._oneclick_subtitle_path}",
+            f"一键字幕完成：本次新增 {count} 条 → {self._oneclick_subtitle_path}",
             category="字幕",
         )
 
@@ -1303,6 +1317,7 @@ class EditorWindow(QMainWindow):
         ):
             if worker is not None and worker.isRunning():
                 worker.stop()
+                worker.wait(3000)  # 先 stop 再短暂 wait（parent=None 已保证未结束也不 CRITICAL）
         if self._overlay is not None:
             self._overlay.shutdown()
             self._overlay = None
