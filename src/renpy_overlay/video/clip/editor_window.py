@@ -122,7 +122,7 @@ class _SubtitleWorker(QThread):
 
     文档规则：制作前删除同名字幕（失败中止，调用方保证）；文件头
     一次 + Dialogue 逐条追加落盘（中断保留已写内容）；双语两行
-    （中文第一行/原文第二行，``\\N`` 换行）。
+    （目标语言第一行 / 原文第二行，默认中文；``\\N`` 换行）。
 
     API 互斥：制作开始经 ``api_acquire`` 占用宿主互斥槽（与实时语音
     识别同模式：批量任务独占，期间其余 API 入口被拦截），结束/失败/
@@ -204,6 +204,8 @@ class _SubtitleWorker(QThread):
                         base_url=self._config.api_base_url,
                         api_key=self._config.api_key,
                         model=self._config.model,
+                        # 与运行时文本翻译同源：用户改 system_prompt 时字幕语言同步生效
+                        system_prompt=self._config.system_prompt,
                         timeout=self._config.api_timeout,
                         enable_thinking=self._config.enable_thinking,
                         reasoning_effort=self._config.reasoning_effort,
@@ -378,7 +380,8 @@ class _ExportWorker(QThread):
 class EditorWindow(QMainWindow):
     """剪辑主窗口（宿主单例嵌入；不强制置顶）。
 
-    宿主集成：``config`` 注入宿主 Config（config.json 单一来源）；
+    宿主集成：``config`` 注入宿主 Config（config.json 单一来源；设置窗口
+    「确定」后宿主经 :meth:`update_config` 替换引用，无需重开窗口）；
     ``api_acquire``/``api_release`` 注入「同时仅一个 API 请求」互斥槽
     （制作字幕期间占用，与实时语音识别同模式）；``video_dir`` 为资源
     面板文件对话框的默认目录；WA_DeleteOnClose——关闭即销毁（渲染
@@ -453,6 +456,15 @@ class EditorWindow(QMainWindow):
 
         self._build_ui()
         self._connect_signals()
+
+    def update_config(self, config) -> None:
+        """热重载新配置（宿主在设置窗口「确定」后调用）。
+
+        仅替换配置引用：后续点击「制作字幕」/「一键字幕」新建的 worker 会取到
+        新值；运行中的任务持有启动时快照，不受影响。不重建窗口（播放引擎/
+        渲染线程/时间轴状态保持不变）。
+        """
+        self._config = config
 
     # ---- UI 构建 ---------------------------------------------------------------
 

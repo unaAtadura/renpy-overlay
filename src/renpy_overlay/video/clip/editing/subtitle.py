@@ -1,8 +1,8 @@
-"""ASS 字幕读写：双语构建（中文第一行/原文第二行）+ 解析映射。
+"""ASS 字幕读写：双语构建（目标语言第一行/原文第二行）+ 解析映射。
 
-制作字幕（future_*.txt）：逐切片 ASR 原文 → LLM 翻译中文 → 切片起止
-换算字幕时间轴与持续时间 → ASS 追加写入（文件头一次 + Dialogue 逐
-条）；中文第一行、原文第二行（``\\N`` 换行）；文件与视频同名。
+制作字幕（future_*.txt）：逐切片 ASR 原文 → LLM 按 ``system_prompt`` 翻译
+（默认中文）→ 切片起止换算字幕时间轴与持续时间 → ASS 追加写入（文件头
+一次 + Dialogue 逐条）；目标语言第一行、原文第二行（``\\N`` 换行）；文件与视频同名。
 
 加载字幕：解析同名 ASS → 每条字幕时间轴映射为一个切片标记（决策 6：
 每切片一条字幕；加载只需时间轴，文本保留供扩展）。
@@ -21,7 +21,7 @@ class SubtitleEntry:
 
     start_ms: int
     end_ms: int
-    text_zh: str  # 第一行：中文
+    text_zh: str  # 第一行：目标语言（默认中文；字段名沿用历史）
     text_src: str  # 第二行：原文
 
     def render(self) -> str:
@@ -38,7 +38,7 @@ ASS_STYLE_NAME = "Default"
 #: Dialogue 行经 :func:`build_ass_dialogue` 逐条追加）。UTF-8 编码落盘。
 ASS_HEADER = f"""\
 [Script Info]
-; 双语字幕：中文第一行 / 原文第二行（\\N 换行）
+; 双语字幕：目标语言第一行 / 原文第二行（\\N 换行；默认中文）
 Title: Bilingual Subtitles
 ScriptType: v4.00+
 WrapStyle: 0
