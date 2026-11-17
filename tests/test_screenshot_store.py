@@ -24,6 +24,29 @@ def _insert(store, ts: int, text: str = "译文") -> int:
     return record_id
 
 
+def test_signature_profile_first_record_keeps_existing_cache(tmp_path):
+    """首次记录 profile（无 meta）不得清空旧库：升级后默认配置缓存继续命中。"""
+    store = open_store(str(tmp_path))
+    assert store.put_signature(_digest(1), "旧缓存", None, None, None) is True
+    assert store.ensure_signature_profile("") == 0
+    assert store.signature_cache_count() == 1
+    assert store.ensure_signature_profile("") == 0  # 相同 profile 不清
+    assert store.signature_cache_count() == 1
+    store.close()
+
+
+def test_signature_profile_change_clears_cache(tmp_path):
+    store = open_store(str(tmp_path))
+    try:
+        assert store.put_signature(_digest(1), "旧缓存", None, None, None) is True
+        assert store.ensure_signature_profile("") == 0
+        assert store.ensure_signature_profile("abc12345") == 1  # 变更 → 清空
+        assert store.signature_cache_count() == 0
+        assert store.meta_get("screenshot_profile") == "abc12345"
+    finally:
+        store.close()
+
+
 def _digest(seed: int) -> bytes:
     """确定性测试 digest：任意互不相同的 32 字节（模拟 SHA-256 摘要）。"""
     return bytes(((seed * 37 + i * 11) % 256) for i in range(32))

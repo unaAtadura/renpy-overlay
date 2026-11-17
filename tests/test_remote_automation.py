@@ -328,6 +328,15 @@ def test_cache_put_lookup_and_capacity_eviction():
     assert cache.lookup(_SIG_C) == "最新"
 
 
+def test_cache_clear_drops_all_entries():
+    """截图提示词 profile 变更：内存缓存整表清空，旧语言译文不再命中。"""
+    cache = RemoteAutoCache(3)
+    cache.put(_SIG_A, "A")
+    cache.clear()
+    assert len(cache) == 0
+    assert cache.lookup(_SIG_A) is None
+
+
 def test_cache_lookup_hit_moves_entry_to_tail():
     cache = RemoteAutoCache(3)
     cache.put(_SIG_A, "A")

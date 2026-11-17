@@ -86,6 +86,10 @@ CREATE TABLE IF NOT EXISTS screenshot_signature_cache (
     created_ts BIGINT NOT NULL,
     updated_ts BIGINT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS overlay_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_ssc_updated ON screenshot_signature_cache(updated_ts);
 """
 
@@ -478,6 +482,72 @@ class ScreenshotStore:
             self._degrade("统计签名缓存", exc)
             return -1
         return int(row[0]) if row else 0
+
+    # ---- 提示词 profile（签名缓存随目标语言失效） ---------------------------
+
+    def meta_get(self, key: str) -> str | None:
+        """读取元数据键；缺失或降级返回 ``None``。"""
+        if self._broken:
+            return None
+        try:
+            row = self._conn.execute(
+                "SELECT value FROM overlay_meta WHERE key = ?", (str(key),)
+            ).fetchone()
+        except sqlite3.Error as exc:
+            self._degrade("读取元数据", exc)
+            return None
+        return str(row[0]) if row else None
+
+    def meta_set(self, key: str, value: str) -> bool:
+        """写入 / 覆盖元数据键；失败返回 False（已降级）。"""
+        if self._broken:
+            return False
+        try:
+            self._conn.execute(
+                "INSERT INTO overlay_meta (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (str(key), str(value)),
+            )
+            self._conn.commit()
+        except sqlite3.Error as exc:
+            self._degrade("写入元数据", exc)
+            return False
+        return True
+
+    def clear_signature_cache(self) -> int:
+        """清空签名缓存（提示词 profile 变更），返回删除行数。"""
+        if self._broken:
+            return 0
+        try:
+            cursor = self._conn.execute("DELETE FROM screenshot_signature_cache")
+            self._conn.commit()
+        except sqlite3.Error as exc:
+            self._degrade("清空签名缓存", exc)
+            return 0
+        removed = max(0, int(cursor.rowcount))
+        logger.info("签名缓存已清空（截图提示词 profile 变更）：%d 条", removed)
+        return removed
+
+    def ensure_signature_profile(self, profile: str) -> int:
+        """记录 / 校验截图提示词指纹；不一致则清空签名缓存并写回。
+
+        首次运行（无记录）视为历史默认口径：只写入不清空，保证升级后
+        默认配置下旧缓存继续命中。返回删除行数。
+        """
+        stored = self.meta_get("screenshot_profile")
+        if stored is None:
+            self.meta_set("screenshot_profile", profile)
+            return 0
+        if stored == profile:
+            return 0
+        removed = self.clear_signature_cache()
+        self.meta_set("screenshot_profile", profile)
+        logger.info(
+            "截图提示词 profile 变更：%r → %r，签名缓存已重建",
+            stored,
+            profile,
+        )
+        return removed
 
     def prune_cold_random(self, high: int) -> int:
         """超限水位淘汰（冷端随机）：返回实际删除行数；异常降级返回 0。

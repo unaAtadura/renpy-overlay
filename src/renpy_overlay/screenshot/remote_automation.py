@@ -393,6 +393,10 @@ class RemoteAutoCache:
                 return text
         return None
 
+    def clear(self) -> None:
+        """清空全部条目（截图提示词 profile 变更时由宿主调用）。"""
+        self._entries.clear()
+
 
 # ---- 默认实现（惰性导入，便于离线测试注入替身） ----------------------------------
 
@@ -568,6 +572,11 @@ class RemoteAutomationController:
         # ---- 实验观测（[hash-exp] 日志专用，不影响行为） ----
         self._exp_seq = 0  # 周期 tick 轮次计数（首轮/重启轮不计入）
         self._settle_refresh_streak = 0  # settle 候选连续刷新计数（像素噪声观测）
+
+    def clear_cache(self) -> None:
+        """清空内存译文缓存（截图提示词 profile 变更，避免旧语言译文继续命中）。"""
+        self._cache.clear()
+        logger.info("遥控器自动化内存缓存已清空（截图提示词 profile 变更）")
 
     # ---- 状态检视（QuickMenu 文案用） -------------------------------------------
 
