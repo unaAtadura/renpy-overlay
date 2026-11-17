@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import json
+import logging
 import socket
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -142,6 +143,19 @@ def test_custom_instruction_forwarded(stub_server):
     assert received[0]["body"]["messages"][0]["content"][-1]["text"] == "只输出原文"
 
 
+def test_verified_default_instructions_are_builtin(stub_server):
+    """默认配置下的首轮/重试指令必须与模块常量逐字节一致（回归基线）。"""
+    base, received = stub_server
+    _StubHandler.english_first = True
+    translate_image_verified(_tiny_base64(), base_url=base, timeout=5, model="m")
+    assert received[0]["body"]["messages"][0]["content"][-1]["text"] == (
+        vision.DEFAULT_SCREENSHOT_PROMPT
+    )
+    assert received[1]["body"]["messages"][0]["content"][-1]["text"] == (
+        vision.RETRY_SCREENSHOT_PROMPT
+    )
+
+
 def test_empty_base64_rejected_before_any_request(stub_server):
     _base, received = stub_server
     with pytest.raises(ValueError, match="没有可识别的图片"):
@@ -201,6 +215,37 @@ def test_verified_retries_with_strict_instruction(stub_server):
     assert "禁止输出原文" in retry_instruction
 
 
+def test_verified_custom_retry_instruction_forwarded(stub_server):
+    base, received = stub_server
+    _StubHandler.english_first = True
+    translate_image_verified(
+        _tiny_base64(),
+        base_url=base,
+        timeout=5,
+        model="m",
+        retry_instruction="请用英文输出",
+    )
+    assert received[1]["body"]["messages"][0]["content"][-1]["text"] == "请用英文输出"
+
+
+def test_verified_disabled_returns_first_result_without_retry(stub_server, caplog):
+    """非中文目标关闭校验：英文输出直接返回，单次请求且无"疑似未翻译"告警。"""
+    base, received = stub_server
+    _StubHandler.english_first = True
+    with caplog.at_level(logging.WARNING):
+        result = translate_image_verified(
+            _tiny_base64(),
+            base_url=base,
+            timeout=5,
+            model="m",
+            instruction="Translate into English.",
+            verify=False,
+        )
+    assert result == ENGLISH_SAMPLE
+    assert len(received) == 1
+    assert "疑似未翻译" not in caplog.text
+
+
 def test_verified_retry_aborted_returns_first_result(stub_server):
     base, received = stub_server
     _StubHandler.english_first = True
@@ -216,6 +261,18 @@ def test_verified_retry_aborted_returns_first_result(stub_server):
 
 
 # ---- recognize_image：只识别原文、不翻译（与翻译链路平级） ---------------------
+
+
+def test_screenshot_profile_id_default_and_custom():
+    assert (
+        vision.screenshot_profile_id(
+            vision.DEFAULT_SCREENSHOT_PROMPT, vision.RETRY_SCREENSHOT_PROMPT
+        )
+        == ""
+    )
+    custom = vision.screenshot_profile_id("Translate into English.", "English only.")
+    assert custom
+    assert custom != vision.screenshot_profile_id("Translate into Japanese.", "English only.")
 
 
 def test_ocr_prompt_distinct_from_translation_prompts():

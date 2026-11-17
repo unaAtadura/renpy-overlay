@@ -11,8 +11,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 
+from ..prompts import DEFAULT_SCREENSHOT_PROMPT, RETRY_SCREENSHOT_PROMPT
 from ..translator import (
     DEFAULT_BASE_URL,
     DEFAULT_REASONING_EFFORT,
@@ -25,17 +27,19 @@ from ..translator import (
 
 logger = logging.getLogger("renpy_overlay.screenshot.vision")
 
-#: 首次请求指令：不提"保持原始格式/顺序"（实测 qwen3.5-vl 对多行诗体会被这句
-#: 带偏，只输出保持原文格式的识别结果而不翻译，表现为"返回英文"）
-DEFAULT_SCREENSHOT_PROMPT = (
-    "把图片中的全部文字翻译成简体中文。只输出中文译文本身，不要输出原文，不要解释，不要引号。"
-)
 
-#: 结果校验未通过（译文疑似未翻译）时的强化重试指令
-RETRY_SCREENSHOT_PROMPT = (
-    "图中的文字是外文。请把图中全部文字翻译成简体中文，"
-    "只输出中文译文，禁止输出原文，禁止保持原文格式。"
-)
+def screenshot_profile_id(prompt: str, retry_prompt: str) -> str:
+    """截图提示词指纹（纯函数，离线可测）：全默认时返回空串 = 历史缓存口径。
+
+    遥控器自动化的内存缓存与 ``screenshot.db`` 签名缓存均按画面签名命中，
+    不含提示词维度；切换目标语言后必须让旧条目失效，否则会继续上屏旧
+    语言译文。本指纹写入 ``overlay_meta``，变更时由宿主清空签名缓存。
+    """
+    if prompt == DEFAULT_SCREENSHOT_PROMPT and retry_prompt == RETRY_SCREENSHOT_PROMPT:
+        return ""
+    payload = f"{prompt}\x00{retry_prompt}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:8]
+
 
 #: 识别原文指令：与翻译指令明确区分——只输出图中文字原文，不翻译、不改写、
 #: 不添加解释，避免模型自行翻译或改写（供原文译文对照等后续功能复用）
@@ -81,26 +85,43 @@ def looks_untranslated(text: str, min_cjk_ratio: float = UNTRANSLATED_CJK_RATIO)
     return cjk / len(chars) < min_cjk_ratio
 
 
-def translate_image_verified(jpeg_base64: str, abort_check=None, **call_kwargs) -> str:
+def translate_image_verified(
+    jpeg_base64: str,
+    abort_check=None,
+    retry_instruction: str = RETRY_SCREENSHOT_PROMPT,
+    verify: bool = True,
+    **call_kwargs,
+) -> str:
     """带结果校验的识图翻译：译文疑似未翻译时用强化指令自动重试一次。
 
     模型对"识别+翻译"混合指令存在非确定行为（实测同一段诗体英文有时只输出
     识别结果），首条指令已去掉"保持原始格式"诱因；此函数再加一层 CJK 占比
-    校验：未通过则用 :data:`RETRY_SCREENSHOT_PROMPT` 重试一次，重试结果无论
-    是否通过都返回并记 WARNING（不无限重试，同一请求最多两次 API 调用）。
+    校验：未通过则用 ``retry_instruction`` 重试一次，重试结果无论是否通过都
+    返回并记 WARNING（不无限重试，同一请求最多两次 API 调用）。
 
     ``abort_check``：返回 True 时放弃重试（直接返回首次结果），由调用方传入
     中止信号（如 ``stop.is_set``），语义与参考实现 ``llm_service`` 一致。
+
+    ``verify``：False 时跳过 CJK 占比校验与强化重试，直用首轮结果。目标语言
+    非中文时静态阈值必然误判（外文 CJK 占比≈ 0），由配置键
+    ``screenshot_verify_translation`` 关闭；默认 True 与历史行为一致。
+
+    ``retry_instruction``：强化重试指令（来自配置 ``screenshot_retry_prompt``）；
+    默认内置常量。两个新参数必须是具名形参，不能留在 ``**call_kwargs``——
+    否则会被转发给 :func:`translate_image` 触发 TypeError。
     """
     instruction = call_kwargs.pop("instruction", DEFAULT_SCREENSHOT_PROMPT)
     text = translate_image(jpeg_base64, instruction=instruction, **call_kwargs)
+    if not verify:
+        logger.debug("译文校验已关闭，跳过疑似未翻译判定（目标语言非中文时的预期路径）")
+        return text
     if not looks_untranslated(text):
         return text
     if abort_check is not None and abort_check():
         logger.warning("译文疑似未翻译且请求已作废，不重试：%r", text[:50])
         return text
     logger.warning("译文疑似未翻译（CJK 占比过低），用强化指令重试一次：%r", text[:50])
-    retried = translate_image(jpeg_base64, instruction=RETRY_SCREENSHOT_PROMPT, **call_kwargs)
+    retried = translate_image(jpeg_base64, instruction=retry_instruction, **call_kwargs)
     if looks_untranslated(retried):
         logger.warning("强化指令重试后仍疑似未翻译，保留重试结果：%r", retried[:50])
     else:

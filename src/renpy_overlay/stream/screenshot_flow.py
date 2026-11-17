@@ -146,6 +146,7 @@ class ScreenshotFlowMixin:
             "api_key": self._config.api_key_vision,
             "enable_thinking": self._config.enable_thinking,
             "reasoning_effort": self._config.reasoning_effort,
+            **self._vision_prompt_options(),
         }
         thread = threading.Thread(
             target=self._screenshot_worker,
@@ -183,6 +184,17 @@ class ScreenshotFlowMixin:
                     except Exception:  # pragma: no cover - 窗口销毁竞态
                         pass
         on_done(image)
+
+    def _vision_prompt_options(self) -> dict:
+        """截图提示词与校验开关（手动/遥控两条链路共用，避免只改一处漂移）。
+
+        三个键均在请求时现取 ``self._config``：设置窗口热重载后立即生效。
+        """
+        return {
+            "instruction": self._config.screenshot_prompt,
+            "retry_instruction": self._config.screenshot_retry_prompt,
+            "verify": self._config.screenshot_verify_translation,
+        }
 
     def _screenshot_worker(self, seq: int, image, stop: threading.Event, api_options: dict) -> None:
         """后台线程：宽高比约束副本 → 压缩至配置百分比 → vision API → 结果入队。
@@ -299,6 +311,7 @@ class ScreenshotFlowMixin:
             "api_key": self._config.api_key_vision,
             "enable_thinking": self._config.enable_thinking,
             "reasoning_effort": self._config.reasoning_effort,
+            **self._vision_prompt_options(),
         }
         thread = threading.Thread(
             target=self._remote_auto_worker,
