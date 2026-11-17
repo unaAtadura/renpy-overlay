@@ -52,6 +52,7 @@ from pathlib import Path
 
 from PyQt6.QtCore import QThread, pyqtSignal
 
+from ..prompts import SUBTITLE_ZH_SYSTEM_PROMPT
 from ..translator import TranslationError, translate_text
 from .asr_rt import openai_base_url_to_ws_url, resolve_asr_rt_options
 from .av_media import extract_wav
@@ -146,7 +147,7 @@ class AsrSentence:
 
 @dataclass
 class SentencePlan:
-    """单句编排计划：ASR 句子 + 中文分行 + 对应原文块（块数与行数一致）。"""
+    """单句编排计划：ASR 句子 + 目标语言分行 + 对应原文块（块数与行数一致）。"""
 
     sentence: AsrSentence
     zh_lines: list[str]
@@ -162,15 +163,30 @@ class OneClickSubtitleError(RuntimeError):
 
 
 # ---------------------------------------------------------------------------
-# 中文分行与原文对齐（纯函数，离线可测）
+# 目标语言分行与原文对齐（纯函数，离线可测；默认中文，宽度/标点可配）
 # ---------------------------------------------------------------------------
 
-#: 句末标点（一级断行；断点跟随前段）
-_END_PUNCT = "。！？；?!;…"
+#: 句末标点（一级断行；断点跟随前段）；ASCII 句号由 _is_sentence_period 额外防护
+_END_PUNCT = "。！？；?!;…."
+
+
+def _is_sentence_period(text: str, index: int) -> bool:
+    """ASCII 句号是否可作断点（外文分行用）。
+
+    小数（两侧均为数字，如 3.14）不断；句号后必须是空白/引号/结尾，
+    避免在 ``U.S.`` 这类无后继分隔的缩写内部误断。
+    """
+    prev = text[index - 1] if index > 0 else ""
+    nxt = text[index + 1] if index + 1 < len(text) else ""
+    if prev.isdigit() and nxt.isdigit():
+        return False
+    return index + 1 >= len(text) or nxt.isspace() or nxt in "\"'“”」』"
+
+
 #: 句中标点（二级断行）
 _MID_PUNCT = "，、,:：—~～·"
-#: 原文切块的偏好断点（标点 + 空格）
-_SRC_BREAK_CHARS = "。！？；，、,:：!?;…"
+#: 原文切块的偏好断点（标点 + 空格；ASCII 句号同受 _is_sentence_period 防护）
+_SRC_BREAK_CHARS = "。！？；，、,:：!?;…."
 
 
 def count_chars(text: str) -> int:
@@ -179,11 +195,15 @@ def count_chars(text: str) -> int:
 
 
 def _split_at_breaks(text: str, breaks: str) -> list[str]:
-    """按断点字符切分且断点跟随前段；无断点字符时原样返回（单元素）。"""
+    """按断点字符切分且断点跟随前段；无断点字符时原样返回（单元素）。
+
+    ASCII 句号走 :func:`_is_sentence_period` 的额外防护（小数/缩写），
+    仅外文分行路径会命中。
+    """
     parts: list[str] = []
     start = 0
     for i, ch in enumerate(text):
-        if ch in breaks:
+        if ch in breaks and (ch != "." or _is_sentence_period(text, i)):
             parts.append(text[start : i + 1])
             start = i + 1
     if start < len(text):
@@ -230,7 +250,7 @@ def _hard_split(text: str, max_chars: int) -> list[str]:
 
 
 def split_zh_lines(zh: str, max_chars: int = MAX_LINE_CHARS) -> list[str]:
-    """中文译文 → 字幕行列表（每行 ≤ max_chars 字，词边界尽力保护）。
+    """译文字幕文本 → 行列表（每行 ≤ max_chars 字，词边界尽力保护）。
 
     层级断行：整段可容纳则单行；否则依次按句末标点 → 句中标点 → 空格
     切分（已容纳的段保持整段不拆）；仍超宽的 CJK 长串硬切兜底（记
@@ -272,7 +292,11 @@ def _nearest_break_index(src: str, target: int) -> int:
         for cand in (target - radius, target + radius):
             if cand < 1 or cand > n - 1:
                 continue
-            if src[cand - 1] in _SRC_BREAK_CHARS or src[cand] == " ":
+            prev_ch = src[cand - 1]
+            if (
+                prev_ch in _SRC_BREAK_CHARS
+                and (prev_ch != "." or _is_sentence_period(src, cand - 1))
+            ) or src[cand] == " ":
                 return cand
     return target
 
@@ -332,7 +356,7 @@ def _tile_starts(begin_ms: int, end_ms: int, weights: list[int]) -> list[int]:
 
 
 def build_sentence_plans(sentences, lines_list) -> list[SentencePlan]:
-    """句子 + 每句中文分行 → 编排计划（原文按行字数加权切块对应）。"""
+    """句子 + 每句目标语言分行 → 编排计划（原文按行字数加权切块对应）。"""
     plans: list[SentencePlan] = []
     for sentence, zh_lines in zip(sentences, lines_list, strict=True):
         weights = [count_chars(line) for line in zh_lines]
@@ -575,25 +599,21 @@ def collect_sentences(
 # 分组批量翻译（编号协议 +「/」分行标记；协议失败回退逐句）
 # ---------------------------------------------------------------------------
 
-#: 字幕翻译人设与输出协议（经 translate_text 的 system_prompt 参数注入）
-SUBTITLE_ZH_SYSTEM_PROMPT = (
-    "你是游戏字幕翻译器。把编号的语音转写文本逐条翻译成简体中文字幕。规则：\n"
-    "1. 逐条输出，每条一行，格式固定为「编号|译文」，编号与输入一致；\n"
-    "2. 每条译文超过16个字时，在语义自然处断行，用「/」分隔多个显示行，"
-    "每行不超过16个字，不得在词语中间断开；\n"
-    "3. 只输出结果，不要解释、不要引号、不要输出原文。"
-)
+#: 字幕翻译人设与输出协议见 :mod:`renpy_overlay.prompts`（此处再导出，配置键默认值同源）
 
 #: 批量回复行协议：「编号|译文」（｜与中英冒号容错；句点编号不匹配——
 #: 那是模型复读输入格式的形态，交由逐句回退处理）
 _BATCH_LINE_RE = re.compile(r"^(\d+)\s*[|｜:：]\s*(.+)$")
 
 
-def parse_batch_reply(reply: str, count: int) -> list[list[str]] | None:
+def parse_batch_reply(
+    reply: str, count: int, max_chars: int = MAX_LINE_CHARS
+) -> list[list[str]] | None:
     """批量译文协议解析 → 每条分行列表。
 
-    任何不符（编号缺失/重复、空译文、某行超宽）返回 ``None``，调用方
-    整批回退逐句翻译（与计划确认的协议一致：超宽不做行内修复）。
+    任何不符（编号缺失/重复、空译文、某行超过 ``max_chars``）返回 ``None``，
+    调用方整批回退逐句翻译（与计划确认的协议一致：超宽不做行内修复）。
+    ``max_chars`` 来自配置 ``subtitle_max_line_chars``，默认 16（中文口径）。
     """
     numbered: dict[int, str] = {}
     for raw in (reply or "").replace("\r\n", "\n").split("\n"):
@@ -610,7 +630,7 @@ def parse_batch_reply(reply: str, count: int) -> list[list[str]] | None:
     result: list[list[str]] = []
     for index in range(1, count + 1):
         pieces = [p.strip() for p in re.split(r"[/／]", numbered[index]) if p.strip()]
-        if not pieces or any(count_chars(p) > MAX_LINE_CHARS for p in pieces):
+        if not pieces or any(count_chars(p) > max_chars for p in pieces):
             return None
         result.append(pieces)
     return result
@@ -625,13 +645,24 @@ def translate_batch(
     timeout: float,
     enable_thinking: bool,
     reasoning_effort: str,
+    system_prompt: str = SUBTITLE_ZH_SYSTEM_PROMPT,
+    max_chars: int = MAX_LINE_CHARS,
+    protocol_disabled: bool = False,
+    on_protocol_failure=None,
     translate_fn=None,
 ) -> list[list[str]]:
     """翻译一组（单次编号请求；协议失败回退逐句）→ 每句分行列表。
 
-    ``translate_fn`` 仅供离线测试注入（默认 :func:`translator.translate_text`，
-    已支持 ``system_prompt`` 参数，translator 无需改动）。逐句回退用默认
-    翻译人设（整句输出），再走 :func:`split_zh_lines` 确定性分行兜底。
+    ``system_prompt``/``max_chars`` 来自配置（一键字幕两键），默认值与历史一致；
+    批量与逐句回退必须用同一提示词，否则协议失败后会出现语言混杂。
+
+    ``translate_fn`` 仅供离线测试注入（默认 :func:`translator.translate_text`）。
+    逐句回退再走 :func:`split_zh_lines` 确定性分行兜底。
+
+    ``protocol_disabled``：本轮已判定协议不可用（上组协议失败）时跳过批量请求，
+    直接逐句翻译，避免每组浪费一次注定失败的调用（由上游置位）。
+    ``on_protocol_failure``：模型返回内容但不符合编号协议时回调（网络错误不触发），
+    供上游置位 ``protocol_disabled``。
     """
     call_translate = translate_fn or translate_text
     common = dict(
@@ -642,20 +673,29 @@ def translate_batch(
         enable_thinking=enable_thinking,
         reasoning_effort=reasoning_effort,
     )
-    numbered = "\n".join(f"{i}. {t}" for i, t in enumerate(texts, 1))
-    reply = None
-    try:
-        reply = call_translate(numbered, system_prompt=SUBTITLE_ZH_SYSTEM_PROMPT, **common)
-    except TranslationError:
-        # 批量请求失败（不可达/协议异常）：回退逐句；单句仍失败才向上抛
-        logger.warning("一键字幕批量翻译失败，回退逐句翻译（%d 条）", len(texts))
-    if reply:
-        parsed = parse_batch_reply(reply, len(texts))
-        if parsed is not None:
-            return parsed
+    if not protocol_disabled:
+        numbered = "\n".join(f"{i}. {t}" for i, t in enumerate(texts, 1))
+        reply = None
+        try:
+            reply = call_translate(numbered, system_prompt=system_prompt, **common)
+        except TranslationError:
+            # 批量请求失败（不可达/协议异常）：回退逐句；单句仍失败才向上抛
+            logger.warning("一键字幕批量翻译失败，回退逐句翻译（%d 条）", len(texts))
+        if reply:
+            parsed = parse_batch_reply(reply, len(texts), max_chars=max_chars)
+            if parsed is not None:
+                return parsed
+            logger.warning("一键字幕批量协议不符，回退逐句翻译（%d 条）", len(texts))
+            if on_protocol_failure is not None:
+                on_protocol_failure()
     results: list[list[str]] = []
     for text in texts:
-        results.append(split_zh_lines(str(call_translate(text, **common))))
+        results.append(
+            split_zh_lines(
+                str(call_translate(text, system_prompt=system_prompt, **common)),
+                max_chars=max_chars,
+            )
+        )
     return results
 
 
@@ -668,6 +708,8 @@ def iter_translate_batches(
     timeout: float,
     enable_thinking: bool,
     reasoning_effort: str,
+    system_prompt: str = SUBTITLE_ZH_SYSTEM_PROMPT,
+    max_chars: int = MAX_LINE_CHARS,
     batch_size: int = TRANSLATE_BATCH_SIZE,
     translate_fn=None,
     is_stopped=None,
@@ -675,6 +717,8 @@ def iter_translate_batches(
     """按组翻译逐组产出 ``(组起始下标, 组文本, 组分行结果)``；中断即停止。
 
     生成器形态让调用方在组间落盘（逐批追加 + flush，中断保留已写内容）。
+    ``system_prompt``/``max_chars`` 透传给 :func:`translate_batch`；
+    首次协议失败后本轮不再尝试批量（避免每组浪费一次注定失败的请求）。
     """
     common = dict(
         base_url=base_url,
@@ -684,11 +728,29 @@ def iter_translate_batches(
         enable_thinking=enable_thinking,
         reasoning_effort=reasoning_effort,
     )
+    protocol_broken = False
+
+    def _mark_protocol_broken() -> None:
+        nonlocal protocol_broken
+        protocol_broken = True
+
     for start in range(0, len(texts), max(1, batch_size)):
         if is_stopped is not None and is_stopped():
             return
         group = list(texts[start : start + batch_size])
-        yield start, group, translate_batch(group, translate_fn=translate_fn, **common)
+        yield (
+            start,
+            group,
+            translate_batch(
+                group,
+                system_prompt=system_prompt,
+                max_chars=max_chars,
+                protocol_disabled=protocol_broken,
+                on_protocol_failure=_mark_protocol_broken,
+                translate_fn=translate_fn,
+                **common,
+            ),
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1180,6 +1242,9 @@ def run_one_click(
                 timeout=config.api_timeout,
                 enable_thinking=bool(config.enable_thinking),
                 reasoning_effort=config.reasoning_effort,
+                # 宿主配置未注入新字段（离线测试桩/旧调用）时回退内置默认
+                system_prompt=getattr(config, "subtitle_system_prompt", SUBTITLE_ZH_SYSTEM_PROMPT),
+                max_chars=getattr(config, "subtitle_max_line_chars", MAX_LINE_CHARS),
                 translate_fn=translate_fn,
                 is_stopped=stopped,
             )

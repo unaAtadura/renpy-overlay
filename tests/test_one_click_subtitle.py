@@ -15,6 +15,7 @@ from pathlib import Path
 
 import pytest
 
+from renpy_overlay import config
 from renpy_overlay.translator import TranslationError
 from renpy_overlay.video.clip.editing.interfaces import ClipSegment
 from renpy_overlay.video.clip.editing.subtitle import (
@@ -179,6 +180,22 @@ class TestSplitZhLines:
         word = "testwordthatcannotbreak"
         lines = split_zh_lines(f"看看这个{word}单词")
         assert any(word in line for line in lines)
+
+    def test_english_sentence_breaks_at_period(self):
+        text = "Version 3.14 is ready. Please check it."
+        lines = split_zh_lines(text, max_chars=30)
+        assert lines == ["Version 3.14 is ready.", "Please check it."]
+        assert "3.14" in lines[0]  # 小数内部不切
+
+    def test_decimal_period_is_not_a_break(self):
+        lines = split_zh_lines("pi is 3.14159 exactly", max_chars=8)
+        assert "3.14159" in lines
+
+
+def test_default_subtitle_prompt_and_width_match_config():
+    """配置层默认值与一键字幕模块常量同源（防止副本漂移）。"""
+    assert config.DEFAULT_SUBTITLE_MAX_LINE_CHARS == MAX_LINE_CHARS
+    assert config.DEFAULT_SUBTITLE_SYSTEM_PROMPT == SUBTITLE_ZH_SYSTEM_PROMPT
 
 
 class TestSplitSrcAligned:
@@ -572,6 +589,11 @@ class TestParseBatchReply:
     def test_overflow_line_rejected(self):
         assert parse_batch_reply("1|" + "一" * 17, 1) is None
 
+    def test_custom_width_accepts_wide_line(self):
+        wide = "a" * 40
+        assert parse_batch_reply(f"1|{wide}", 1, max_chars=40) == [[wide]]
+        assert parse_batch_reply(f"1|{wide}", 1) is None  # 默认 16 仍拒绝
+
     def test_empty(self):
         assert parse_batch_reply("", 1) is None
         assert parse_batch_reply(None, 1) is None
@@ -597,7 +619,7 @@ class TestTranslateBatch:
         result = translate_batch(["hello", "bye"], translate_fn=fake_translate, **self.KW)
         assert result == [["你好世界"], ["再见"]]
         assert len(calls) == 1  # 协议命中：仅一次请求
-        assert "1. hello" in calls[0][0] and "2. bye" in calls[0][0]
+        assert calls[0][0] == "1. hello\n2. bye"  # 编号文本形态固定（回归基线）
         assert calls[0][1] == SUBTITLE_ZH_SYSTEM_PROMPT
 
     def test_fallback_per_sentence_on_bad_protocol(self):
@@ -617,6 +639,35 @@ class TestTranslateBatch:
 
         result = translate_batch(["hello", "bye"], translate_fn=fake_translate, **self.KW)
         assert result == [["你好"], ["再见"]]
+
+    def test_custom_prompt_used_for_batch_and_fallback(self):
+        prompts: list[str | None] = []
+
+        def fake_translate(text, **kwargs):
+            prompts.append(kwargs.get("system_prompt"))
+            return "not a protocol reply" if text.startswith("1. ") else "hello"
+
+        result = translate_batch(
+            ["a", "b"],
+            system_prompt="CUSTOM PROMPT",
+            translate_fn=fake_translate,
+            **self.KW,
+        )
+        assert result == [["hello"], ["hello"]]
+        assert prompts == ["CUSTOM PROMPT"] * 3  # 批量 1 次 + 逐句回退 2 次同源
+
+    def test_protocol_disabled_skips_batch_request(self):
+        calls: list[str] = []
+
+        def fake_translate(text, **kwargs):
+            calls.append(text)
+            return "hello"
+
+        result = translate_batch(
+            ["a", "b"], protocol_disabled=True, translate_fn=fake_translate, **self.KW
+        )
+        assert result == [["hello"], ["hello"]]
+        assert calls == ["a", "b"]  # 未发起编号批量请求
 
 
 class TestIterTranslateBatches:
@@ -639,6 +690,24 @@ class TestIterTranslateBatches:
         assert [offset for offset, _, _ in groups] == [0, 10, 20]
         assert [len(group) for _, group, _ in groups] == [10, 10, 5]
         assert groups[2][2] == [["t20"], ["t21"], ["t22"], ["t23"], ["t24"]]
+
+    def test_protocol_failure_disables_batch_for_rest_of_run(self):
+        calls: list[str] = []
+
+        def fake_translate(text, **kwargs):
+            calls.append(text)
+            return "bad reply" if text.startswith("1. ") else "ok"
+
+        groups = list(
+            iter_translate_batches(
+                [f"t{i}" for i in range(20)],
+                batch_size=10,
+                translate_fn=fake_translate,
+                **self.KW,
+            )
+        )
+        assert len(groups) == 2
+        assert sum(1 for call in calls if call.startswith("1. ")) == 1  # 仅首组尝试批量
 
     def test_stops_after_first_batch_when_stopped(self):
         flag = {"stop": False}
