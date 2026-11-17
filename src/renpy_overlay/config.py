@@ -46,6 +46,9 @@ JSON 非法、字段类型不对时逐项回退默认值并记录日志（不回
       "api_base_url_vision": "",          # 视觉链路独立 API 基址；空 = 跟随主链路 api_base_url
       "model_vision": "",                 # 视觉（识图）模型；空 = 自动向 /v1/models 发现（需 vision 能力）
       "api_key_vision": "",               # 视觉链路的 API Key（留空则不携带鉴权头）
+      "screenshot_prompt": "...",         # 截图翻译首轮指令（默认见 prompts.DEFAULT_SCREENSHOT_PROMPT）
+      "screenshot_retry_prompt": "...",   # 译文疑似未翻译时的强化重试指令（默认见 prompts.RETRY_SCREENSHOT_PROMPT）
+      "screenshot_verify_translation": true, # 译文校验（CJK 占比）；目标语言非中文时建议关闭
       "api_base_url_asr": "",             # 语音识别链路独立 API 基址；空 = 跟随主链路 api_base_url
       "model_asr": "",                    # 语音识别模型；空 = 跟随主链路 model（无备选模型）
       "api_key_asr": "",                  # 语音识别链路的 API Key（留空则跟随主链路 api_key）
@@ -53,7 +56,9 @@ JSON 非法、字段类型不对时逐项回退默认值并记录日志（不回
       "model_asr_rt": "",                # 实时语音识别模型（不回退其它链路，留空即不可用）
       "api_key_asr_rt": "",              # 实时语音识别的 API Key（不回退其它链路，留空即不可用）
       "fullscreen_mode": "sdl",           # 视频剪辑全屏渲染路径：sdl=SDL 独立窗口（默认）/ qt=Qt 顶层回退
-      "remote_screenshot_enable": true,   # 遥控截图开关（快捷键模式期间生成 A/B 触发/瞄准小圆窗）
+      "subtitle_system_prompt": "...",    # 一键字幕翻译系统提示词（默认见 prompts.SUBTITLE_ZH_SYSTEM_PROMPT）
+      "subtitle_max_line_chars": 16,      # 一键字幕每行最大字符数（中文 16；英文建议 32-42）
+      "remote_screenshot_enable": true,   # 遥控截图开关（快捷键模式期间生成 A/B 触发/对准小圆窗）
       "remote_screenshot_hide": true,     # 遥控截图初始隐藏（菜单初始「显示遥控器」，快捷键模式不自动显示 A/B）
       "remote_screenshot_interval": 0.5,  # 遥控器自动化:周期截图间隔(秒)
       "remote_cache_size_count": 50,      # 遥控器自动化:内存循环队列缓存条数(签名↔译文)
@@ -83,6 +88,11 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from .prompts import (
+    DEFAULT_SCREENSHOT_PROMPT,
+    RETRY_SCREENSHOT_PROMPT,
+    SUBTITLE_ZH_SYSTEM_PROMPT,
+)
 from .screenshot.hotkeys import DEFAULT_WINDOW_HOTKEYS, parse_hotkey
 from .screenshot.remote_automation import (
     SIGNATURE_ALGO_EXACT,
@@ -137,6 +147,10 @@ DEFAULT_API_BASE_URL_VISION = ""
 #: 视觉（识图）模型：与文本模型（model）彻底解耦；空 = 自动向 /v1/models 发现首个可用模型
 DEFAULT_MODEL_VISION = ""
 DEFAULT_API_KEY_VISION = ""  # 空：不携带 Authorization 头
+#: 截图强化重试指令默认值（同源 :data:`prompts.RETRY_SCREENSHOT_PROMPT`）
+DEFAULT_SCREENSHOT_RETRY_PROMPT = RETRY_SCREENSHOT_PROMPT
+#: 截图译文校验默认开启（按 CJK 占比判定；目标语言非中文时应关闭）
+DEFAULT_SCREENSHOT_VERIFY_TRANSLATION = True
 #: 语音识别（ASR）链路：基址/模型/密钥三键与视觉同构（紧跟 vision 三键便于编辑）；
 #: 基址空 = 跟随主链路 api_base_url，模型空 = 跟随主链路 model，密钥空 = 跟随主链路 api_key；无备选模型
 DEFAULT_API_BASE_URL_ASR = ""
@@ -150,6 +164,13 @@ DEFAULT_API_KEY_ASR_RT = ""
 #: 视频剪辑全屏渲染路径："sdl"=SDL 独立顶层窗口（默认）；"qt"=Qt 顶层窗口 +
 #: 画布重绑保底回退（外部移植方案实测 sdl 更稳，qt 存在窗口不显示风险）
 DEFAULT_FULLSCREEN_MODE = "sdl"
+#: 一键字幕系统提示词默认值（同源 :data:`prompts.SUBTITLE_ZH_SYSTEM_PROMPT`）
+DEFAULT_SUBTITLE_SYSTEM_PROMPT = SUBTITLE_ZH_SYSTEM_PROMPT
+#: 一键字幕每行最大字符数（默认 16，与 one_click_subtitle.MAX_LINE_CHARS 一致；
+#: 目标为外文时通常需要调大，且要与提示词中的行宽规则同步）
+DEFAULT_SUBTITLE_MAX_LINE_CHARS = 16
+MIN_SUBTITLE_MAX_LINE_CHARS = 4
+MAX_SUBTITLE_MAX_LINE_CHARS = 200
 #: 听歌识曲录制系统音频的时长（秒）：参考项目验证值
 DEFAULT_RECORDING_DURATION = 8
 #: 快捷键模式：主开关键默认 Alt+T（不含 Ctrl 以规避 Ren'Py 持续快进），窗口键默认数字 1-8（红橙黄绿青蓝紫黑）
@@ -278,6 +299,10 @@ class AppConfig:
     api_base_url_vision: str = DEFAULT_API_BASE_URL_VISION
     model_vision: str = DEFAULT_MODEL_VISION
     api_key_vision: str = DEFAULT_API_KEY_VISION
+    # 截图翻译提示词与译文校验（默认中文指令；外文目标需自定义并关闭校验）
+    screenshot_prompt: str = DEFAULT_SCREENSHOT_PROMPT
+    screenshot_retry_prompt: str = DEFAULT_SCREENSHOT_RETRY_PROMPT
+    screenshot_verify_translation: bool = DEFAULT_SCREENSHOT_VERIFY_TRANSLATION
     # 语音识别（ASR）：三键追加到视觉三键之后，三种大模型 API 排在一起（需求）
     api_base_url_asr: str = DEFAULT_API_BASE_URL_ASR
     model_asr: str = DEFAULT_MODEL_ASR
@@ -288,6 +313,9 @@ class AppConfig:
     api_key_asr_rt: str = DEFAULT_API_KEY_ASR_RT
     # 视频剪辑（全屏渲染路径：sdl / qt，非法值回退 qt 保底）
     fullscreen_mode: str = DEFAULT_FULLSCREEN_MODE
+    # 一键字幕：批量翻译系统提示词与每行字符上限（协议规则须与提示词一致）
+    subtitle_system_prompt: str = DEFAULT_SUBTITLE_SYSTEM_PROMPT
+    subtitle_max_line_chars: int = DEFAULT_SUBTITLE_MAX_LINE_CHARS
     # 听歌识曲
     recording_duration: int = DEFAULT_RECORDING_DURATION
     # 截图翻译快捷键模式（主开关 + 8 个窗口键，均为全局热键）
@@ -387,6 +415,9 @@ def _write_defaults(target: Path) -> None:
         "api_base_url_vision": DEFAULT_API_BASE_URL_VISION,
         "model_vision": DEFAULT_MODEL_VISION,
         "api_key_vision": DEFAULT_API_KEY_VISION,
+        "screenshot_prompt": DEFAULT_SCREENSHOT_PROMPT,
+        "screenshot_retry_prompt": DEFAULT_SCREENSHOT_RETRY_PROMPT,
+        "screenshot_verify_translation": DEFAULT_SCREENSHOT_VERIFY_TRANSLATION,
         "api_base_url_asr": DEFAULT_API_BASE_URL_ASR,
         "model_asr": DEFAULT_MODEL_ASR,
         "api_key_asr": DEFAULT_API_KEY_ASR,
@@ -394,6 +425,8 @@ def _write_defaults(target: Path) -> None:
         "model_asr_rt": DEFAULT_MODEL_ASR_RT,
         "api_key_asr_rt": DEFAULT_API_KEY_ASR_RT,
         "fullscreen_mode": DEFAULT_FULLSCREEN_MODE,
+        "subtitle_system_prompt": DEFAULT_SUBTITLE_SYSTEM_PROMPT,
+        "subtitle_max_line_chars": DEFAULT_SUBTITLE_MAX_LINE_CHARS,
         "enable_thinking": DEFAULT_ENABLE_THINKING,
         "reasoning_effort": DEFAULT_REASONING_EFFORT,
         "api_timeout": DEFAULT_API_TIMEOUT,
@@ -786,6 +819,15 @@ def load_config(path: Path | None = None) -> AppConfig:
         api_base_url_vision=_read_str(raw, "api_base_url_vision", DEFAULT_API_BASE_URL_VISION),
         model_vision=_read_str(raw, "model_vision", DEFAULT_MODEL_VISION),
         api_key_vision=_read_str(raw, "api_key_vision", DEFAULT_API_KEY_VISION),
+        screenshot_prompt=_read_str(
+            raw, "screenshot_prompt", DEFAULT_SCREENSHOT_PROMPT, allow_empty=False
+        ),
+        screenshot_retry_prompt=_read_str(
+            raw, "screenshot_retry_prompt", DEFAULT_SCREENSHOT_RETRY_PROMPT, allow_empty=False
+        ),
+        screenshot_verify_translation=_read_bool(
+            raw, "screenshot_verify_translation", DEFAULT_SCREENSHOT_VERIFY_TRANSLATION
+        ),
         api_base_url_asr=_read_str(raw, "api_base_url_asr", DEFAULT_API_BASE_URL_ASR),
         model_asr=_read_str(raw, "model_asr", DEFAULT_MODEL_ASR),
         api_key_asr=_read_str(raw, "api_key_asr", DEFAULT_API_KEY_ASR),
@@ -793,6 +835,16 @@ def load_config(path: Path | None = None) -> AppConfig:
         model_asr_rt=_read_str(raw, "model_asr_rt", DEFAULT_MODEL_ASR_RT),
         api_key_asr_rt=_read_str(raw, "api_key_asr_rt", DEFAULT_API_KEY_ASR_RT),
         fullscreen_mode=_read_fullscreen_mode(raw),
+        subtitle_system_prompt=_read_str(
+            raw, "subtitle_system_prompt", DEFAULT_SUBTITLE_SYSTEM_PROMPT, allow_empty=False
+        ),
+        subtitle_max_line_chars=_read_int_in_range(
+            raw,
+            "subtitle_max_line_chars",
+            DEFAULT_SUBTITLE_MAX_LINE_CHARS,
+            MIN_SUBTITLE_MAX_LINE_CHARS,
+            MAX_SUBTITLE_MAX_LINE_CHARS,
+        ),
         recording_duration=_read_positive_int(
             raw, "recording_duration", DEFAULT_RECORDING_DURATION, MIN_RECORDING_DURATION
         ),

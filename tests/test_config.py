@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 
-from renpy_overlay import config, translator
+from renpy_overlay import config, prompts, translator
 
 
 def test_missing_file_creates_defaults(tmp_path):
@@ -31,6 +31,9 @@ def test_missing_file_creates_defaults(tmp_path):
         "api_base_url_vision": "",
         "model_vision": "",
         "api_key_vision": "",
+        "screenshot_prompt": prompts.DEFAULT_SCREENSHOT_PROMPT,
+        "screenshot_retry_prompt": prompts.RETRY_SCREENSHOT_PROMPT,
+        "screenshot_verify_translation": True,
         "api_base_url_asr": "",
         "model_asr": "",
         "api_key_asr": "",
@@ -38,6 +41,8 @@ def test_missing_file_creates_defaults(tmp_path):
         "model_asr_rt": "",
         "api_key_asr_rt": "",
         "fullscreen_mode": "sdl",
+        "subtitle_system_prompt": prompts.SUBTITLE_ZH_SYSTEM_PROMPT,
+        "subtitle_max_line_chars": 16,
         "enable_thinking": False,
         "reasoning_effort": "none",
         "api_timeout": 30.0,
@@ -109,6 +114,9 @@ def test_default_file_key_order_matches_target(tmp_path):
         "api_base_url_vision",
         "model_vision",
         "api_key_vision",
+        "screenshot_prompt",
+        "screenshot_retry_prompt",
+        "screenshot_verify_translation",
         "api_base_url_asr",
         "model_asr",
         "api_key_asr",
@@ -116,6 +124,8 @@ def test_default_file_key_order_matches_target(tmp_path):
         "model_asr_rt",
         "api_key_asr_rt",
         "fullscreen_mode",
+        "subtitle_system_prompt",
+        "subtitle_max_line_chars",
         "enable_thinking",
         "reasoning_effort",
         "api_timeout",
@@ -720,6 +730,69 @@ def test_api_timeout_non_positive_falls_back(tmp_path):
     for bad in (0, -3.5):
         target.write_text(json.dumps({"api_timeout": bad}), encoding="utf-8")
         assert config.load_config(target).api_timeout == config.DEFAULT_API_TIMEOUT, f"{bad!r}"
+
+
+def test_prompt_config_defaults(tmp_path):
+    """新键缺省时默认值与 prompts 常量同源（与历史行为逐字节一致）。"""
+    loaded = config.load_config(tmp_path / "config.json")
+    assert loaded.screenshot_prompt == prompts.DEFAULT_SCREENSHOT_PROMPT
+    assert loaded.screenshot_retry_prompt == prompts.RETRY_SCREENSHOT_PROMPT
+    assert loaded.screenshot_verify_translation is True
+    assert loaded.subtitle_system_prompt == prompts.SUBTITLE_ZH_SYSTEM_PROMPT
+    assert loaded.subtitle_max_line_chars == 16
+
+
+def test_prompt_config_values_loaded(tmp_path):
+    target = tmp_path / "config.json"
+    target.write_text(
+        json.dumps(
+            {
+                "screenshot_prompt": "Translate into English.",
+                "screenshot_retry_prompt": "Output English only.",
+                "screenshot_verify_translation": False,
+                "subtitle_system_prompt": "translate into english",
+                "subtitle_max_line_chars": 40,
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = config.load_config(target)
+    assert loaded.screenshot_prompt == "Translate into English."
+    assert loaded.screenshot_retry_prompt == "Output English only."
+    assert loaded.screenshot_verify_translation is False
+    assert loaded.subtitle_system_prompt == "translate into english"
+    assert loaded.subtitle_max_line_chars == 40
+
+
+def test_prompt_config_invalid_values_fall_back(tmp_path, caplog):
+    """类型不对 / 空白串 / 越界 → 逐项回退默认值并记 WARNING。"""
+    target = tmp_path / "config.json"
+    target.write_text(
+        json.dumps(
+            {
+                "screenshot_prompt": ["x"],
+                "screenshot_retry_prompt": "   ",
+                "screenshot_verify_translation": "yes",
+                "subtitle_system_prompt": 7,
+                "subtitle_max_line_chars": 999,
+            }
+        ),
+        encoding="utf-8",
+    )
+    loaded = config.load_config(target)
+    assert loaded.screenshot_prompt == prompts.DEFAULT_SCREENSHOT_PROMPT
+    assert loaded.screenshot_retry_prompt == prompts.RETRY_SCREENSHOT_PROMPT
+    assert loaded.screenshot_verify_translation is True
+    assert loaded.subtitle_system_prompt == prompts.SUBTITLE_ZH_SYSTEM_PROMPT
+    assert loaded.subtitle_max_line_chars == 16
+    for key in (
+        "screenshot_prompt",
+        "screenshot_retry_prompt",
+        "screenshot_verify_translation",
+        "subtitle_system_prompt",
+        "subtitle_max_line_chars",
+    ):
+        assert key in caplog.text
 
 
 def test_translation_cache_size_kb_loaded(tmp_path):
