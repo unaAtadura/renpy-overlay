@@ -25,7 +25,8 @@
 
 ## 4. 发送链路
 
-- 发送时附加**对话专用系统提示词**（令回复为无标签无格式的纯文本），与翻译提示词相互独立；API 参数取主链路三键（base_url / model / api_key）；
+- 发送时附加**对话专用系统提示词**（令回复为无标签无格式的纯文本），与翻译提示词相互独立；API 参数取 chat 三键（`api_base_url_chat` / `model_chat` / `api_key_chat`，空值各自回退主链路）；
+- **提示词边界**：对话系统提示词固定为 `CHAT_SYSTEM_PROMPT`，**不随** `system_prompt` / `screenshot_prompt` / `subtitle_system_prompt` 变化（该文案不锁定中文，与本次“自定义目标语言”改造无关）；后续若需开放，将独立成键 `chat_system_prompt`（默认即现常量，仅改 `chat_window._text_api_options`）；
 - 请求在后台线程执行；回复（完整文本）经队列回主线程后显示在**流式正文窗**（复用悬浮窗正文显示出口）；
 - 标题窗状态：「对话发送中... / 发送失败 / 发送成功」；
 - **落库**：成功后用户消息与回复**成对**写入 `renpy_overlay_cache/chat.db`（降级时只显示不入库）。

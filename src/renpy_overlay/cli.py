@@ -57,6 +57,10 @@ EPILOG = """\
   显示原文    config.json 的 show_original_text（默认 false）控制正文区是否随对话显示原文
   缓存大小    config.json 的 translation_cache_size_kb（默认 512KB）控制内存缓存上限
   API 配置    config.json 的 api_base_url / api_timeout / model / system_prompt / api_key / enable_thinking / reasoning_effort
+  提示词配置  config.json 的 screenshot_prompt / screenshot_retry_prompt /
+              screenshot_verify_translation / subtitle_system_prompt /
+              subtitle_max_line_chars（可自定义目标语种与风格；目标非中文时
+              请关闭截图译文校验，字幕行宽同步调大）
   拖拽滚动    锁定状态下按住正文文字上下滑动即可滚动文本：偏离按下点 12px
               内防抖不滚动，慢速每秒 1 格滚轮，超过 120px 提速 5 倍
   查看全文    窗口只显示最新一条对话；输出过程固定显示第一行，滚轮可回看当前
@@ -116,8 +120,8 @@ EPILOG = """\
               1 秒、Ctrl+←/→ 步进 1 帧（长按 2 秒后 0.5 秒间隔连发）、
               x 分割 / Del 删除 / c 合并 / Ctrl+z 退回 / f 标记切片。
               「制作字幕」：逐切片截取音轨转 16k wav 发 ASR 模型转写 +
-              翻译成中文，生成双语 ASS 字幕（与视频同名，制作中再次点击
-              停止）；制作期间占用 API 互斥槽（与实时语音识别同模式，
+              按系统提示词翻译（默认中文），生成双语 ASS 字幕（与视频同名，
+              制作中再次点击停止）；制作期间占用 API 互斥槽（与实时语音识别同模式，
               阻塞翻译/识曲/对话等其余请求）。「加载字幕」解析同名 ASS
               映射为切片标记。「应用」：按当前播放序列导出（重编码帧精确
               CRF 可调 / 关键帧吸附无损流拷贝二选一，导出前预估大小、

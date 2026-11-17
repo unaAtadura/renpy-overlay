@@ -1,6 +1,6 @@
 # 配置系统与设置窗口
 
-对应源码：`src/renpy_overlay/config.py`（加载 / 校验 / 合并写盘）、`settings_window.py`（双栏设置窗口）、宿主热重载 `stream/host_core.py`（`reload_config` / `_apply_runtime_config`）。测试：`test_config.py`（1176 行：首建默认值、非法 JSON / 类型错误逐项回退、坏文件不覆盖、各键默认/合法/缺失/越界）、`test_settings_window.py`。
+对应源码：`src/renpy_overlay/config.py`（加载 / 校验 / 合并写盘）、`settings_window.py`（双栏设置窗口）、宿主热重载 `stream/host_core.py`（`reload_config` / `_apply_runtime_config`）。测试：`test_config.py`（首建默认值、非法 JSON / 类型错误逐项回退、坏文件不覆盖、各键默认/合法/缺失/越界、提示词键回退）、`test_settings_window.py`。
 
 ## 1. config.json 的位置与生命周期
 
@@ -31,6 +31,21 @@
 | `api_base_url_asr` / `model_asr` / `api_key_asr` | `""` | — | 非实时 ASR 三键；基址空跟随主链路、模型空跟随主链路 model、密钥空跟随主链路 api_key；无备选模型 |
 | `api_base_url_asr_rt` / `model_asr_rt` / `api_key_asr_rt` | `""` | — | 实时 ASR 三键；**不回退其它链路，任一为空即不可用** |
 
+### 提示词与目标语言（默认简体中文）
+
+| 键 | 默认 | 回退规则 | 说明 |
+| --- | --- | --- | --- |
+| `system_prompt` | 内置翻译提示词 | 非字符串回退默认；**空串合法**（不附加 system 消息） | 文本翻译 / 预构建 / 制作字幕共用的系统提示词；改为外文即得到该外文参考译文 |
+| `screenshot_prompt` | `prompts.DEFAULT_SCREENSHOT_PROMPT` | 非字符串 / 空串 / 纯空白 → 默认（`allow_empty=False`） | 截图翻译首轮指令（手动与遥控两条链路共用） |
+| `screenshot_retry_prompt` | `prompts.RETRY_SCREENSHOT_PROMPT` | 同上 | 译文疑似未翻译时的强化重试指令；仅 `screenshot_verify_translation=true` 时生效 |
+| `screenshot_verify_translation` | `true` | 非布尔回退 `true` | 按 CJK 字符占比校验译文；**目标语言非中文时必须关闭**，否则每次截图都会多请求一次并记 WARNING |
+| `subtitle_system_prompt` | `prompts.SUBTITLE_ZH_SYSTEM_PROMPT` | 非字符串 / 空串 / 纯空白 → 默认 | 一键字幕批量翻译系统提示词；**必须保留「编号\|译文」与「/」分行规则**，否则整批回退逐句 |
+| `subtitle_max_line_chars` | `16` | 非整数 / <4 / >200 → `16` | 字幕每行最大字符数（协议超宽判定 + 分行兜底同用）；外文建议 32–42，需与提示词中的行宽规则一致 |
+
+默认提示词常量集中定义在 `src/renpy_overlay/prompts.py`（零第三方依赖），`config.py` 以其作为默认值，升级后**不写新键时请求体与历史逐字节一致**。
+
+**缓存口径**：文本翻译缓存（内存 + `translations.db` + 预构建）的键为 `hash(原文 + 提示词指纹)`；提示词等于内置默认时指纹为空串，哈希值与旧版完全一致（旧库继续命中）；自定义后新条目写新键、旧条目保留共存。截图链路的遥控器缓存（内存 + `screenshot.db` 签名缓存）不含提示词维度，故在提示词变化时按 `overlay_meta` 指纹清空重建（首次运行只记录不清空）。
+
 ### 自动翻译与缓存
 
 | 键 | 默认 | 下限 | 说明 |
@@ -54,12 +69,14 @@
 | `choice_log_window_width` / `choice_log_window_height` | `150` / `300` | 100 / 150 | 选项副作用日志弹窗固定尺寸（见 [overlay-window.md](overlay-window.md) §8） |
 | `chat_window_width` / `chat_window_height` | 同流式正文窗配置值 | 240 / 80 | AI 对话窗尺寸（键不存在或非法时**回退流式正文窗的配置值**） |
 | `fullscreen_mode` | `"sdl"` | 仅 sdl/qt | 视频剪辑全屏渲染路径；非法值回退 **qt**（attach 保底） |
+| `subtitle_system_prompt` / `subtitle_max_line_chars` | 见「提示词与目标语言」 | — | 一键字幕系统提示词与每行字符上限 |
 
 ### 截图 / 快捷键 / 遥控
 
 | 键 | 默认 | 下限 | 说明 |
 | --- | --- | --- | --- |
 | `screenshot_compress_percent` | `10` | 1..100 | 截图发送 API 前等比压缩百分比 |
+| `screenshot_prompt` / `screenshot_retry_prompt` / `screenshot_verify_translation` | 见「提示词与目标语言」 | — | 截图翻译指令、强化重试指令与译文校验开关 |
 | `hotkey_main` | `"alt+t"` | 合法键位 | 快捷键模式主开关（不含 Ctrl 以规避 Ren'Py 持续快进） |
 | `hotkey_window_1..8` | `"1".."8"` | 合法键位 | 八色截图窗口热键（红橙黄绿青蓝紫黑） |
 | `hotkey_mouse_escape` | `"alt+o"` | 合法键位 | 锁鼠标逃脱键 |
@@ -101,10 +118,10 @@
 ## 4. 双栏设置窗口（settings_window.py）
 
 - 左侧功能栏目：翻译 / 预构建翻译缓存 / 视觉识图 / 语音识别 / 实时语音识别 / 截图翻译与快捷键 / 遥控截图 / 听歌识曲 / 视频录制与剪辑 / 流式窗口样式 / AI 对话窗；右侧为该栏目设置项；
-- 项规格由 `SettingSpec` 描述，控件与类型匹配：布尔用开关、数值用范围步进框（范围与配置校验一致）、文本用输入框、系统提示词用多行文本、枚举（全屏渲染路径 / 悬浮窗样式）用下拉；
+- 项规格由 `SettingSpec` 描述，控件与类型匹配：布尔用开关、数值用范围步进框（范围与配置校验一致）、文本用输入框、系统提示词 / 截图指令 / 字幕提示词用多行文本、枚举（全屏渲染路径 / 悬浮窗样式）用下拉；
 - **同一配置键可出现在多个栏目**（如主链路三键同属「翻译」与「预构建」），共用同一份 config.json；**切换栏目时重新读取配置文件**，同步在其他栏目所做的改动，避免互相覆盖；
 - **改动即合并写盘**（`update_config_keys`），下次启动载入；
-- 「确定」按钮触发**运行时热重载**（`host_core.reload_config` → `_apply_runtime_config`）：API 参数、自动翻译间隔、全局热键组、锁鼠标逃脱键等立即生效；无法安全热应用的键（悬浮窗样式与尺寸、对话窗尺寸、全屏渲染路径、内存缓存容量、遥控截图参数）不再单独标注——重载成功后统一弹「是否重启载入配置？」二次确认，选「重启」即以新配置重启程序（分离拉起新实例，注入模式自动重注入目标进程）、「不重启」关闭设置窗口、「取消」留在设置窗口（需求 future_自动重启.txt：确认后统一处理）；
+- 「确定」按钮触发**运行时热重载**（`host_core.reload_config` → `_apply_runtime_config`）：API 参数、自动翻译间隔、全局热键组、锁鼠标逃脱键等立即生效；提示词类键中，截图两键在下次截图请求时现取生效，字幕两键在下次任务生效，`system_prompt` 变更会同步切换翻译缓存指纹（内存立即清空，数据库旧条目保留）；已打开的剪辑窗口与预构建窗口也会经 `update_config` 替换配置引用（无需重开窗口；运行中的任务保持启动时快照）；无法安全热应用的键（悬浮窗样式与尺寸、对话窗尺寸、全屏渲染路径、内存缓存容量、遥控截图参数）不再单独标注——重载成功后统一弹「是否重启载入配置？」二次确认，选「重启」即以新配置重启程序（分离拉起新实例，注入模式自动重注入目标进程）、「不重启」关闭设置窗口、「取消」留在设置窗口（需求 future_自动重启.txt：确认后统一处理）；
 - 重载失败（如热键被占用）时明确提示且运行时整体回退原配置，已写盘的新配置不受影响。
 
 ## 交叉链接
