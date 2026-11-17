@@ -10,7 +10,7 @@ JSON 非法、字段类型不对时逐项回退默认值并记录日志（不回
       "auto_translate": true,             # 自动翻译开关（仅悬浮窗锁定状态生效，默认开启）
       "auto_translate_interval": 1.0,     # 自动翻译轮询间隔（秒）
       "show_original_text": false,        # 悬浮窗正文区是否随对话显示游戏原文（默认关闭）
-      "translation_cache_size_kb": 2048,  # 内存翻译缓存上限（KB）
+      "translation_cache_size_kb": 512,   # 内存翻译缓存上限（KB）
       "api_base_url": "http://127.0.0.1:1234",  # OpenAI 兼容 API 地址
       "api_timeout": 30.0,                # 请求超时（秒）
       "model": "",                        # 模型代号；空 = 自动用 /v1/models 的第一个
@@ -21,15 +21,15 @@ JSON 非法、字段类型不对时逐项回退默认值并记录日志（不回
       "api_key_chat": "",                 # AI 对话窗的 API Key（留空则跟随主链路 api_key）
       "enable_thinking": false,           # 模型思考（reasoning）模式开关，默认关闭
       "reasoning_effort": "none",         # 关闭思考时的 reasoning_effort 取值
-      "stream_window_width": 1760,        # 流式正文窗宽度（像素，被游戏窗口宽度钳制）
+      "stream_window_width": 1000,        # 流式正文窗宽度（像素，被游戏窗口宽度钳制）
       "stream_window_height": 200,        # 流式正文窗高度（像素）
-      "stream_window_font_size": 14,      # 流式正文窗字号（像素）
-      "stream_window_line_spacing": 1.45, # 流式正文行距倍数
-      "stream_window_title_font_size": 8, # 流式标题窗字号（像素）
-      "stream_window_title_gap": 4,       # 标题窗与正文窗的间距（像素）
+      "stream_window_font_size": 18,      # 流式正文窗字号（像素）
+      "stream_window_line_spacing": 1.15, # 流式正文行距倍数
+      "stream_window_title_font_size": 12, # 流式标题窗字号（像素）
+      "stream_window_title_gap": 2,       # 标题窗与正文窗的间距（像素）
       "translate_window_style": 1,        # 流式输出窗口样式（1=当前样式；2=半透明黑色悬浮窗新样式）
-      "body_fill_color": "#ADD8E6",       # 流式文字填充色（样式 1 的标题与正文；十六进制 #RGB/#RRGGBB）
-      "chat_window_width": 1760,          # AI 对话窗宽度（像素；缺省回退流式正文窗宽度）
+      "body_fill_color": "#FFFFFF",       # 流式文字填充色（样式 1 的标题与正文；十六进制 #RGB/#RRGGBB）
+      "chat_window_width": 1000,          # AI 对话窗宽度（像素；缺省回退流式正文窗宽度）
       "chat_window_height": 200,          # AI 对话窗高度（像素；缺省回退流式正文窗高度）
       "screenshot_compress_percent": 10,  # 截图翻译发送 API 前的等比压缩百分比（像素面积比）
       "recording_duration": 8,            # 听歌识曲录制系统音频的时长（秒）
@@ -54,14 +54,14 @@ JSON 非法、字段类型不对时逐项回退默认值并记录日志（不回
       "api_key_asr_rt": "",              # 实时语音识别的 API Key（不回退其它链路，留空即不可用）
       "fullscreen_mode": "sdl",           # 视频剪辑全屏渲染路径：sdl=SDL 独立窗口（默认）/ qt=Qt 顶层回退
       "remote_screenshot_enable": true,   # 遥控截图开关（快捷键模式期间生成 A/B 触发/瞄准小圆窗）
-      "remote_screenshot_hide": false,    # 遥控截图初始隐藏（菜单初始「显示遥控器」，快捷键模式不自动显示 A/B）
+      "remote_screenshot_hide": true,     # 遥控截图初始隐藏（菜单初始「显示遥控器」，快捷键模式不自动显示 A/B）
       "remote_screenshot_interval": 0.5,  # 遥控器自动化:周期截图间隔(秒)
       "remote_cache_size_count": 50,      # 遥控器自动化:内存循环队列缓存条数(签名↔译文)
       "remote_signature_algo": 1,         # 遥控器自动化:画面签名算法(1=精确哈希默认;2=感知签名)
       "remote_auto_store_enable": false,  # 遥控器自动化:成功后原图/缩略图是否写入 game_screenshot(默认不入库)
-      "remote_screenshot_diameterA": 100, # 遥控截图窗口 A（触发器）直径（像素）
-      "remote_screenshot_diameterB": 100, # 遥控截图窗口 B（瞄准器）直径（像素）
-      "max_concurrency": 8,               # 预构建自适应并发的上限（在途请求数）
+      "remote_screenshot_diameterA": 50,  # 遥控截图窗口 A（触发器）直径（像素）
+      "remote_screenshot_diameterB": 50,  # 遥控截图窗口 B（瞄准器）直径（像素）
+      "max_concurrency": 4,               # 预构建自适应并发的上限（在途请求数）
       "initial_concurrency": 1,           # 预构建本轮起步并发（保守起步自动爬坡）
       "concurrency_increase_after": 6,    # 连续成功多少条后并发 +1
       "latency_guard_seconds": 15.0,      # 时延闸门：近期中位时延超过此值不再升档
@@ -70,7 +70,7 @@ JSON 非法、字段类型不对时逐项回退默认值并记录日志（不回
       "include_tl_strings": true,         # 预构建是否把 game/tl/ 下的翻译文件纳入扫描
       "tl_langs": [],                     # 预构建 tl 语言过滤；空列表 = 全部语言
       "last_game_dir": "",                # 预构建上次选择的游戏目录（启动时预填）
-      "quick_menu_anchor_diameter": 50,   # 快捷菜单锚点圆形窗口直径（像素）
+      "quick_menu_anchor_diameter": 40,   # 快捷菜单锚点圆形窗口直径（像素）
     }
 """
 
@@ -102,7 +102,7 @@ CONFIG_FILENAME = "config.json"
 DEFAULT_AUTO_TRANSLATE = True  # 默认开启：锁定状态下自动翻译最新对话
 DEFAULT_AUTO_TRANSLATE_INTERVAL = 1.0
 DEFAULT_SHOW_ORIGINAL_TEXT = False
-DEFAULT_TRANSLATION_CACHE_SIZE_KB = 2048
+DEFAULT_TRANSLATION_CACHE_SIZE_KB = 512
 DEFAULT_MODEL = ""  # 空：自动向 /v1/models 查询第一个已加载模型
 DEFAULT_API_KEY = ""  # 空：不携带 Authorization 头
 #: AI 对话窗口专用链路：基址/模型/密钥三键紧跟主链路 api_key（需求），
@@ -113,10 +113,10 @@ DEFAULT_API_KEY_CHAT = ""
 DEFAULT_ENABLE_THINKING = False  # 模型思考（reasoning）模式默认关闭
 #: 请求超时（秒）：独立于 translator 的兜底常量（20.0），对慢端点更宽松
 DEFAULT_API_TIMEOUT = 30.0
-#: 正文窗尺寸：默认宽 = 历史 CLI 默认 880 的 2 倍，高与历史默认一致
-DEFAULT_STREAM_WINDOW_WIDTH = 1760
+#: 正文窗尺寸（像素）：默认 1000×200，宽度会被游戏窗口宽度钳制
+DEFAULT_STREAM_WINDOW_WIDTH = 1000
 DEFAULT_STREAM_WINDOW_HEIGHT = 200
-DEFAULT_STREAM_WINDOW_FONT_SIZE = 16  # 正文窗字号（像素）
+DEFAULT_STREAM_WINDOW_FONT_SIZE = 18  # 正文窗字号（像素）
 DEFAULT_STREAM_WINDOW_LINE_SPACING = 1.15  # 正文行距倍数
 DEFAULT_STREAM_WINDOW_TITLE_FONT_SIZE = 12  # 标题窗字号（像素）
 DEFAULT_STREAM_WINDOW_TITLE_GAP = 2  # 标题窗与正文窗间距（像素）
@@ -160,9 +160,9 @@ DEFAULT_HOTKEY_MOUSE_ESCAPE = "alt+o"
 #: 遥控截图：快捷键模式期间生成的 A/B 触发/瞄准小圆窗（开关 + 各自直径，像素）
 DEFAULT_REMOTE_SCREENSHOT_ENABLE = True
 #: 用户级显隐初值：true 时进入快捷键模式生成 A/B 后保持隐藏（快捷菜单初始
-#: 「显示遥控器」）；默认 false 保持既有行为（生成即自动显示）。紧跟 enable（需求）
-DEFAULT_REMOTE_SCREENSHOT_HIDE = False
-DEFAULT_REMOTE_SCREENSHOT_DIAMETER = 100
+#: 「显示遥控器」）；默认 true（生成后保持隐藏，此后以用户操作为准）。紧跟 enable（需求）
+DEFAULT_REMOTE_SCREENSHOT_HIDE = True
+DEFAULT_REMOTE_SCREENSHOT_DIAMETER = 50
 #: 直径下限：再小无法瞄准与点击，低于回退默认
 MIN_REMOTE_SCREENSHOT_DIAMETER = 20
 #: 录制时长下限：过短的采样难以命中 Shazam 指纹库
@@ -217,8 +217,8 @@ DEFAULT_REMOTE_SIGNATURE_ALGO = SIGNATURE_ALGO_EXACT
 #: 不入库,防库膨胀;签名缓存写入与译文上屏不受本开关影响。默认关闭;
 #: 每次成功收尾现取(reload_config 热重载即时生效),放行入库置 true。
 DEFAULT_REMOTE_AUTO_STORE_ENABLE = False
-# 预构建自适应并发默认值（移植自 renpy-overlay-batch-translator）
-DEFAULT_MAX_CONCURRENCY = 8
+# 预构建自适应并发默认值（出厂值与 config.json 对齐）
+DEFAULT_MAX_CONCURRENCY = 4
 DEFAULT_INITIAL_CONCURRENCY = 1
 DEFAULT_CONCURRENCY_INCREASE_AFTER = 6
 DEFAULT_LATENCY_GUARD_SECONDS = 15.0
@@ -234,7 +234,7 @@ MAX_RETRIES_LIMIT = 10
 #: 快捷菜单锚点（future_右键快捷菜单_分离）：独立圆形半透明窗口直径（像素）。
 #: 直径为初始默认值，layout.json 记录的直径在恢复时优先（与布局优先于配置的
 #: 既定冲突规则一致）
-DEFAULT_QUICK_MENU_ANCHOR_DIAMETER = 50
+DEFAULT_QUICK_MENU_ANCHOR_DIAMETER = 40
 #: 直径下限：再小无法承载图标与点击，低于回退默认（与遥控截图小圆窗同口径）
 MIN_QUICK_MENU_ANCHOR_DIAMETER = 20
 

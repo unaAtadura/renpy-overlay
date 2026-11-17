@@ -20,7 +20,7 @@ API 三链路（文本 / 视觉 / 非实时 ASR）共用上述基座；实时 AS
 - **键**：`hash_original(text) = sha256(utf8)[:32]`（前 128 位、32 个十六进制字符）。跨进程跨运行稳定——不用内置 `hash()`（带随机化盐，重启即变）；与 SQLite 存储共用同一哈希函数，两级一一对应；
 - **分桶**：`_buckets: 哈希 → [(原文, 译文), ...]`。同一哈希下多条不同原文的记录共存，查询时桶内逐一精确比对原文，绝不返回其他原文的译文；同哈希同原文 = 覆盖译文并**刷新淘汰顺序**；
 - **容量计量与淘汰**：`_order: OrderedDict[(哈希, 原文) → 记录字节数]` 全局索引；总占用 = 全部记录的哈希+原文+译文 UTF-8 字节之和；超限按**记录**粒度从队首 FIFO 淘汰（不整桶淘汰）；单条自身超限拒绝写入（记 WARNING，不影响译文上屏）；
-- 上限来自 `config.json`：宿主构造 `TranslationCache(max_bytes=app_config.translation_cache_size_kb * 1024)`（默认 2048KB；模块常量 `MAX_CACHE_BYTES = 256KB` 仅为缺省参数）；
+- 上限来自 `config.json`：宿主构造 `TranslationCache(max_bytes=app_config.translation_cache_size_kb * 1024)`（默认 512KB；模块常量 `MAX_CACHE_BYTES = 256KB` 仅为缺省参数）；
 - **线程约束**：只在 Qt 主线程读写；后台翻译线程把原文随结果回传主线程后再 `put`；
 - `choice_translation_text(items)`：分支选项的翻译/缓存键——编号逐行拼接 `1. 选项一\n2. 选项二`（与正文编号列表一致；保留序号让译文与选项一一对应；回退重放与存档载入可命中缓存）。原居 stream_window，为让预构建包无 Qt 依赖复用而迁入，stream_window 保留 re-export。
 

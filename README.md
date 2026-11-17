@@ -122,7 +122,7 @@ uv run renpy-overlay
 | 左键双击 | 切换锚点锁定/解锁（默认锁定） |
 | 解锁态按住拖动 | 移动锚点位置 |
 
-锚点位置、大小与锁定状态随退出写入 layout.json，下次启动自动恢复；直径可用 `quick_menu_anchor_diameter` 调整（默认 50）。
+锚点位置、大小与锁定状态随退出写入 layout.json，下次启动自动恢复；直径可用 `quick_menu_anchor_diameter` 调整（默认 40）。
 
 ### 5.2 控制台命令
 
@@ -191,17 +191,17 @@ uv run renpy-overlay
   "model_asr_rt": "",
   "api_key_asr_rt": "",
   "enable_thinking": false,          // 模型"思考"模式开关，建议关闭（更快）
-  "stream_window_width": 1760,       // 正文窗宽度（会被游戏窗口宽度限制）
+  "stream_window_width": 1000,       // 正文窗宽度（会被游戏窗口宽度限制）
   "stream_window_height": 200,       // 正文窗高度
-  "stream_window_font_size": 16,     // 正文字号
-  "translate_window_style": 1,       // 1=淡蓝打字机样式；2=半透明黑底整段样式
-  "body_fill_color": "#ADD8E6",      // 样式 1 的标题/正文文字颜色（十六进制，点设置窗口「确定」后即时生效）
+  "stream_window_font_size": 18,     // 正文字号
+  "translate_window_style": 1,       // 1=打字机样式（文字颜色可配）；2=半透明黑底整段样式
+  "body_fill_color": "#FFFFFF",      // 样式 1 的标题/正文文字颜色（十六进制，点设置窗口「确定」后即时生效）
   "screenshot_compress_percent": 10, // 截图发送前压缩比例（省流量）
   "recording_duration": 8,           // 听歌识曲录音秒数
   "hotkey_main": "alt+t",            // 快捷键模式主开关键
   "remote_screenshot_enable": true,  // 遥控截图小圆窗开关
   "remote_cache_persist_enable": false, // 遥控器自动化持久化缓存（默认关）
-  "remote_cache_db_size_count": 40000, // 持久化缓存条数上限（冷端随机淘汰）
+  "remote_cache_db_size_count": 40000, // 持久化缓存条数上限（冷端随机淘汰）；可手改任意 ≥1，无硬上限，过大有体积与扫描开销
   "remote_settle_frames": 3         // 稳定窗口帧数（打字机过滤）
 }
 ```

@@ -12,7 +12,7 @@ TYPE_INTERVAL_MS = 16  # 打字机节拍（~60 字/秒，积压越多消化越�
 RENDER_INTERVAL_MS = 16  # 重绘刷新周期（驱动平滑滚动与滚动插值）
 TITLE_MARGIN_X = 16.0  # 标题文本左起点（逻辑像素）
 TITLE_GLOW_FACTOR = 1.7  # 标题窗高度余量的字号倍数（保持既有几何外观）
-BODY_FILL_COLOR = "#ADD8E6"  # 标题与正文统一的淡蓝色填充
+BODY_FILL_COLOR = "#FFFFFF"  # 标题与正文统一的白色填充（出厂默认，配置 body_fill_color 可改）
 
 #: 文字背后的半透明黑色蒙版（提升游戏画面上的对比度）：仅覆盖有文字的行区域，
 #: 行距区域保持透明；alpha 取 110/255 ≈ 43%（可读性与遮挡感的平衡取值）

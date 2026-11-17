@@ -1,6 +1,6 @@
 # 配置系统与设置窗口
 
-对应源码：`src/renpy_overlay/config.py`（加载 / 校验 / 合并写盘）、`settings_window.py`（双栏设置窗口）、宿主热重载 `stream/host_core.py`（`reload_config` / `_apply_runtime_config`）。测试：`test_config.py`（959 行：首建默认值、非法 JSON / 类型错误逐项回退、坏文件不覆盖、各键默认/合法/缺失/越界）、`test_settings_window.py`。
+对应源码：`src/renpy_overlay/config.py`（加载 / 校验 / 合并写盘）、`settings_window.py`（双栏设置窗口）、宿主热重载 `stream/host_core.py`（`reload_config` / `_apply_runtime_config`）。测试：`test_config.py`（1176 行：首建默认值、非法 JSON / 类型错误逐项回退、坏文件不覆盖、各键默认/合法/缺失/越界）、`test_settings_window.py`。
 
 ## 1. config.json 的位置与生命周期
 
@@ -38,19 +38,19 @@
 | `auto_translate` | `true` | — | 自动翻译开关（仅锁定状态生效） |
 | `auto_translate_interval` | `1.0` | 0.1 | 轮询间隔秒 |
 | `show_original_text` | `false` | — | 正文区是否随对话显示游戏原文（分支选项列表同样受其约束）。分支选项的译文在两种模式下均为「提问译文 + 编号选项译文」整段一次性呈现（提问与选项同范围，来自两级缓存/独立翻译，选项翻译目标与缓存键不变）；true 时额外先显示原文合并段，译文就绪后被整段替换 |
-| `translation_cache_size_kb` | `2048` | >0 | 内存缓存上限（KB） |
+| `translation_cache_size_kb` | `512` | >0 | 内存缓存上限（KB） |
 
 ### 悬浮窗
 
 | 键 | 默认 | 下限 | 说明 |
 | --- | --- | --- | --- |
-| `stream_window_width` / `stream_window_height` | `1760` / `200` | 240 / 80 | 正文窗尺寸（会被游戏窗口宽度钳制） |
-| `stream_window_font_size` | `16` | 6 | 正文字号（像素） |
+| `stream_window_width` / `stream_window_height` | `1000` / `200` | 240 / 80 | 正文窗尺寸（会被游戏窗口宽度钳制） |
+| `stream_window_font_size` | `18` | 6 | 正文字号（像素） |
 | `stream_window_line_spacing` | `1.15` | 1.0 | 行距倍数 |
 | `stream_window_title_font_size` | `12` | 6 | 标题字号 |
 | `stream_window_title_gap` | `2` | ≥0 | 标题窗与正文窗间距 |
 | `translate_window_style` | `1` | 仅 1/2 | 悬浮窗样式（非法值回退 1） |
-| `body_fill_color` | `"#ADD8E6"` | #RGB/#RRGGBB | 流式文字填充色（样式 1 的标题与正文；非法值回退默认；点设置窗口「确定」后即时生效） |
+| `body_fill_color` | `"#FFFFFF"` | #RGB/#RRGGBB | 流式文字填充色（样式 1 的标题与正文；非法值回退默认；点设置窗口「确定」后即时生效） |
 | `choice_log_window_width` / `choice_log_window_height` | `150` / `300` | 100 / 150 | 选项副作用日志弹窗固定尺寸（见 [overlay-window.md](overlay-window.md) §8） |
 | `chat_window_width` / `chat_window_height` | 同流式正文窗配置值 | 240 / 80 | AI 对话窗尺寸（键不存在或非法时**回退流式正文窗的配置值**） |
 | `fullscreen_mode` | `"sdl"` | 仅 sdl/qt | 视频剪辑全屏渲染路径；非法值回退 **qt**（attach 保底） |
@@ -63,20 +63,28 @@
 | `hotkey_main` | `"alt+t"` | 合法键位 | 快捷键模式主开关（不含 Ctrl 以规避 Ren'Py 持续快进） |
 | `hotkey_window_1..8` | `"1".."8"` | 合法键位 | 八色截图窗口热键（红橙黄绿青蓝紫黑） |
 | `hotkey_mouse_escape` | `"alt+o"` | 合法键位 | 锁鼠标逃脱键 |
-| `quick_menu_anchor_diameter` | `50` | 20 | 快捷菜单锚点圆形窗口直径（像素）；layout.json 记录的直径恢复时优先 |
+| `quick_menu_anchor_diameter` | `40` | 20 | 快捷菜单锚点圆形窗口直径（像素）；layout.json 记录的直径恢复时优先 |
 | `remote_screenshot_enable` | `true` | — | 遥控截图 A/B 小圆窗开关 |
-| `remote_screenshot_diameterA` / `diameterB` | `100` | 20 | 触发器 / 瞄准器直径（像素） |
+| `remote_screenshot_hide` | `true` | — | A/B 初始隐藏（true = 生成后保持隐藏，快捷菜单初始「显示遥控器」；此后以用户操作为准） |
+| `remote_screenshot_diameterA` / `diameterB` | `50` | 20 | 触发器 / 瞄准器直径（像素） |
 | `remote_screenshot_interval` | `0.5` | 0.1 | 遥控器自动化周期截图间隔秒 |
 | `remote_cache_size_count` | `50` | 1 | 自动化内存循环队列缓存条数 |
+| `remote_cache_persist_enable` | `false` | — | 持久化缓存开关（默认关；开启后命中顺序内存 → 数据库 → API） |
+| `remote_cache_db_size_count` | `40000` | 1 | 持久化缓存条数上限（冷端随机水位淘汰）。默认 `40000`；可手改任意 ≥1 整数（代码无硬上限，仅下限 1 校验与非法值回退）；仅 `remote_cache_persist_enable=true` 时写库生效；值过大时需权衡 `screenshot.db` 体积，以及每次写入的计数查询与超限淘汰采样带来的主线程扫描开销 |
+| `remote_settle_frames` | `3` | 1 | 稳定窗口帧数（连续 N 帧相似才提交，过滤打字机逐字中间态；启动时读取） |
+| `remote_signature_algo` | `1` | 仅 1/2 | 画面签名算法（1=精确哈希；2=感知签名；启动时读取，改后需重启） |
+| `remote_auto_store_enable` | `false` | — | 自动化翻译成功后原图/缩略图是否写入 game_screenshot（默认不入库） |
 
 配置文件中的键名为 `remote_screenshot_diameterA/B`（大写结尾），对应 `AppConfig.remote_screenshot_diameter_a/b` 字段。
+
+`remote_cache_db_size_count` 的可配置性以代码为准：读取走 `_read_positive_int`，只有 `MIN_REMOTE_CACHE_DB_SIZE_COUNT = 1` 下限（类型错误或低于下限回退默认 `40000`），不存在 `MAX_*` 硬上限，因此手改 `config.json` 可设任意 ≥1 的整数。该键只在 `remote_cache_persist_enable=true` 时参与持久化缓存写入与超限淘汰；设置过大时，`screenshot.db` 体积、每次写入后的计数查询与超限淘汰采样都会增大主线程扫描开销，需自行权衡，工具不提供性能保证。
 
 ### 听歌识曲 / 预构建
 
 | 键 | 默认 | 下限/范围 | 说明 |
 | --- | --- | --- | --- |
 | `recording_duration` | `8` | ≥3 | 录制系统音频时长秒 |
-| `max_concurrency` | `8` | 1..64 | 预构建并发上限 |
+| `max_concurrency` | `4` | 1..64 | 预构建并发上限 |
 | `initial_concurrency` | `1` | 1..64 | 起步并发 |
 | `concurrency_increase_after` | `6` | 1..1000 | 连成功多少条并发 +1 |
 | `latency_guard_seconds` | `15.0` | ≥1.0 | 时延闸门（中位时延超过则不升档） |

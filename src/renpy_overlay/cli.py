@@ -54,8 +54,8 @@ EPILOG = """\
               译文经 SSE 流式接口逐块流入正文窗
   自动翻译    config.json 开启（auto_translate: true）后，锁定状态按间隔自动翻译最新对话；
               标题窗「切换翻译模式」图标可运行时切换单击/自动翻译（仅内存，不写回配置）
-  显示原文    config.json 的 show_original_text（默认 true）控制正文区是否随对话显示原文
-  缓存大小    config.json 的 translation_cache_size_kb（默认 256KB）控制内存缓存上限
+  显示原文    config.json 的 show_original_text（默认 false）控制正文区是否随对话显示原文
+  缓存大小    config.json 的 translation_cache_size_kb（默认 512KB）控制内存缓存上限
   API 配置    config.json 的 api_base_url / api_timeout / model / system_prompt / api_key / enable_thinking / reasoning_effort
   拖拽滚动    锁定状态下按住正文文字上下滑动即可滚动文本：偏离按下点 12px
               内防抖不滚动，慢速每秒 1 格滚轮，超过 120px 提速 5 倍
@@ -63,9 +63,9 @@ EPILOG = """\
               对话全文，滚回顶部恢复固定显示
   分支选项    注入代理同时捕获剧情分支选项（menu choice）：出现时正文显示编号选项，
               选择后提示玩家所选；控制台模式下同步打印
-  流式窗样式  config.json 的 stream_window_width/height（默认 1760x200，正文窗尺寸）/
-              stream_window_font_size（默认 14）/ stream_window_line_spacing（默认 1.45）/
-              stream_window_title_font_size（默认 8）/ stream_window_title_gap（默认 4）
+  流式窗样式  config.json 的 stream_window_width/height（默认 1000x200，正文窗尺寸）/
+              stream_window_font_size（默认 18）/ stream_window_line_spacing（默认 1.15）/
+              stream_window_title_font_size（默认 12）/ stream_window_title_gap（默认 2）
   截图翻译    快捷菜单（锚点圆形按钮）：创建截图窗口（最多 8 个，边框按
               红橙黄绿青蓝紫黑依次分配）、销毁截图窗口（堆栈式，优先最新）、
               查看截图历史（浏览 screenshot.db，中垂线选中缩略图看译文与原图）。
@@ -83,8 +83,9 @@ EPILOG = """\
               写入 game_screenshot，默认 false 不入库：持久化缓存命中已可
               免 API，签名缓存写入与译文上屏不受影响；每次收尾现取，热重
               载即时生效）/
-              remote_cache_db_size_count（持久化缓存条数上限，默认 40000，
-              超限时按冷端随机水位淘汰避免重玩旧章节整段未命中）/
+              remote_cache_db_size_count（持久化缓存条数上限，默认 40000；
+              可手改任意 ≥1，无硬上限，过大有体积与扫描开销；超限时按冷端
+              随机水位淘汰避免重玩旧章节整段未命中）/
               remote_settle_frames（稳定窗口帧数，默认 3：判变通过后连续 N
               帧画面不变才提交翻译，过滤打字机逐字输出的半句中间态；
               N=1 退化为判变即提交）/

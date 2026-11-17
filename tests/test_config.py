@@ -14,14 +14,14 @@ def test_missing_file_creates_defaults(tmp_path):
     assert loaded.auto_translate is True
     assert loaded.auto_translate_interval == 1.0
     assert loaded.show_original_text is False
-    assert loaded.translation_cache_size_kb == 2048
+    assert loaded.translation_cache_size_kb == 512
     assert target.is_file(), "首次运行应自动创建配置文件"
     written = json.loads(target.read_text(encoding="utf-8"))
     assert written == {
         "auto_translate": True,
         "auto_translate_interval": 1.0,
         "show_original_text": False,
-        "translation_cache_size_kb": 2048,
+        "translation_cache_size_kb": 512,
         "api_base_url": "http://127.0.0.1:1234",
         "model": "",
         "api_key": "",
@@ -42,17 +42,17 @@ def test_missing_file_creates_defaults(tmp_path):
         "reasoning_effort": "none",
         "api_timeout": 30.0,
         "system_prompt": translator.DEFAULT_SYSTEM_PROMPT,
-        "stream_window_width": 1760,
+        "stream_window_width": 1000,
         "stream_window_height": 200,
-        "stream_window_font_size": 16,
+        "stream_window_font_size": 18,
         "stream_window_line_spacing": 1.15,
         "stream_window_title_font_size": 12,
         "stream_window_title_gap": 2,
         "translate_window_style": 1,
-        "body_fill_color": "#ADD8E6",
+        "body_fill_color": "#FFFFFF",
         "choice_log_window_width": 150,
         "choice_log_window_height": 300,
-        "chat_window_width": 1760,
+        "chat_window_width": 1000,
         "chat_window_height": 200,
         "screenshot_compress_percent": 10,
         "recording_duration": 8,
@@ -67,7 +67,7 @@ def test_missing_file_creates_defaults(tmp_path):
         "hotkey_window_8": "8",
         "hotkey_mouse_escape": "alt+o",
         "remote_screenshot_enable": True,
-        "remote_screenshot_hide": False,
+        "remote_screenshot_hide": True,
         "remote_screenshot_interval": 0.5,
         "remote_cache_size_count": 50,
         "remote_cache_persist_enable": False,
@@ -75,9 +75,9 @@ def test_missing_file_creates_defaults(tmp_path):
         "remote_settle_frames": 3,
         "remote_signature_algo": 1,
         "remote_auto_store_enable": False,
-        "remote_screenshot_diameterA": 100,
-        "remote_screenshot_diameterB": 100,
-        "max_concurrency": 8,
+        "remote_screenshot_diameterA": 50,
+        "remote_screenshot_diameterB": 50,
+        "max_concurrency": 4,
         "initial_concurrency": 1,
         "concurrency_increase_after": 6,
         "latency_guard_seconds": 15.0,
@@ -86,7 +86,7 @@ def test_missing_file_creates_defaults(tmp_path):
         "include_tl_strings": True,
         "tl_langs": [],
         "last_game_dir": "",
-        "quick_menu_anchor_diameter": 50,
+        "quick_menu_anchor_diameter": 40,
     }
 
 
@@ -218,14 +218,14 @@ def test_remote_screenshot_defaults_loaded(tmp_path):
     target = tmp_path / "config.json"
     loaded = config.load_config(target)
     assert loaded.remote_screenshot_enable is True
-    assert loaded.remote_screenshot_hide is False  # 缺省键回退 False（保持既有行为）
+    assert loaded.remote_screenshot_hide is True  # 缺省键回退 True（生成后保持隐藏）
     assert loaded.remote_screenshot_interval == 0.5
     assert loaded.remote_cache_size_count == 50
     assert loaded.remote_cache_persist_enable is False  # 默认关（持久化是显式可选增强）
     assert loaded.remote_cache_db_size_count == 40000
     assert loaded.remote_settle_frames == 3  # 稳定窗口默认 3 帧（1.0s 确认窗）
-    assert loaded.remote_screenshot_diameter_a == 100
-    assert loaded.remote_screenshot_diameter_b == 100
+    assert loaded.remote_screenshot_diameter_a == 50
+    assert loaded.remote_screenshot_diameter_b == 50
 
 
 def test_remote_screenshot_values_loaded(tmp_path):
@@ -267,9 +267,9 @@ def test_remote_screenshot_invalid_values_fall_back(tmp_path):
     )
     loaded = config.load_config(target)
     assert loaded.remote_screenshot_enable is True
-    assert loaded.remote_screenshot_hide is False  # 非布尔回退默认 False
-    assert loaded.remote_screenshot_diameter_a == 100
-    assert loaded.remote_screenshot_diameter_b == 100
+    assert loaded.remote_screenshot_hide is True  # 非布尔回退默认 True
+    assert loaded.remote_screenshot_diameter_a == 50
+    assert loaded.remote_screenshot_diameter_b == 50
 
 
 def test_remote_screenshot_hide_explicit_false(tmp_path):
@@ -285,7 +285,7 @@ def test_remote_screenshot_small_diameter_falls_back(tmp_path):
         json.dumps({"remote_screenshot_diameterA": 10}),  # 低于下限 20
         encoding="utf-8",
     )
-    assert config.load_config(target).remote_screenshot_diameter_a == 100
+    assert config.load_config(target).remote_screenshot_diameter_a == 50
 
 
 def test_remote_automation_invalid_values_fall_back(tmp_path):
@@ -731,14 +731,14 @@ def test_translation_cache_size_kb_loaded(tmp_path):
 def test_translation_cache_size_kb_missing_defaults(tmp_path):
     target = tmp_path / "config.json"
     target.write_text(json.dumps({"auto_translate": True}), encoding="utf-8")
-    assert config.load_config(target).translation_cache_size_kb == 2048
+    assert config.load_config(target).translation_cache_size_kb == 512
 
 
 def test_translation_cache_size_kb_invalid_falls_back(tmp_path):
     target = tmp_path / "config.json"
     for bad in ("big", 0, -5, True):
         target.write_text(json.dumps({"translation_cache_size_kb": bad}), encoding="utf-8")
-        assert config.load_config(target).translation_cache_size_kb == 2048, f"{bad!r}"
+        assert config.load_config(target).translation_cache_size_kb == 512, f"{bad!r}"
 
 
 def test_valid_values_loaded(tmp_path):
@@ -781,7 +781,7 @@ def test_extra_keys_are_ignored(tmp_path):
 def test_stream_window_defaults(tmp_path):
     target = tmp_path / "config.json"
     loaded = config.load_config(target)
-    assert loaded.stream_window_font_size == 16
+    assert loaded.stream_window_font_size == 18
     assert loaded.stream_window_line_spacing == 1.15
     assert loaded.stream_window_title_font_size == 12
     assert loaded.stream_window_title_gap == 2
@@ -813,7 +813,7 @@ def test_stream_window_integer_float_accepted(tmp_path):
     target.write_text(json.dumps({"stream_window_font_size": 16.0}), encoding="utf-8")
     assert config.load_config(target).stream_window_font_size == 16
     target.write_text(json.dumps({"stream_window_font_size": 16.5}), encoding="utf-8")
-    assert config.load_config(target).stream_window_font_size == 16
+    assert config.load_config(target).stream_window_font_size == 18
 
 
 def test_stream_window_invalid_types_fall_back_per_field(tmp_path):
@@ -830,7 +830,7 @@ def test_stream_window_invalid_types_fall_back_per_field(tmp_path):
         encoding="utf-8",
     )
     loaded = config.load_config(target)
-    assert loaded.stream_window_font_size == 16
+    assert loaded.stream_window_font_size == 18
     assert loaded.stream_window_line_spacing == 1.15
     assert loaded.stream_window_title_font_size == 12
     assert loaded.stream_window_title_gap == 2
@@ -850,14 +850,14 @@ def test_stream_window_out_of_range_falls_back(tmp_path):
         encoding="utf-8",
     )
     loaded = config.load_config(target)
-    assert loaded.stream_window_font_size == 16
+    assert loaded.stream_window_font_size == 18
     assert loaded.stream_window_line_spacing == 1.15
     assert loaded.stream_window_title_font_size == 12
     assert loaded.stream_window_title_gap == 2
 
 
 def test_stream_window_size_loaded_and_fallback(tmp_path):
-    """正文窗尺寸：默认 1760x200；合法值生效；类型不符 / 越界逐项回退。"""
+    """正文窗尺寸：默认 1000x200；合法值生效；类型不符 / 越界逐项回退。"""
     target = tmp_path / "config.json"
     target.write_text(
         json.dumps({"stream_window_width": 1000, "stream_window_height": 300}),
@@ -868,11 +868,11 @@ def test_stream_window_size_loaded_and_fallback(tmp_path):
     assert loaded.stream_window_height == 300
     for bad in ("wide", True, 100.5):  # 类型不符（bool 不算数字、非整数浮点）
         target.write_text(json.dumps({"stream_window_width": bad}), encoding="utf-8")
-        assert config.load_config(target).stream_window_width == 1760, f"{bad!r}"
+        assert config.load_config(target).stream_window_width == 1000, f"{bad!r}"
     target.write_text(json.dumps({"stream_window_height": 40}), encoding="utf-8")
     assert config.load_config(target).stream_window_height == 200  # 低于下限 80
     target.write_text(json.dumps({"stream_window_width": 100}), encoding="utf-8")
-    assert config.load_config(target).stream_window_width == 1760  # 低于下限 240
+    assert config.load_config(target).stream_window_width == 1000  # 低于下限 240
 
 
 # ---------------------------------------------------------- 流式窗口样式开关
@@ -917,11 +917,11 @@ def test_translate_window_style_invalid_falls_back(tmp_path, caplog):
 
 
 def test_body_fill_color_defaults_loaded(tmp_path):
-    """缺键回退默认淡蓝（与 stream.visual.BODY_FILL_COLOR 同源，外观不变）。"""
+    """缺键回退默认白色（与 stream.visual.BODY_FILL_COLOR 同源）。"""
     target = tmp_path / "config.json"
     target.write_text("{}", encoding="utf-8")
     loaded = config.load_config(target)
-    assert loaded.body_fill_color == "#ADD8E6"
+    assert loaded.body_fill_color == "#FFFFFF"
     assert loaded.body_fill_color == config.DEFAULT_BODY_FILL_COLOR
 
 
@@ -944,7 +944,7 @@ def test_body_fill_color_invalid_falls_back(tmp_path, caplog):
     for bad in ("red", "#12345", "#GGGGGG", "", "ADD8E6", 16711680, True, None, []):
         target.write_text(json.dumps({"body_fill_color": bad}), encoding="utf-8")
         loaded = config.load_config(target)
-        assert loaded.body_fill_color == "#ADD8E6", f"{bad!r} 应回退默认"
+        assert loaded.body_fill_color == "#FFFFFF", f"{bad!r} 应回退默认"
         assert "body_fill_color" in caplog.text
 
 
@@ -1059,10 +1059,10 @@ def test_unfrozen_default_path_falls_back_to_cwd(tmp_path, monkeypatch):
 
 
 def test_prebuild_defaults_loaded(tmp_path):
-    """预构建 9 新键的默认值（与待移植项目一致）。"""
+    """预构建 9 键的默认值（与 config.json 出厂值一致）。"""
     target = tmp_path / "config.json"
     loaded = config.load_config(target)
-    assert loaded.max_concurrency == 8
+    assert loaded.max_concurrency == 4
     assert loaded.initial_concurrency == 1
     assert loaded.concurrency_increase_after == 6
     assert loaded.latency_guard_seconds == 15.0
@@ -1108,9 +1108,9 @@ def test_prebuild_out_of_range_falls_back(tmp_path):
     latency_guard >= 1.0、circuit_break 1..100、retries 0..10。"""
     target = tmp_path / "config.json"
     for bad, key, default in (
-        (0, "max_concurrency", 8),
-        (65, "max_concurrency", 8),
-        (True, "max_concurrency", 8),
+        (0, "max_concurrency", 4),
+        (65, "max_concurrency", 4),
+        (True, "max_concurrency", 4),
         ("many", "initial_concurrency", 1),
         (0, "concurrency_increase_after", 6),
         (0.5, "latency_guard_seconds", 15.0),
@@ -1159,17 +1159,17 @@ def test_existing_keys_keep_user_values_when_prebuild_keys_added(tmp_path):
 
 def test_quick_menu_anchor_diameter_loaded_and_fall_back(tmp_path):
     """快捷菜单锚点直径（需求 future_右键快捷菜单_分离）：合法值读取，
-    低于下限/非数字/bool 回退默认 50（沿 _read_positive_int 同款口径）。"""
+    低于下限/非数字/bool 回退默认 40（沿 _read_positive_int 同款口径）。"""
     target = tmp_path / "config.json"
     target.write_text(json.dumps({"quick_menu_anchor_diameter": 80}), encoding="utf-8")
     assert config.load_config(target).quick_menu_anchor_diameter == 80
     for bad in (19, 0, -5, "50", None, True):
         target.write_text(json.dumps({"quick_menu_anchor_diameter": bad}), encoding="utf-8")
         loaded = config.load_config(target)
-        assert loaded.quick_menu_anchor_diameter == 50, bad
+        assert loaded.quick_menu_anchor_diameter == 40, bad
 
 
 def test_quick_menu_anchor_diameter_missing_means_default(tmp_path):
     target = tmp_path / "config.json"
     target.write_text(json.dumps({"auto_translate": True}), encoding="utf-8")
-    assert config.load_config(target).quick_menu_anchor_diameter == 50
+    assert config.load_config(target).quick_menu_anchor_diameter == 40

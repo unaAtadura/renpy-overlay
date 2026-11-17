@@ -177,7 +177,7 @@ def test_quick_menu_anchor_invalid_fields_fall_back():
     payload["quick_menu_anchor"]["x"] = "left"
     state = layout.parse_layout(payload)
     anchor = state.quick_menu_anchor
-    assert anchor.diameter == layout.QuickMenuAnchorLayout().diameter  # config 默认 50
+    assert anchor.diameter == layout.QuickMenuAnchorLayout().diameter  # config 默认 40
     assert anchor.locked is False
     assert anchor.x == 0
     assert anchor.y == 150  # 合法字段不受同节非法字段影响

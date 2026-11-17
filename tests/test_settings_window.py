@@ -212,19 +212,19 @@ def test_raw_value_for_enum_invalid_falls_back():
 
 def test_raw_value_for_color_falls_back_on_invalid():
     """颜色键刷新走 config._read_color 同一校验（缺键/非法均回退默认）。"""
-    spec = SettingSpec("k", "名", KIND_COLOR, "#ADD8E6")
+    spec = SettingSpec("k", "名", KIND_COLOR, "#FFFFFF")
     assert raw_value_for(spec, {"k": "#FF8000"}) == "#FF8000"
-    assert raw_value_for(spec, {}) == "#ADD8E6"
-    assert raw_value_for(spec, {"k": "red"}) == "#ADD8E6"
-    assert raw_value_for(spec, {"k": 16711680}) == "#ADD8E6"
+    assert raw_value_for(spec, {}) == "#FFFFFF"
+    assert raw_value_for(spec, {"k": "red"}) == "#FFFFFF"
+    assert raw_value_for(spec, {"k": 16711680}) == "#FFFFFF"
 
 
 def test_commit_value_color_normalizes_uppercase():
     """写盘值规范化为 #RRGGBB 大写；非法输入回退 spec 默认（与控件无非法输出）。"""
-    spec = SettingSpec("k", "名", KIND_COLOR, "#ADD8E6")
+    spec = SettingSpec("k", "名", KIND_COLOR, "#FFFFFF")
     assert commit_value(spec, "#ff8000") == "#FF8000"
     assert commit_value(spec, "#abc") == "#AABBCC"
-    assert commit_value(spec, "red") == "#ADD8E6"
+    assert commit_value(spec, "red") == "#FFFFFF"
 
 
 # ------------------------------------------------------------------ 合并写盘
