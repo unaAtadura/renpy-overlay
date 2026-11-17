@@ -37,10 +37,17 @@ from ..screenshot import (
     open_store,
     signature_scheme_for_algo,
 )
+from ..screenshot.vision import screenshot_profile_id
 from ..song_recognition import SongHistoryWindow
 from ..song_recognition.store import open_store as open_song_store
-from ..translation_cache import TranslationCache, choice_translation_text
+from ..translation_cache import (
+    TranslationCache,
+    choice_translation_text,
+    make_hash_func,
+    translation_profile_id,
+)
 from ..translation_history_window import TranslationHistoryWindow
+from ..translator import DEFAULT_SYSTEM_PROMPT
 from ..tray_icon import ManagedItem, TrayIconController
 from ..video import (
     AsrRtController,
@@ -173,12 +180,26 @@ class StreamOverlayCore:
         self._translation_seq = 0
         self._stream_seq = 0  # 正文窗正在流式呈现的翻译世代号（0 = 非翻译内容）
         self._current_stop: threading.Event | None = None
-        self._translation_cache = TranslationCache(
-            max_bytes=self._config.translation_cache_size_kb * 1024
+        # 提示词 profile：默认提示词 → 空串（哈希与历史完全一致，旧缓存继续命中）
+        self._translation_profile = translation_profile_id(
+            self._config.system_prompt, DEFAULT_SYSTEM_PROMPT
         )
-        self._translation_store = translation_store.open_store(game_dir or None)
+        self._profile_hash = make_hash_func(self._translation_profile)
+        self._screenshot_profile = screenshot_profile_id(
+            self._config.screenshot_prompt, self._config.screenshot_retry_prompt
+        )
+        self._translation_cache = TranslationCache(
+            max_bytes=self._config.translation_cache_size_kb * 1024,
+            hash_func=self._profile_hash,
+        )
+        self._translation_store = translation_store.open_store(
+            game_dir or None, hash_func=self._profile_hash
+        )
         # 截图翻译：独立数据库 + 快捷菜单（窗口池），历史窗口单例惰性创建
         self._screenshot_store = open_store(game_dir or None)
+        if self._screenshot_store is not None:
+            # 首次运行只记录不清空；profile 不一致才重建签名缓存
+            self._screenshot_store.ensure_signature_profile(self._screenshot_profile)
         # 听歌识曲：成功识别结果独立落库（game_song.db，与 screenshot.db 同目录）
         self._song_store = open_song_store(game_dir or None)
         # AI 对话：用户消息与回复成对落库（chat.db，与 screenshot.db 同目录）
@@ -524,9 +545,44 @@ class StreamOverlayCore:
         logger.info("配置已热重载并生效（重启问询由设置窗口二次确认弹窗承担）")
         return None
 
+    def _apply_prompt_profiles(self, cfg: config.AppConfig) -> list[str]:
+        """提示词 profile 变更 → 切换缓存哈希口径并清理旧语言缓存。
+
+        - 翻译缓存/数据库：set_hash_func（内存清空，数据库保留旧条目共存）；
+        - 遥控器自动化：内存缓存清空 + 签名缓存按 ``overlay_meta`` 指纹重建。
+        默认提示词 profile 为空串，故未自定义时本方法恒为无操作。
+        """
+        errors: list[str] = []
+        profile = translation_profile_id(cfg.system_prompt, DEFAULT_SYSTEM_PROMPT)
+        if profile != self._translation_profile:
+            self._translation_profile = profile
+            self._profile_hash = make_hash_func(profile)
+            self._translation_cache.set_hash_func(self._profile_hash)
+            if self._translation_store is not None:
+                self._translation_store.set_hash_func(self._profile_hash)
+            logger.info(
+                "翻译提示词 profile 已切换（%s），旧缓存键不再命中",
+                profile or "default",
+            )
+        shot_profile = screenshot_profile_id(cfg.screenshot_prompt, cfg.screenshot_retry_prompt)
+        if shot_profile != self._screenshot_profile:
+            self._screenshot_profile = shot_profile
+            try:
+                self._remote_automation.clear_cache()
+            except Exception as exc:  # pragma: no cover - 控制器已销毁竞态
+                logger.warning("遥控器缓存清理失败：%s", exc)
+                errors.append(f"遥控器缓存清理失败：{exc}")
+            if self._screenshot_store is not None:
+                try:
+                    self._screenshot_store.ensure_signature_profile(shot_profile)
+                except Exception as exc:  # pragma: no cover - 库降级已内部处理
+                    logger.warning("截图签名缓存清理失败：%s", exc)
+                    errors.append(f"截图签名缓存清理失败：{exc}")
+        return errors
+
     def _apply_runtime_config(self, cfg: config.AppConfig) -> list[str]:
         """把 ``cfg`` 热应用到运行时组件（热键/鼠标锁重建 + 定时器间隔）。"""
-        errors: list[str] = []
+        errors: list[str] = self._apply_prompt_profiles(cfg)
         try:
             self._body_window.set_fill_color(cfg.body_fill_color)
             self._title_window.set_fill_color(cfg.body_fill_color)
@@ -572,6 +628,21 @@ class StreamOverlayCore:
         except Exception as exc:
             logger.exception("锁鼠标逃脱键重注册失败")
             errors.append(f"锁鼠标热键重注册失败：{exc}")
+        # 剪辑窗口已打开时热替换配置引用：后续「制作字幕」/「一键字幕」取新值
+        # （运行中的 worker 持有任务启动快照，不受影响；窗口无需重开/重启）
+        clip_window = getattr(self, "_video_clip_window", None)
+        if clip_window is not None:
+            try:
+                clip_window.update_config(cfg)
+            except Exception as exc:  # pragma: no cover - 窗口销毁竞态
+                errors.append(f"剪辑窗口配置更新失败：{exc}")
+        # 预构建窗口同理：下次任务取新提示词与同 profile 哈希（运行中任务不受影响）
+        prebuild_window = getattr(self, "_prebuild_window", None)
+        if prebuild_window is not None:
+            try:
+                prebuild_window.update_config(cfg)
+            except Exception as exc:  # pragma: no cover - 窗口销毁竞态
+                errors.append(f"预构建窗口配置更新失败：{exc}")
         return errors
 
     # ------------------------------------------------------------ 布局持久化

@@ -84,6 +84,15 @@ class TranslationStore:
         self._hash_func = hash_func
         self._broken = False  # 运行时写入失败后降级短路，避免反复报错刷屏
 
+    def set_hash_func(self, hash_func: HashFunc) -> None:
+        """切换哈希口径（提示词 profile 变更）：连接不重建，旧条目保留共存。
+
+        不删旧行：切回默认提示词后历史译文仍可命中；新 profile 的写入
+        使用新键，不会覆盖旧条目（主键为 ``(hash, original)``）。
+        """
+        self._hash_func = hash_func
+        logger.info("翻译数据库哈希口径已切换（提示词 profile 变更，历史条目保留）")
+
     @property
     def path(self) -> Path:
         return self._db_path

@@ -13,6 +13,18 @@ import renpy_overlay.prebuild_window as prebuild_window_module
 from renpy_overlay.stream import injection_flow
 
 
+def test_prebuild_window_update_config_replaces_snapshot():
+    """热重载后窗口持有新配置引用：下次任务取新 system_prompt 与 profile 哈希。"""
+
+    class _Host:
+        _cfg = "old-config"
+
+    host = _Host()
+    new_cfg = object()
+    prebuild_window_module.PrebuildWindow.update_config(host, new_cfg)
+    assert host._cfg is new_cfg
+
+
 class _StubAsrRt:
     """实时识别控制器 stub：仅 enabled 状态。"""
 

@@ -2,7 +2,14 @@
 
 from __future__ import annotations
 
-from renpy_overlay.translation_cache import MAX_CACHE_BYTES, TranslationCache, hash_original
+from renpy_overlay.translation_cache import (
+    MAX_CACHE_BYTES,
+    TranslationCache,
+    hash_original,
+    make_hash_func,
+    translation_profile_id,
+)
+from renpy_overlay.translator import DEFAULT_SYSTEM_PROMPT
 
 
 def _entry_bytes(original: str, translated: str) -> int:
@@ -20,6 +27,26 @@ def test_hash_original_is_stable_and_fixed_width():
     assert digest != hash_original("你好，世界！")
     assert len(digest) == 32
     assert all(ch in "0123456789abcdef" for ch in digest)
+
+
+def test_default_profile_keeps_legacy_hash():
+    assert translation_profile_id(DEFAULT_SYSTEM_PROMPT, DEFAULT_SYSTEM_PROMPT) == ""
+    assert hash_original("Hello", profile="") == hash_original("Hello")
+    custom = translation_profile_id("Translate into English.", DEFAULT_SYSTEM_PROMPT)
+    assert custom  # 非默认为 8 位摘要
+    assert hash_original("Hello", profile=custom) != hash_original("Hello")
+    assert custom != translation_profile_id("Translate into Japanese.", DEFAULT_SYSTEM_PROMPT)
+
+
+def test_set_hash_func_switches_keys_and_clears_memory():
+    cache = TranslationCache()
+    cache.put("Hello", "你好")
+    cache.set_hash_func(make_hash_func("p1"))
+    assert cache.get("Hello") is None  # 切 profile：内存缓存已清空
+    cache.put("Hello", "Hello-en")
+    assert cache.get("Hello") == "Hello-en"
+    cache.set_hash_func(hash_original)
+    assert cache.get("Hello") is None
 
 
 def test_miss_returns_none():

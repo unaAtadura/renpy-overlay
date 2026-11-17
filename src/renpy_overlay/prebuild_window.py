@@ -75,7 +75,9 @@ from .pretranslate.overlay_paths import list_relative, resolve_scan_root, unrpa_
 from .pretranslate.parser import scan_rpy_files
 from .pretranslate.runner import BatchOptions, BatchTask
 from .tools_runner import DecompileTask, ExtractTask
+from .translation_cache import make_hash_func, translation_profile_id
 from .translation_store import db_path_for, open_store
+from .translator import DEFAULT_SYSTEM_PROMPT
 
 logger = logging.getLogger("renpy_overlay.prebuild_window")
 
@@ -283,6 +285,14 @@ class PrebuildWindow(QMainWindow):
         else:
             self._apply_state()
 
+    def update_config(self, cfg: config.AppConfig) -> None:
+        """热重载新配置（宿主在设置窗口「确定」后调用）。
+
+        仅替换引用：后续点击「开始」新建的 BatchOptions/存储连接会取新值
+        （含提示词 profile 哈希）；运行中的任务持有启动时快照，不受影响。
+        """
+        self._cfg = cfg
+
     # ---- 事件过滤：整行点击切换勾选 -----------------------------------------
 
     def eventFilter(self, obj, event) -> bool:  # noqa: N802
@@ -416,10 +426,16 @@ class PrebuildWindow(QMainWindow):
         else:
             self._start_tool_task(checked, index)
 
+    def _profile_hash(self):
+        """与运行时同口径的翻译缓存哈希（提示词 profile 变更 → 新键，旧库共存）。"""
+        return make_hash_func(
+            translation_profile_id(self._cfg.system_prompt, DEFAULT_SYSTEM_PROMPT)
+        )
+
     def _start_translate_task(self, checked: list[str]) -> None:
         """页 0：完整翻译流程（源根可为 unrpa，数据库仍在游戏根）。"""
         assert self._game_dir is not None
-        store = open_store(self._game_dir)
+        store = open_store(self._game_dir, hash_func=self._profile_hash())
         if store is None:
             self._progress_label.setText(
                 f"无法创建翻译数据库：{db_path_for(self._game_dir)}（目录不可写？）"
@@ -578,7 +594,7 @@ class PrebuildWindow(QMainWindow):
     def _refresh_db_count(self) -> None:
         if self._game_dir is None:
             return
-        store = open_store(self._game_dir)
+        store = open_store(self._game_dir, hash_func=self._profile_hash())
         if store is None:
             self.statusBar().showMessage(format_db_count(-1))
             return

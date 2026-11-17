@@ -261,6 +261,10 @@ class _RecordingHost:
         # 绑定真实编排方法：_apply_layout 经 self 调用，stub 必须可达
         StreamOverlayCore._restore_screenshot_windows(self, entries)
 
+    def _apply_prompt_profiles(self, cfg) -> list[str]:
+        """提示词 profile 热应用：鸭子宿主不涉及缓存层，直接无操作。"""
+        return []
+
 
 def _layout_state(**overrides) -> layout.LayoutState:
     kwargs = dict(
@@ -402,6 +406,50 @@ def test_apply_runtime_config_preserves_hotkey_enabled(monkeypatch):
     assert rebuilt.enable_calls == [True]  # 重建后恢复开启(幂等联动;旧对象重建前已 shutdown)
     assert rebuilt.enabled is True
     assert rebuilt.main_hotkey == config.AppConfig().hotkey_main  # 新配置热键组生效
+
+
+def test_apply_runtime_config_forwards_to_open_clip_window(monkeypatch):
+    """剪辑窗口已打开时热重载：配置引用被替换，后续任务无需重开窗口。"""
+    host = _RecordingHost()
+    forwarded: list[object] = []
+    host._video_clip_window = SimpleNamespace(update_config=forwarded.append)
+    errors = _apply_runtime_config_with_stub(monkeypatch, host)
+    assert errors == []
+    assert len(forwarded) == 1
+    assert isinstance(forwarded[0], config.AppConfig)
+
+
+def test_apply_runtime_config_forwards_to_open_prebuild_window(monkeypatch):
+    """预构建窗口已打开时热重载：配置引用被替换，下次任务取新提示词/profile。"""
+    host = _RecordingHost()
+    forwarded: list[object] = []
+    host._prebuild_window = SimpleNamespace(update_config=forwarded.append)
+    errors = _apply_runtime_config_with_stub(monkeypatch, host)
+    assert errors == []
+    assert len(forwarded) == 1
+    assert isinstance(forwarded[0], config.AppConfig)
+
+
+def test_apply_runtime_config_clip_window_error_is_reported(monkeypatch):
+    host = _RecordingHost()
+
+    def _raise(_cfg):
+        raise RuntimeError("窗口已销毁")
+
+    host._video_clip_window = SimpleNamespace(update_config=_raise)
+    errors = _apply_runtime_config_with_stub(monkeypatch, host)
+    assert any("剪辑窗口配置更新失败" in item for item in errors)
+
+
+def test_apply_runtime_config_prebuild_window_error_is_reported(monkeypatch):
+    host = _RecordingHost()
+
+    def _raise(_cfg):
+        raise RuntimeError("窗口已销毁")
+
+    host._prebuild_window = SimpleNamespace(update_config=_raise)
+    errors = _apply_runtime_config_with_stub(monkeypatch, host)
+    assert any("预构建窗口配置更新失败" in item for item in errors)
 
 
 def test_apply_runtime_config_keeps_hotkey_disabled(monkeypatch):

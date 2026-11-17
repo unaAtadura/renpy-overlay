@@ -20,7 +20,6 @@ from ..screenshot import (
     ScreenshotHistoryWindow,
 )
 from ..song_recognition import SongHistoryWindow
-from ..translation_cache import hash_original
 from ..translation_history_window import TranslationHistoryWindow
 from ..video import AsrHistoryWindow
 
@@ -116,7 +115,8 @@ class HistoryFlowMixin:
             logger.info("定位翻译位置：尚无缓存命中记录，仅打开翻译历史窗口（不定位）")
         self._open_translation_history(
             locate_original=what,
-            locate_hash=hash_original(what) if what else None,
+            # 与 store 同一哈希口径：自定义提示词 profile 下旧定位会失效
+            locate_hash=self._profile_hash(what) if what else None,
         )
         released = self._translation_cache.size()
         entries = self._translation_cache.count()
