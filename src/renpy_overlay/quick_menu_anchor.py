@@ -2,8 +2,9 @@
 
 需求（.raw_plans/future_右键快捷菜单_分离）：流式输出窗口与截图区域同时
 居中时，右键快捷菜单容易误入截图区域干扰识别，故把快捷菜单从流式双窗上
-拆出 —— 标题/正文窗不再响应右键，改由本锚点承载：左键单击松开即打开/关闭
-快捷菜单，双击在锁定/解锁两态间切换，解锁态可左键按住拖动位置。
+拆出 —— 标题/正文窗不再响应右键，改由本锚点承载：锁定态左键单击松开即
+打开/关闭快捷菜单，双击在锁定/解锁两态间切换，解锁态可左键按住拖动位置
+（单击不动作）。
 
 视觉与交互惯例：
 
@@ -17,12 +18,16 @@
 - 图标经 QSvgRenderer 矢量渲染 ``assets/icons/设置_setting.svg``（保留
   素材原 #333 描边，即「保持现有颜色风格」），窗口尺寸变化时按比例重渲染；
   QtSvg 缺失/加载失败降级为纯圆形底（不影响交互）；
-- 单击判定只看位移容差：press 与 release 位移均在容差内即单击，松开立即
-  触发菜单开合（不做双击延迟等待 —— 取舍：优先单击即时性，双击的第二击
-  会被模态菜单作为“菜单外点击”吞掉并关闭刚打开的菜单，开合闪烁为已接受
-  代价，此时的锁定切换由宿主按“菜单快速开合”兜底判定，见
-  ``host_core._open_menu_from_anchor``；本窗口的 DClick 处理器仅作为菜单
-  未能打开等边缘时序的兜底）。
+- 单击判定：press 与 release 位移均在容差内即单击；**仅锁定态**单击在松开
+  时立即触发菜单开合（不做双击延迟等待 —— 取舍：优先单击即时性，双击的
+  第二击会被模态菜单作为“菜单外点击”吞掉并关闭刚打开的菜单，开合闪烁为
+  已接受代价）。第二击的判定改由 :class:`AnchorContextMenu` 记录菜单外
+  左键按下的位置与时刻，宿主按“系统双击时间 + 位移容差”精确识别，见
+  ``host_core._open_menu_from_anchor``；本窗口的 DClick 处理器作为菜单未
+  打开等边缘时序的兜底。解锁态单击不动作（仅拖动与双击回锁），与流式/
+  截图窗“未锁定单击无动作”的惯例一致。
+- 解锁态拖动带死区：按下后位移超过容差才真正移动，避免单击手抖挪动锚点；
+  双击后 0.5s 内的单击被抑制（``CLICK_SUPPRESS_SECONDS``）。
 
 菜单弹出位置的侧向自适应（贴边、不覆盖锚点）见 :func:`menu_popup_position`。
 """
@@ -30,11 +35,12 @@
 from __future__ import annotations
 
 import logging
+import time
 from pathlib import Path
 
 from PyQt6.QtCore import QPoint, QRect, QSize, Qt
 from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap
-from PyQt6.QtWidgets import QWidget
+from PyQt6.QtWidgets import QMenu, QWidget
 
 try:
     from PyQt6.QtSvg import QSvgRenderer
@@ -58,6 +64,8 @@ UNLOCKED_BORDER_WIDTH = 2
 ICON_RELATIVE_SIZE = 0.8
 #: 判定"点击"的最大位移（像素）：超过视为拖动（与流式窗/遥控窗同容差）
 CLICK_MOVE_TOLERANCE = 4
+#: 双击后的单击抑制窗（秒）：吞掉双击余波/三击（与流式窗同名常量同值）
+CLICK_SUPPRESS_SECONDS = 0.5
 #: 图标资产（素材描边 #333 原样保留；路径基准同 stream/icons.py）
 ANCHOR_ICON_PATH = Path(__file__).parent / "assets" / "icons" / "设置_setting.svg"
 
@@ -65,6 +73,42 @@ ANCHOR_ICON_PATH = Path(__file__).parent / "assets" / "icons" / "设置_setting.
 def icon_size_for(diameter: int) -> int:
     """直径 → 图标边长（纯函数，离线测试用）：直径 × 0.8，下限 1。"""
     return max(1, int(diameter * ICON_RELATIVE_SIZE))
+
+
+def is_anchor_reclick(
+    dismiss_global: QPoint | None,
+    dismiss_monotonic: float | None,
+    press_global: QPoint | None,
+    press_monotonic: float | None,
+    double_click_ms: int,
+    tolerance: int = CLICK_MOVE_TOLERANCE,
+) -> bool:
+    """菜单外第二击是否构成锚点双击（纯函数，离线测试用）。
+
+    判据与 Qt/系统原生双击一致：
+
+    - 时间：第二次按下距第一次按下（不是松开）不超过 ``double_click_ms``；
+    - 位置：第二次按下距第一次按下的切比雪夫位移不超过 ``tolerance``；
+    - 任一输入缺失或时间倒序（时钟异常）一律 False。
+
+    ``dismiss_global`` / ``dismiss_monotonic`` 来自 :class:`AnchorContextMenu`
+    记录的菜单外左键按下；``press_global`` / ``press_monotonic`` 来自锚点
+    记录的上一次单击按下。
+    """
+    if (
+        dismiss_global is None
+        or dismiss_monotonic is None
+        or press_global is None
+        or press_monotonic is None
+    ):
+        return False
+    elapsed = dismiss_monotonic - press_monotonic
+    if elapsed < 0.0 or elapsed * 1000.0 > double_click_ms:
+        return False
+    return (
+        abs(dismiss_global.x() - press_global.x()) <= tolerance
+        and abs(dismiss_global.y() - press_global.y()) <= tolerance
+    )
 
 
 def default_anchor_position(screen: QRect, diameter: int) -> QPoint:
@@ -109,6 +153,54 @@ def menu_popup_position(anchor: QRect, menu_size: QSize, screen: QRect) -> QPoin
     return QPoint(x, y)
 
 
+class AnchorContextMenu(QMenu):
+    """快捷菜单：记录“菜单外左键按下”的位置与时刻（锚点双击判定用）。
+
+    QMenu 以模态 exec 弹出并持续持有鼠标 grab，双击的第二击不会回到锚点；
+    本类在鼠标按下处理器里先记录菜单外的左键按下（逻辑全局坐标 + monotonic
+    时刻），再由宿主用 :func:`is_anchor_reclick` 按“系统双击时间 + 位移容差”
+    判定。Esc 关闭不经过鼠标事件，因此不会被误判为第二击；菜单内按下
+    （选中项）同样不记录。
+    """
+
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        self.dismiss_global: QPoint | None = None
+        self.dismiss_monotonic: float | None = None
+
+    def _record_outside_press(
+        self,
+        button: Qt.MouseButton,
+        local_pos: QPoint,
+        global_pos: QPoint,
+        now: float | None = None,
+    ) -> bool:
+        """记录首次“菜单外左键按下”（纯状态更新，离线测试可直接调用）。"""
+        if self.dismiss_global is not None:
+            return False
+        if button != Qt.MouseButton.LeftButton:
+            return False
+        if self.rect().contains(local_pos):
+            return False
+        self.dismiss_global = QPoint(global_pos)
+        self.dismiss_monotonic = time.monotonic() if now is None else float(now)
+        return True
+
+    def mousePressEvent(self, event) -> None:  # noqa: N802
+        self._record_outside_press(
+            event.button(), event.position().toPoint(), event.globalPosition().toPoint()
+        )
+        super().mousePressEvent(event)
+
+    def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
+        # QMenu 未重写 DClick：默认实现会转调 mousePressEvent；显式记录一次，
+        # _record_outside_press 的“仅首次”守卫保证不重复
+        self._record_outside_press(
+            event.button(), event.position().toPoint(), event.globalPosition().toPoint()
+        )
+        super().mouseDoubleClickEvent(event)
+
+
 class QuickMenuAnchorWindow(QWidget):
     """快捷菜单锚点：圆形半透明悬浮钮 + 双击锁定/解锁 + 拖动/单击开合菜单。
 
@@ -143,8 +235,14 @@ class QuickMenuAnchorWindow(QWidget):
         if initial_pos is not None:
             self.move(QPoint(int(initial_pos[0]), int(initial_pos[1])))
         self._press_global: QPoint | None = None
+        self._press_monotonic: float | None = None
         self._dragging = False
         self._drag_grab = QPoint()
+        # 双击后的单击抑制截止时刻（monotonic 秒）：吞掉双击余波/三击
+        self._suppress_click_until = 0.0
+        # 最近一次“被认定为单击”的按下位置/时刻：宿主判定菜单外第二击用
+        self._last_click_press_global: QPoint | None = None
+        self._last_click_press_monotonic: float | None = None
 
     # ---- 对外接口 -----------------------------------------------------------
 
@@ -156,11 +254,29 @@ class QuickMenuAnchorWindow(QWidget):
     def diameter(self) -> int:
         return self._diameter
 
+    @property
+    def last_click_press_global(self) -> QPoint | None:
+        """最近一次被认定为单击的按下全局坐标（菜单外第二击判定用）。"""
+        if self._last_click_press_global is None:
+            return None
+        return QPoint(self._last_click_press_global)
+
+    @property
+    def last_click_press_monotonic(self) -> float | None:
+        """最近一次被认定为单击的按下 monotonic 时刻（双击间隔起算点）。"""
+        return self._last_click_press_monotonic
+
+    def suppress_clicks(self, seconds: float) -> None:
+        """在接下来 ``seconds`` 秒内忽略单击（宿主兜底判定切锁后调用）。"""
+        self._suppress_click_until = max(
+            self._suppress_click_until, time.monotonic() + max(0.0, float(seconds))
+        )
+
     def apply_layout(
         self,
         diameter: int,
         pos: tuple[int, int] | None = None,
-        locked: bool = False,
+        locked: bool = True,
     ) -> None:
         """layout 启动恢复入口：直径/位置/锁定态一次应用（直径恢复优先于 config）。"""
         self._locked = bool(locked)
@@ -168,14 +284,24 @@ class QuickMenuAnchorWindow(QWidget):
         self.setFixedSize(self._diameter, self._diameter)
         if pos is not None:
             self.move(QPoint(int(pos[0]), int(pos[1])))
+        # 布局恢复是启动入口：清掉可能残留的按压/拖动/抑制状态
+        self._dragging = False
+        self._press_global = None
+        self._press_monotonic = None
+        self._suppress_click_until = 0.0
+        self._last_click_press_global = None
+        self._last_click_press_monotonic = None
         # setFixedSize 尺寸不变时不触发 resizeEvent，显式重渲染保证图标随直径
         self._render_icon()
         self.update()
 
     def toggle_lock(self) -> None:
-        """切换锁定态并重绘（DClick 兕底与宿主“菜单快速开合”判定共用）。"""
+        """切换锁定态并重绘（DClick 兜底与宿主菜单外第二击判定共用）。"""
         self._locked = not self._locked
-        logger.info("快捷菜单锚点位置已%s（双击切换）", "锁定" if self._locked else "解锁")
+        # 第二击判定已消费本次单击记录，清掉避免下次误用
+        self._last_click_press_global = None
+        self._last_click_press_monotonic = None
+        logger.info("快捷菜单锚点位置已%s", "锁定" if self._locked else "解锁")
         self.update()
 
     # ---- 鼠标交互 -----------------------------------------------------------
@@ -185,45 +311,73 @@ class QuickMenuAnchorWindow(QWidget):
             event.accept()
             return
         self._press_global = QPoint(event.globalPosition().toPoint())
+        self._press_monotonic = time.monotonic()
+        self._dragging = False
         if not self._locked:
-            # 解锁态：按住即进入拖动（保持抓取点相对位置不变整体移动）
-            self._dragging = True
+            # 解锁态：先记录抓取点，位移超过容差才真正进入拖动（死区防手抖）
             self._drag_grab = self._press_global - self.geometry().topLeft()
         event.accept()
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
-        if self._dragging:
-            self.move(event.globalPosition().toPoint() - self._drag_grab)
+        if not self._dragging:
+            if self._locked or self._press_global is None:
+                event.accept()
+                return
+            moved = event.globalPosition().toPoint() - self._press_global
+            if abs(moved.x()) <= CLICK_MOVE_TOLERANCE and abs(moved.y()) <= CLICK_MOVE_TOLERANCE:
+                event.accept()  # 死区内：不移动（单击手抖不挪锚点）
+                return
+            self._dragging = True
+        # 越过死区那一帧按累计位移移动：抓取点与按下时一致，不产生额外偏移
+        self.move(event.globalPosition().toPoint() - self._drag_grab)
         event.accept()
 
     def mouseReleaseEvent(self, event) -> None:  # noqa: N802
         press_global = self._press_global
+        press_monotonic = self._press_monotonic
         self._press_global = None
+        self._press_monotonic = None
         self._dragging = False
         if event.button() != Qt.MouseButton.LeftButton:
             event.accept()
             return
-        if press_global is not None:
-            moved = event.globalPosition().toPoint() - press_global
-            if abs(moved.x()) <= CLICK_MOVE_TOLERANCE and abs(moved.y()) <= CLICK_MOVE_TOLERANCE:
-                # 单击（按下与松开的位移均在容差内）：立即开合快捷菜单（松开
-                # 即响应，锁定/解锁态一致；拖动位移超容差则不触发，见上）。
-                # 双击的第二击由模态菜单作为“菜单外点击”关闭刚打开的菜单，
-                # 开合闪烁为已接受取舍，锁定切换由宿主快速开合判定兜底
-                logger.debug("快捷菜单锚点单击：请求开合快捷菜单")
-                if callable(self._on_toggle_menu):
-                    self._on_toggle_menu()
+        if press_global is None:
+            event.accept()
+            return
+        moved = event.globalPosition().toPoint() - press_global
+        if abs(moved.x()) > CLICK_MOVE_TOLERANCE or abs(moved.y()) > CLICK_MOVE_TOLERANCE:
+            event.accept()  # 移动过 = 拖动，不算单击
+            return
+        if time.monotonic() < self._suppress_click_until:
+            logger.debug("快捷菜单锚点单击被抑制（双击余波窗口内）")
+            event.accept()
+            return
+        if not self._locked:
+            # 解锁态单击不动作：该状态只用于拖动摆放，双击回锁后再单击开菜单
+            logger.debug("快捷菜单锚点解锁态单击：不动作")
+            event.accept()
+            return
+        # 锁定态单击：记录本次按下的位置/时刻供宿主判定菜单外第二击，再立即
+        # 开合菜单（保持单击即时性；重复点击由 AnchorContextMenu 精确记录）
+        self._last_click_press_global = QPoint(press_global)
+        self._last_click_press_monotonic = press_monotonic
+        logger.debug("快捷菜单锚点单击：请求开合快捷菜单")
+        if callable(self._on_toggle_menu):
+            self._on_toggle_menu()
         event.accept()
 
     def mouseDoubleClickEvent(self, event) -> None:  # noqa: N802
-        """双击切换锁定态（兜底路径；常规时序下菜单模态期 DClick 不可达）。
+        """双击切换锁定态（解锁态走原生 DClick；锁定态由宿主兜底判定）。
 
-        锁定/解锁态单击都立即弹菜单（模态 exec 持续鼠标 grab），双击的第二
-        击被菜单吞掉、DClick 不再派发到本窗口——该场景的锁定切换由宿主
-        “菜单快速开合”判定完成；本处理器仅覆盖菜单未能打开等边缘时序。
+        解锁态第一击不弹菜单，Qt 原生 DClick 可达，切换干净无闪烁；锁定态
+        第一击会弹菜单、第二击被菜单吞掉，由宿主用 :func:`is_anchor_reclick`
+        判定（菜单仍会开合一次，属已接受的取舍）。本处理器同时覆盖菜单未
+        弹出等边缘时序。
         """
         self._dragging = False  # 双击的第二次按下可能顺带进入拖动，直接取消
         self._press_global = None
+        self._press_monotonic = None
+        self._suppress_click_until = time.monotonic() + CLICK_SUPPRESS_SECONDS
         self.toggle_lock()
         event.accept()
 

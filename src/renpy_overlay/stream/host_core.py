@@ -20,8 +20,11 @@ from PyQt6.QtWidgets import QApplication
 from .. import config, layout, translation_store, win32api
 from ..quick_menu import QuickMenu
 from ..quick_menu_anchor import (
+    CLICK_SUPPRESS_SECONDS,
+    AnchorContextMenu,
     QuickMenuAnchorWindow,
     default_anchor_position,
+    is_anchor_reclick,
     menu_popup_position,
 )
 from ..restart import spawn_self
@@ -453,27 +456,44 @@ class StreamOverlayCore:
         不覆盖锚点）。
 
         双击切换锁定：单击松开即弹菜单后，双击的第二击会作为“菜单外点击”
-        立即关闭刚打开的菜单（模态 grab 下锚点收不到第二击与 DClick）——
-        打开到关闭（未选中任何项）的间隔在系统双击窗口内即判定为双击，
-        切换锚点锁定态（开合闪烁为已接受取舍，见 quick_menu_anchor）。
+        关闭刚打开的菜单（模态 grab 下锚点收不到第二击与 DClick）。菜单用
+        :class:`AnchorContextMenu` 记录该次按下的全局位置与时刻，再由
+        :func:`is_anchor_reclick` 按“系统双击时间 + 位移容差”判定 —— 与
+        Qt/系统原生双击同判据；Esc 或点屏幕别处关闭不会误判为第二击。
+        菜单开合闪烁仍为已接受的取舍（换取锁定态单击零延迟）。
         """
         self._context_menu_open = True
+        menu: AnchorContextMenu | None = None
         try:
-            opened_at = time.monotonic()
             anchor_rect = self._menu_anchor.geometry()
+
+            def make_menu() -> AnchorContextMenu:
+                nonlocal menu
+                menu = AnchorContextMenu()
+                return menu
+
             chosen = self._quick_menu.show_context_menu(
                 anchor_rect.topLeft(),
-                popup_positioner=lambda menu: menu_popup_position(
-                    anchor_rect, menu.sizeHint(), self._anchor_screen_rect()
+                popup_positioner=lambda popup: menu_popup_position(
+                    anchor_rect, popup.sizeHint(), self._anchor_screen_rect()
                 ),
+                menu_factory=make_menu,
             )
             if (
                 chosen is None
-                and (time.monotonic() - opened_at) * 1000
-                < QApplication.instance().doubleClickInterval()
+                and menu is not None
+                and is_anchor_reclick(
+                    menu.dismiss_global,
+                    menu.dismiss_monotonic,
+                    self._menu_anchor.last_click_press_global,
+                    self._menu_anchor.last_click_press_monotonic,
+                    win32api.double_click_time_ms(),
+                )
             ):
-                # 菜单在双击窗口内被外部点击关闭：双击切换锁定态
+                # 菜单被锚点上的同位置第二击关闭：切换锁定态，并抑制双击
+                # 余波/三击（避免第三击立刻把菜单重新打开）
                 self._menu_anchor.toggle_lock()
+                self._menu_anchor.suppress_clicks(CLICK_SUPPRESS_SECONDS)
         finally:
             self._context_menu_open = False
             self._reassert_topmost()  # 菜单关闭后立即恢复各窗的置顶层级

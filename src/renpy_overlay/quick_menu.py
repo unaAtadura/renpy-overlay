@@ -107,6 +107,7 @@ class QuickMenu:
         self,
         global_pos: QPoint,
         popup_positioner: Callable[[QMenu], QPoint] | None = None,
+        menu_factory: Callable[[], QMenu] | None = None,
     ) -> QAction | None:
         """构建并弹出快捷菜单（快捷菜单锚点单击触发；需求
         future_右键快捷菜单_分离：菜单已从流式双窗右键拆出）。
@@ -123,15 +124,20 @@ class QuickMenu:
         选边定位（见 quick_menu_anchor.menu_popup_position）；None 时在
         ``global_pos`` 原位弹出。
 
+        ``menu_factory``：菜单实例工厂（默认 ``QMenu``）。锚点传入
+        :class:`~renpy_overlay.quick_menu_anchor.AnchorContextMenu` 子类，
+        在 exec 期间记录菜单外第二击的位置/时刻（双击判定用）；可注入便于
+        离线测试，不改变返回值契约。
+
         菜单带 ``WindowStaysOnTopHint``：与流式双窗同属 TOPMOST 层组且后显示，
         保证菜单始终完整可见（配合宿主在菜单打开期间暂停周期性置顶重申，
         避免流式窗被 reassert 后反盖住菜单）。
 
         返回 exec 的选中项：用户选中菜单项时为对应 ``QAction``；菜单外点击
-        /Esc 关闭时为 ``None``（宿主据此区分关闭原因，如锚点双击的“菜单
-        快速开合”判定）。
+        /Esc 关闭时为 ``None``（宿主据此区分关闭原因；锚点双击的第二击位置/
+        时刻由 ``menu_factory`` 注入的菜单实例记录）。
         """
-        menu = QMenu()
+        menu = (menu_factory or QMenu)()
         menu.setWindowFlags(menu.windowFlags() | Qt.WindowType.WindowStaysOnTopHint)
         count = len(self._windows)
         create_action = menu.addAction(f"创建截图窗口（{count}/{MAX_WINDOWS}）")
