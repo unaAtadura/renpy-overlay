@@ -111,7 +111,7 @@ class QuickMenuAnchorLayout:
     x: int = 0
     y: int = 0
     diameter: int = DEFAULT_QUICK_MENU_ANCHOR_DIAMETER
-    locked: bool = False
+    locked: bool = True
 
 
 @dataclass(frozen=True)
@@ -287,7 +287,7 @@ def _read_quick_menu_anchor(raw: dict) -> QuickMenuAnchorLayout | None:
             DEFAULT_QUICK_MENU_ANCHOR_DIAMETER,
             MIN_QUICK_MENU_ANCHOR_DIAMETER,
         ),
-        locked=_read_bool(section, "locked", False),
+        locked=_read_bool(section, "locked", True),
     )
 
 

@@ -178,9 +178,17 @@ def test_quick_menu_anchor_invalid_fields_fall_back():
     state = layout.parse_layout(payload)
     anchor = state.quick_menu_anchor
     assert anchor.diameter == layout.QuickMenuAnchorLayout().diameter  # config 默认 40
-    assert anchor.locked is False
+    assert anchor.locked is True  # 非法值回退“默认锁定”（与锚点构造默认一致）
     assert anchor.x == 0
     assert anchor.y == 150  # 合法字段不受同节非法字段影响
+
+
+def test_quick_menu_anchor_missing_locked_defaults_locked():
+    """缺 locked 字段（旧版/手写 layout）回退默认锁定，不把锚点静默变成可拖动。"""
+    payload = _snapshot()
+    del payload["quick_menu_anchor"]["locked"]
+    state = layout.parse_layout(payload)
+    assert state.quick_menu_anchor.locked is True
 
 
 def test_screenshot_entries_truncated_to_limit():
