@@ -90,9 +90,7 @@ def test_record_system_audio_falls_through_to_next_scheme(monkeypatch, tmp_path)
     monkeypatch.setattr(recorder_mod, "_record_with_soundcard", lambda d, s: (None, "不支持"))
     wanted = tmp_path / "fake.wav"
     wanted.write_bytes(b"")
-    monkeypatch.setattr(
-        recorder_mod, "_record_with_pyaudiowpatch", lambda d, s: (wanted, None)
-    )
+    monkeypatch.setattr(recorder_mod, "_record_with_pyaudiowpatch", lambda d, s: (wanted, None))
 
     def unexpected(duration, stop_event):  # pragma: no cover - 不应被调用
         raise AssertionError("前案已成功时不应回退到后续方案")

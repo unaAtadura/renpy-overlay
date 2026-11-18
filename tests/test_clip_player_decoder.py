@@ -16,6 +16,7 @@ from renpy_overlay.video.clip.player.queues import AudioRingBuffer, BoundedFrame
 
 # ---------------------------------------------------------------- 假 av 对象
 
+
 class FakePlane:
     def __init__(self, data: bytes):
         self.buffer_ptr = 0
@@ -67,7 +68,13 @@ class FakeAudioStream:
 
 
 class FakeContainer:
-    """共享包流：demux(*streams) 返回同一序列（真实容器语义）。"""
+    """共享包流：demux(stream) 按流过滤返回独立迭代器（双容器语义）。
+
+    双容器重构后 decoder 对视频/音频各调一次 open_fn（返回同一假容
+    器即可）并各自 demux；视频迭代器受 seek 定位约束，音频迭代器
+    从全量起（seek 后由 _decode_audio 的 drop_before 容差对齐，与
+    真实 demuxer 的 backward 定位行为等效）。
+    """
 
     duration = 10_000_000  # 10s（微秒）
 
@@ -77,21 +84,24 @@ class FakeContainer:
         self.seek_calls = []
         self._pos_index = 0  # demux 位置：seek(ts) 后指向首个 pts ≥ ts 的视频包
         audio = [audio_stream] if audio_stream is not None else []
-        self.streams = type(
-            "Streams", (), {"video": [video_stream], "audio": audio}
-        )()
+        self.streams = type("Streams", (), {"video": [video_stream], "audio": audio})()
 
     def demux(self, *streams):
         wanted = set(id(s) for s in streams)
-        return iter([p for p in self._packets[self._pos_index :] if id(p.stream) in wanted])
+        if id(self._video) in wanted:
+            items = [p for p in self._packets[self._pos_index :] if id(p.stream) == id(self._video)]
+        else:
+            items = [p for p in self._packets if id(p.stream) in wanted]
+        return iter(items)
 
     def seek(self, ts, stream=None, backward=False, any_frame=False):
         self.seek_calls.append((ts, stream, backward))
-        # 模拟 demuxer 定位：从首个 pts ≥ ts 的视频包继续
-        for i, p in enumerate(self._packets):
-            if p.stream is self._video and p.pts >= ts:
-                self._pos_index = i
-                return
+        if stream is None or stream is self._video:
+            # 模拟 demuxer 定位：从首个 pts ≥ ts 的视频包继续
+            for i, p in enumerate(self._packets):
+                if p.stream is self._video and p.pts >= ts:
+                    self._pos_index = i
+                    return
 
 
 def make_engine(video_ms, audio_ms=None, audio_chunk=b"\x00" * 96_000):
@@ -99,11 +109,11 @@ def make_engine(video_ms, audio_ms=None, audio_chunk=b"\x00" * 96_000):
     video = FakeVideoStream()
     audio = FakeAudioStream() if audio_ms is not None else None
     # 按 pts 交错排列（真实容器 demux 语义：音视频交织）
-    vp = [FakePacket(video, [FakeFrame(ms / 1000.0)], dts=ms, pos=100 + i,
-                     is_keyframe=(i % 5 == 0))
-          for i, ms in enumerate(video_ms)]
-    ap = [FakePacket(audio, [FakeAudioFrame(ms / 1000.0)], dts=ms)
-          for ms in (audio_ms or [])]
+    vp = [
+        FakePacket(video, [FakeFrame(ms / 1000.0)], dts=ms, pos=100 + i, is_keyframe=(i % 5 == 0))
+        for i, ms in enumerate(video_ms)
+    ]
+    ap = [FakePacket(audio, [FakeAudioFrame(ms / 1000.0)], dts=ms) for ms in (audio_ms or [])]
     packets = sorted(vp + ap, key=lambda p: p.dts)
     container = FakeContainer(packets, video, audio)
     records = {"display": [], "audio_written": [], "flushed": 0, "now": 0.0}
@@ -209,9 +219,14 @@ class TestSeek:
         ctx.seek(2300)
         # 索引 floor(2300) = 2000 → 按流时基直跳关键帧（backward=True floor 语义）
         video_stream = container.streams.video[0]
-        assert container.seek_calls[-1][0] == 2000
-        assert container.seek_calls[-1][1] is video_stream
-        assert container.seek_calls[-1][2] is True
+        video_seeks = [c for c in container.seek_calls if c[1] is video_stream]
+        assert video_seeks[-1][0] == 2000
+        assert video_seeks[-1][1] is video_stream
+        assert video_seeks[-1][2] is True
+        # 音频容器独立定位（流时基 ticks = ms × 48）
+        audio_stream = container.streams.audio[0]
+        audio_seeks = [c for c in container.seek_calls if c[1] is audio_stream]
+        assert audio_seeks and audio_seeks[-1][0] == 2300 * 48
         assert ctx.gen == gen_before + 1  # 代数号递增（渲染侧丢陈帧）
         assert records["display"][-1].pts_ms == 2320  # 解码到首个 ≥2300 的帧
         assert vqueue.depth() >= 1  # 重新预填充

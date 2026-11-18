@@ -148,4 +148,3 @@ class TestClipVisibleRange:
 
     def test_single_ms_intersection(self):
         assert clip_visible_range(0, 1_001, 1_000, 2_000) == (1_000, 1_001)
-

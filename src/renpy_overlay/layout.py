@@ -111,7 +111,7 @@ class QuickMenuAnchorLayout:
     x: int = 0
     y: int = 0
     diameter: int = DEFAULT_QUICK_MENU_ANCHOR_DIAMETER
-    locked: bool = False
+    locked: bool = True
 
 
 @dataclass(frozen=True)
@@ -287,7 +287,7 @@ def _read_quick_menu_anchor(raw: dict) -> QuickMenuAnchorLayout | None:
             DEFAULT_QUICK_MENU_ANCHOR_DIAMETER,
             MIN_QUICK_MENU_ANCHOR_DIAMETER,
         ),
-        locked=_read_bool(section, "locked", False),
+        locked=_read_bool(section, "locked", True),
     )
 
 
@@ -305,7 +305,11 @@ def parse_layout(raw: object) -> LayoutState | None:
         logger.warning("layout.json 顶层不是对象（%r），忽略整份布局", raw)
         return None
     version = raw.get("version", LAYOUT_VERSION)
-    if isinstance(version, bool) or not isinstance(version, (int, float)) or version != int(version):
+    if (
+        isinstance(version, bool)
+        or not isinstance(version, (int, float))
+        or version != int(version)
+    ):
         logger.warning("layout version 不是整数（%r），忽略整份布局", version)
         return None
     if int(version) > LAYOUT_VERSION:

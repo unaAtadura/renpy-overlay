@@ -133,8 +133,4 @@ def test_engine_volume_follows_slider_after_mute_cycle(qapp):
     window._volume_slider.setValue(80)
     window._volume_slider.setValue(0)
     window._volume_slider.setValue(30)
-    assert player.volume_calls == [
-        pytest.approx(v) for v in (0.0, 0.8, 0.0, 0.3)
-    ]
-
-
+    assert player.volume_calls == [pytest.approx(v) for v in (0.0, 0.8, 0.0, 0.3)]

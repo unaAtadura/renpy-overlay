@@ -1,0 +1,24 @@
+# 提交前格式与静态检查门禁（激活：uv run pre-commit install）
+#
+# 背景：2026-11 完成全仓库 ruff format 基线（见 5a56ffa/eaa2698/0f8f412/
+# 468e44d），此后以「基线洁净 + 增量门禁」代替人工全量 format——
+# 任何新改动在提交时自动校验，避免格式化重排再次打散细粒度提交。
+#
+# language: system 直接复用 uv 管理的 ruff（不在钩子里另建环境），
+# payload/ 已在 pyproject.toml extend-exclude 中排除（py2.7 兼容代码）；
+# pre-commit 显式传文件会绕过 ruff 的 exclude，故钩子侧同步排除。
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff check
+        entry: uv run ruff check
+        language: system
+        types: [python]
+        exclude: ^src/renpy_overlay/payload/
+      - id: ruff-format-check
+        name: ruff format --check
+        entry: uv run ruff format --check
+        language: system
+        types: [python]
+        exclude: ^src/renpy_overlay/payload/

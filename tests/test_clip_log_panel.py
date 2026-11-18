@@ -71,8 +71,7 @@ class TestInternalChannel:
         panel.append_info("任务状态 s1", category="系统")
         assert "任务状态 s1" in panel.toPlainText()  # 简洁模式默认可见
         assert any(
-            lv == logging.INFO and not hb and "任务状态 s1" in m
-            for lv, hb, m in panel._history
+            lv == logging.INFO and not hb and "任务状态 s1" in m for lv, hb, m in panel._history
         )  # 入环形缓存且无心跳标记
 
     def test_line_format_has_stamp_level_category(self, panel):
@@ -89,9 +88,7 @@ class TestInternalChannel:
 
     def test_append_progress_alias_is_info(self, panel):
         panel.append_progress("周期进度 p1", category="导出")
-        assert any(
-            lv == logging.INFO and "周期进度 p1" in m for lv, _, m in panel._history
-        )
+        assert any(lv == logging.INFO and "周期进度 p1" in m for lv, _, m in panel._history)
 
     def test_warning_error_visible_in_compact(self, panel):
         panel.append_warning("回退 w1", category="导出")
@@ -154,9 +151,7 @@ class TestDecoupledFromRoot:
 
     def test_engine_heartbeat_does_not_reach_panel(self, panel):
         """引擎/渲染心跳走 logging 现状，不经通道进简洁视图。"""
-        RENDER_LOGGER.info(
-            "渲染循环心跳：window=embed presented=1", extra={"heartbeat": True}
-        )
+        RENDER_LOGGER.info("渲染循环心跳：window=embed presented=1", extra={"heartbeat": True})
         assert "渲染循环心跳" not in panel.toPlainText()
 
     def test_attach_detach_path_removed(self):
@@ -169,9 +164,7 @@ class TestTaskProgressViaSignals:
 
     def test_export_worker_progress_reaches_panel(self, panel):
         worker = _ExportWorker([], "out.mp4")  # 不启动线程，不触真实导出
-        worker.progress_logged.connect(
-            lambda line: panel.append_progress(line, category="导出")
-        )
+        worker.progress_logged.connect(lambda line: panel.append_progress(line, category="导出"))
         worker._on_progress(252, 600, "")  # 首次调用必过 0.5s 节流窗口
         text = panel.toPlainText()
         assert "导出进度 42.0%" in text
@@ -188,9 +181,7 @@ class TestTaskProgressViaSignals:
                 f"字幕进度：{done} / {total} {note}", category="字幕"
             )
         )
-        worker.entry_progress.emit(
-            3, 10, "切片 3/10 [6000-9000ms] ASR 完成，翻译中"
-        )
+        worker.entry_progress.emit(3, 10, "切片 3/10 [6000-9000ms] ASR 完成，翻译中")
         text = panel.toPlainText()
         assert "字幕进度：3 / 10" in text
         assert "切片 3/10 [6000-9000ms] ASR 完成，翻译中" in text  # 起止时间与阶段

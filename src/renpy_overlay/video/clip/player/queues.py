@@ -125,9 +125,7 @@ class AudioRingBuffer:
             pos = self._read % self._cap
             first = min(n, self._cap - pos)
             if n > first:
-                out = bytes(self._buf[pos : pos + first]) + bytes(
-                    self._buf[0 : n - first]
-                )
+                out = bytes(self._buf[pos : pos + first]) + bytes(self._buf[0 : n - first])
             else:
                 out = bytes(self._buf[pos : pos + first])
             self._read += n

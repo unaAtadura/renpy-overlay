@@ -105,9 +105,7 @@ def _no_network(monkeypatch: pytest.MonkeyPatch) -> dict:
 
 
 def _feed_choice(host: _MenuMergeHostStub, what: str = PROMPT) -> None:
-    StreamOverlayCore._handle_choice(
-        host, {"items": ["Yes.", "No."], "who": "", "what": what}
-    )
+    StreamOverlayCore._handle_choice(host, {"items": ["Yes.", "No."], "who": "", "what": what})
 
 
 def test_cached_both_sides_merge_presents_once(_no_network):

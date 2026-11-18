@@ -72,7 +72,11 @@ class ToolFileTask:
             if self._stop.is_set():
                 logger.info(
                     "工具任务取消：%d/%d 已处理（成功 %d / 失败 %d / 跳过 %d）",
-                    processed, total, done, failed, skipped,
+                    processed,
+                    total,
+                    done,
+                    failed,
+                    skipped,
                 )
                 self._finish("cancelled")
                 return
@@ -93,13 +97,20 @@ class ToolFileTask:
                     "工具任务失败（继续下一个）：%s（returncode=%d%s）",
                     rel,
                     outcome.returncode,
-                    "，超时强制结束" if outcome.timed_out else "，已取消" if outcome.cancelled else "",
+                    "，超时强制结束"
+                    if outcome.timed_out
+                    else "，已取消"
+                    if outcome.cancelled
+                    else "",
                 )
             processed += 1
             self._on_progress(processed, failed, skipped)
         logger.info(
             "工具任务完成：%d 成功 / %d 失败 / %d 跳过（共 %d 文件）",
-            done, failed, skipped, total,
+            done,
+            failed,
+            skipped,
+            total,
         )
         self._finish("completed")
 
@@ -129,9 +140,12 @@ class DecompileTask(ToolFileTask):
         on_finished: Callable[[str], None],
     ) -> None:
         super().__init__(
-            files, game_dir,
-            stop_event=stop_event, on_ready=on_ready,
-            on_progress=on_progress, on_finished=on_finished,
+            files,
+            game_dir,
+            stop_event=stop_event,
+            on_ready=on_ready,
+            on_progress=on_progress,
+            on_finished=on_finished,
         )
         self._scan_root = Path(scan_root)
         self._exe = exe
@@ -158,9 +172,12 @@ class ExtractTask(ToolFileTask):
         on_finished: Callable[[str], None],
     ) -> None:
         super().__init__(
-            files, game_dir,
-            stop_event=stop_event, on_ready=on_ready,
-            on_progress=on_progress, on_finished=on_finished,
+            files,
+            game_dir,
+            stop_event=stop_event,
+            on_ready=on_ready,
+            on_progress=on_progress,
+            on_finished=on_finished,
         )
         self._exe = exe
 

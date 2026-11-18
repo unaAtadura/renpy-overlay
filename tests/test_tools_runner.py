@@ -37,7 +37,10 @@ def make_decompile_task(
 
     monkeypatch.setattr(et, "decompile_rpyc", fake_decompile)
     task = DecompileTask(
-        files, tmp_path, scan_root or (tmp_path / "game"), Path("unrpyc.exe"),
+        files,
+        tmp_path,
+        scan_root or (tmp_path / "game"),
+        Path("unrpyc.exe"),
         stop_event=stop,
         on_ready=lambda total: recordings["ready"].append(total),
         on_progress=lambda done, failed, skipped: recordings["progress"].append(
@@ -57,8 +60,12 @@ def test_decompile_completed_callbacks_and_mapping(tmp_path, monkeypatch):
     game.mkdir()
     recordings = make_recordings()
     task, calls = make_decompile_task(
-        tmp_path, ["a.rpyc", "sub/b.rpyc"], recordings, threading.Event(),
-        monkeypatch, scan_root=game,
+        tmp_path,
+        ["a.rpyc", "sub/b.rpyc"],
+        recordings,
+        threading.Event(),
+        monkeypatch,
+        scan_root=game,
     )
     task.run()
 
@@ -82,8 +89,12 @@ def test_decompile_skipped_counted_separately(tmp_path, monkeypatch):
         return ToolResult(skipped=True) if state["n"] == 1 else ToolResult(returncode=0)
 
     task, _calls = make_decompile_task(
-        tmp_path, ["a.rpyc", "b.rpyc"], recordings, threading.Event(),
-        monkeypatch, behavior=behavior,
+        tmp_path,
+        ["a.rpyc", "b.rpyc"],
+        recordings,
+        threading.Event(),
+        monkeypatch,
+        behavior=behavior,
     )
     task.run()
 
@@ -101,8 +112,12 @@ def test_decompile_failure_continues_and_completes(tmp_path, monkeypatch):
         return ToolResult(returncode=2) if state["n"] == 1 else ToolResult(returncode=0)
 
     task, _calls = make_decompile_task(
-        tmp_path, ["bad.rpyc", "good.rpyc"], recordings, threading.Event(),
-        monkeypatch, behavior=behavior,
+        tmp_path,
+        ["bad.rpyc", "good.rpyc"],
+        recordings,
+        threading.Event(),
+        monkeypatch,
+        behavior=behavior,
     )
     task.run()
 
@@ -122,8 +137,12 @@ def test_decompile_worker_exception_counts_failure_and_continues(tmp_path, monke
         return ToolResult(returncode=0)
 
     task, _calls = make_decompile_task(
-        tmp_path, ["x.rpyc", "y.rpyc"], recordings, threading.Event(),
-        monkeypatch, behavior=behavior,
+        tmp_path,
+        ["x.rpyc", "y.rpyc"],
+        recordings,
+        threading.Event(),
+        monkeypatch,
+        behavior=behavior,
     )
     task.run()
 
@@ -141,7 +160,12 @@ def test_stop_before_run_yields_cancelled(tmp_path, monkeypatch):
         raise AssertionError("取消后不应调用工具")
 
     task, _calls = make_decompile_task(
-        tmp_path, ["a.rpyc"], recordings, stop, monkeypatch, behavior=behavior,
+        tmp_path,
+        ["a.rpyc"],
+        recordings,
+        stop,
+        monkeypatch,
+        behavior=behavior,
     )
     task.run()
 
@@ -168,7 +192,10 @@ def test_orchestration_exception_yields_error(tmp_path):
         raise RuntimeError("回调爆炸")
 
     task = DecompileTask(
-        ["a.rpyc"], tmp_path, tmp_path / "game", Path("unrpyc.exe"),
+        ["a.rpyc"],
+        tmp_path,
+        tmp_path / "game",
+        Path("unrpyc.exe"),
         stop_event=stop,
         on_ready=bad_ready,
         on_progress=lambda d, f, s: recordings["progress"].append((d, f, s)),
@@ -196,7 +223,9 @@ def test_extract_mapping_and_callbacks(tmp_path, monkeypatch):
 
     monkeypatch.setattr(et, "extract_rpa", fake_extract)
     task = ExtractTask(
-        ["achieve.rpa", "folder/ep1_0.rpa"], tmp_path, Path("rpaextract.exe"),
+        ["achieve.rpa", "folder/ep1_0.rpa"],
+        tmp_path,
+        Path("rpaextract.exe"),
         stop_event=stop,
         on_ready=lambda total: recordings["ready"].append(total),
         on_progress=lambda done, failed, skipped: recordings["progress"].append(
@@ -229,7 +258,9 @@ def test_extract_different_archives_isolated_dirs(tmp_path, monkeypatch):
 
     monkeypatch.setattr(et, "extract_rpa", fake_extract)
     task = ExtractTask(
-        ["ep1.rpa", "ep2.rpa"], tmp_path, Path("rpaextract.exe"),
+        ["ep1.rpa", "ep2.rpa"],
+        tmp_path,
+        Path("rpaextract.exe"),
         stop_event=stop,
         on_ready=lambda total: recordings["ready"].append(total),
         on_progress=lambda done, failed, skipped: recordings["progress"].append(

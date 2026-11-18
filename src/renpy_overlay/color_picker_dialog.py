@@ -47,10 +47,22 @@ AREA_H = 240
 BAR_W = 30  # 明度竖条宽度
 
 BASIC_COLORS = [
-    "#000000", "#808080", "#800000", "#808000",
-    "#008000", "#008080", "#000080", "#800080",
-    "#ffffff", "#c0c0c0", "#ff0000", "#ffff00",
-    "#00ff00", "#00ffff", "#0000ff", "#ff00ff",
+    "#000000",
+    "#808080",
+    "#800000",
+    "#808000",
+    "#008000",
+    "#008080",
+    "#000080",
+    "#800080",
+    "#ffffff",
+    "#c0c0c0",
+    "#ff0000",
+    "#ffff00",
+    "#00ff00",
+    "#00ffff",
+    "#0000ff",
+    "#ff00ff",
 ]
 
 
@@ -94,10 +106,7 @@ def is_valid_hex_color(text) -> bool:
     注意与 :func:`from_hex`（对话框输入解析，宽容无 # 前缀）区分：
     配置值判定必须同源正则，避免双口径。
     """
-    return (
-        isinstance(text, str)
-        and config.COLOR_HEX_PATTERN.match(text.strip() or "") is not None
-    )
+    return isinstance(text, str) and config.COLOR_HEX_PATTERN.match(text.strip() or "") is not None
 
 
 def normalize_hex_color(text) -> str:
@@ -283,9 +292,7 @@ class ColorPickerDialog(QDialog):
             button.setFixedSize(36, 22)
             button.setStyleSheet(f"background: {color};")
             button.setToolTip(color)
-            button.clicked.connect(
-                lambda _checked=False, c=color: self._apply_hex_text(c)
-            )
+            button.clicked.connect(lambda _checked=False, c=color: self._apply_hex_text(c))
             palette_grid.addWidget(button, i // 8, i % 8)
 
         buttons = QDialogButtonBox(

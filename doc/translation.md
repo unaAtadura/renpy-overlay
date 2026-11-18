@@ -7,6 +7,7 @@
 只依赖标准库 `urllib`，不含线程 / GUI 逻辑——请求由调用方在后台线程执行，便于离线单测（本地 HTTP 桩）。
 
 - 默认常量：`DEFAULT_BASE_URL = "http://127.0.0.1:1234"`（LM Studio）、`DEFAULT_TIMEOUT = 20.0`（config 层另有更宽松的 `api_timeout` 默认 30.0）、`DEFAULT_REASONING_EFFORT = "none"`、内置游戏翻译系统提示词（"你是游戏对话翻译器……"）；
+- `system_prompt` 可整体覆盖默认人设（空串合法 = 不附加 system 消息）；改为外文即得到该外文参考译文。非默认人设会改变翻译缓存指纹（见 §2），避免切换目标语言后仍命中旧中文译文；
 - `_api_url(base, path)`：拼接 `/v1/chat/completions`、`/v1/models`；基址已以 `/v1` 结尾时**不重复追加**（否则阿里云 compatible-mode 等网关拼出 `/v1/v1/...` 返回空体 404，实测）；
 - `_chat_payload`（流式与非流式共用）：`messages = [system?] + [user]`、`temperature: 0.2`、`stream`；**思考模式三方方言**一并声明同一语义——`enable_thinking`（Qwen Cloud / DashScope 顶层字段）、`chat_template_kwargs.enable_thinking`（vLLM / SGLang）、`reasoning_effort`（LM Studio 等本地服务忽略前两者，实测需同时声明 `"none"` 才能真正关闭思考；关闭后单条翻译约 0.5s，开启思考 30s+）。配置 `reasoning_effort` 为空串则不发送该字段；
 - `first_model()`：`model` 配置为空时 `GET /v1/models` 取第一个已加载模型 id；
@@ -17,10 +18,12 @@ API 三链路（文本 / 视觉 / 非实时 ASR）共用上述基座；实时 AS
 
 ## 2. 内存缓存（translation_cache.py）
 
-- **键**：`hash_original(text) = sha256(utf8)[:32]`（前 128 位、32 个十六进制字符）。跨进程跨运行稳定——不用内置 `hash()`（带随机化盐，重启即变）；与 SQLite 存储共用同一哈希函数，两级一一对应；
+- **键**：`hash_original(text, profile="")`。默认 profile 为空串时退化为 `sha256(utf8)[:32]`（与历史完全一致，旧库继续命中）；非空时摘要 `profile + "\x00" + text`——`profile = translation_profile_id(system_prompt, DEFAULT_SYSTEM_PROMPT)`，默认提示词返回空串、自定义返回 8 位指纹。跨进程跨运行稳定——不用内置 `hash()`（带随机化盐，重启即变）；与 SQLite 存储共用同一哈希函数，两级一一对应；
+- **profile 切换**：`TranslationCache.set_hash_func()` 会清空内存缓存；`TranslationStore.set_hash_func()` 只换口径、保留旧行（切回默认提示词后旧译文仍可命中；两个 profile 的条目按 `(hash, original)` 共存，历史窗口可能出现同原文多条）；宿主在热重载时检测 `system_prompt` 指纹变化并调用两者，预构建 `open_store` 亦注入同一 `make_hash_func`；
 - **分桶**：`_buckets: 哈希 → [(原文, 译文), ...]`。同一哈希下多条不同原文的记录共存，查询时桶内逐一精确比对原文，绝不返回其他原文的译文；同哈希同原文 = 覆盖译文并**刷新淘汰顺序**；
 - **容量计量与淘汰**：`_order: OrderedDict[(哈希, 原文) → 记录字节数]` 全局索引；总占用 = 全部记录的哈希+原文+译文 UTF-8 字节之和；超限按**记录**粒度从队首 FIFO 淘汰（不整桶淘汰）；单条自身超限拒绝写入（记 WARNING，不影响译文上屏）；
-- 上限来自 `config.json`：宿主构造 `TranslationCache(max_bytes=app_config.translation_cache_size_kb * 1024)`（默认 2048KB；模块常量 `MAX_CACHE_BYTES = 256KB` 仅为缺省参数）；
+- 上限来自 `config.json`：宿主构造 `TranslationCache(max_bytes=app_config.translation_cache_size_kb * 1024, hash_func=make_hash_func(profile))`（默认 512KB；模块常量 `MAX_CACHE_BYTES = 256KB` 仅为缺省参数）；
+- **「定位翻译位置」**（`history_flow._locate_last_translation`）使用与 store 相同的 `self._profile_hash`，自定义提示词下定位仍能命中；
 - **线程约束**：只在 Qt 主线程读写；后台翻译线程把原文随结果回传主线程后再 `put`；
 - `choice_translation_text(items)`：分支选项的翻译/缓存键——编号逐行拼接 `1. 选项一\n2. 选项二`（与正文编号列表一致；保留序号让译文与选项一一对应；回退重放与存档载入可命中缓存）。原居 stream_window，为让预构建包无 Qt 依赖复用而迁入，stream_window 保留 re-export。
 

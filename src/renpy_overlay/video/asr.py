@@ -39,8 +39,7 @@ __all__ = [
 
 #: 转写指令：只输出语音文本本身（需求：识别结果直接上屏）
 DEFAULT_INSTRUCTION = (
-    "请把这段音频中的语音内容逐字转写为文本。"
-    "只输出转写文本本身，不要解释，不要引号。"
+    "请把这段音频中的语音内容逐字转写为文本。只输出转写文本本身，不要解释，不要引号。"
 )
 
 
@@ -137,15 +136,11 @@ def recognize_audio(
         len(wav_bytes),
         "专用 ASR 形态" if dedicated else "通用多模态形态",
     )
-    data = _request_json(
-        _api_url(base_url, "/chat/completions"), payload, timeout, api_key
-    )
+    data = _request_json(_api_url(base_url, "/chat/completions"), payload, timeout, api_key)
     try:
         content = data["choices"][0]["message"]["content"]
     except (KeyError, IndexError, TypeError) as exc:
-        raise TranslationError(
-            f"响应缺少 choices[0].message.content：{str(data)[:200]}"
-        ) from exc
+        raise TranslationError(f"响应缺少 choices[0].message.content：{str(data)[:200]}") from exc
     result = str(content or "").strip()
     if not result:
         raise TranslationError("模型返回了空转写文本")

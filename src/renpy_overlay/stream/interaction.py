@@ -63,9 +63,7 @@ class MouseInteractionMixin:
         if not self._locked:
             local = event.position().toPoint()
             edge = edge_at(local.x(), local.y(), window.width(), window.height())
-            edge = window_resize_edge(
-                edge, "title" if window is self._title_window else "body"
-            )
+            edge = window_resize_edge(edge, "title" if window is self._title_window else "body")
             if edge is not None:
                 # 拉伸激活：置 _dragging 短路跟随循环（200ms tick 会按配置
                 # 尺寸重摆两窗，会把拉伸结果覆盖）。
@@ -185,9 +183,7 @@ class MouseInteractionMixin:
             if not self._locked:
                 local = event.position().toPoint()
                 edge = edge_at(local.x(), local.y(), window.width(), window.height())
-                edge = window_resize_edge(
-                    edge, "title" if window is self._title_window else "body"
-                )
+                edge = window_resize_edge(edge, "title" if window is self._title_window else "body")
                 window.setCursor(CURSOR_BY_EDGE.get(edge, Qt.CursorShape.ArrowCursor))
                 window.set_hover_highlight(edge)
                 state = (window is self._title_window, edge)

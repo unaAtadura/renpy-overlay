@@ -30,8 +30,10 @@
 
 - 请求体：OpenAI 多模态 `image_url`（`data:image/jpeg;base64,...`）+ `text` 指令，非流式，`temperature 0.2`；思考模式三方方言与文本翻译同一套（见 [translation.md](translation.md) §1）；
 - 独立三键配置：`api_base_url_vision` / `model_vision` / `api_key_vision`（空值回退主链路 / 自动发现，见 [config.md](config.md)）；
-- `translate_image`：指令 `DEFAULT_SCREENSHOT_PROMPT`（"把图片中的全部文字翻译成简体中文。只输出中文译文本身……"）——刻意**不提"保持原始格式/顺序"**（实测 qwen3.5-vl 会被这句带偏，只输出识别不翻译）；
-- **结果校验与强化重试**（`translate_image_verified`）：`looks_untranslated` 纯函数按非空白字符中 CJK 占比 < 0.25 判定"疑似未翻译"；未通过则用 `RETRY_SCREENSHOT_PROMPT` 强化指令重试一次（重试结果无论是否通过都返回并记 WARNING；同一请求最多两次 API 调用；`abort_check` 返回 True 时放弃重试）；
+- `translate_image`：指令默认 `DEFAULT_SCREENSHOT_PROMPT`（"把图片中的全部文字翻译成简体中文。只输出中文译文本身……"）——刻意**不提"保持原始格式/顺序"**（实测 qwen3.5-vl 会被这句带偏，只输出识别不翻译）；该文案可由 `screenshot_prompt` 覆盖（空/空白回退默认），手动与遥控两条链路共用 `_vision_prompt_options()` 取参；
+- **结果校验与强化重试**（`translate_image_verified`）：`looks_untranslated` 纯函数按非空白字符中 CJK 占比 < 0.25 判定"疑似未翻译"；未通过则用 `screenshot_retry_prompt`（默认 `RETRY_SCREENSHOT_PROMPT`）强化指令重试一次（重试结果无论是否通过都返回并记 WARNING；同一请求最多两次 API 调用；`abort_check` 返回 True 时放弃重试）；
+- **目标语言非中文**：静态阈值必然误判，需把 `screenshot_verify_translation` 置 `false`（`translate_image_verified(verify=False)` 直接返回首轮结果，单次请求、无重试 WARNING）；
+- **缓存失效**：遥控器自动化缓存（内存 + `screenshot.db` 签名缓存）按画面签名命中，不含提示词维度——提示词指纹变化时由宿主清空重建（`overlay_meta` 表记录 `screenshot_profile`，首次运行只记录不清空）；
 - `recognize_image`：平级独立链路，只识别返回图中文字原文（`DEFAULT_OCR_PROMPT`），供 AI 对话 OCR 等复用。
 
 ## 5. 截图翻译流程（stream/screenshot_flow.py 宿主侧）
@@ -61,7 +63,7 @@ AI 对话 OCR 复用同一套隐藏-截屏-恢复时序（见 [ai-chat.md](ai-ch
 ## 8. 遥控截图（remote_screenshot.py / remote_screenshot_window.py）
 
 - 配置 `remote_screenshot_enable`（默认开）——**快捷键模式的附属功能**：进入快捷键模式时生成两个可独立拖动的小圆形悬浮窗：
-  - 窗口 A（触发器）：无边框纯色半透明粉圆 `#F7A8B8`，直径 `remote_screenshot_diameterA`（默认 100，最小 20）；
+  - 窗口 A（触发器）：无边框纯色半透明粉圆 `#F7A8B8`，直径 `remote_screenshot_diameterA`（默认 50，最小 20）；
   - 窗口 B（瞄准器）：同色边框 + 黑色半透明蒙版的圆形，直径 `remote_screenshot_diameterB`；
 - **装填**：把 B 拖到已双击锁定的截图区域上——B 变正方形（边长 = 直径、中心点重合，几何尺寸不变）且边框色变为该区域窗口颜色；拖到未锁定区域不变形并忽略触发；与多个锁定区域相交时**第一个进入的驻留生效**，离开后恢复圆形；
 - 单击窗口 A = 对装填区域发起截图翻译（复用 §5 流程：互斥、隐藏时序、提示规则一致）；退出快捷键模式即销毁 A/B；

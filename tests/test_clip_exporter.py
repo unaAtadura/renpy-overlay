@@ -28,11 +28,14 @@ GOP_MS = 1_000  # 受控 GOP：每 30 帧（1s）一个 IDR
 
 
 def _make_video(tmp_path, *, gop=False, seconds=SECONDS) -> str:
-    """合成 6s / 30fps / 64x64 / 无音频 h264 视频。
+    """合成 6s / 30fps / 64x64 / 无音频 h264 视频（帧间亮度渐变）。
 
-    ``gop=True`` 时锁定关键帧间隔（gop_size=30 → 实测 KF 落在
-    0/967/1967...ms，x264 在 gop_size 前一帧放 IDR），供三明治切割的
-    结构断言。
+    ``gop=True`` 时锁定关键帧间隔（gop_size=30 → KF 落在
+    0/1000/2000...ms），供三明治切割的结构断言。
+
+    渐变内容是确定性的前提：纯黑静态帧在 x264 scenecut 判定边缘，
+    IDR 插入受编码线程时序影响而漂移（实测 KF 在 967/1266/1300 间
+    跳变，吸附断言期望值随之漂移——既有 flaky 根因）。
     """
     path = tmp_path / ("src_gop.mp4" if gop else "src.mp4")
     container = av.open(str(path), "w")
@@ -42,8 +45,14 @@ def _make_video(tmp_path, *, gop=False, seconds=SECONDS) -> str:
     stream.pix_fmt = "yuv420p"
     if gop:
         stream.gop_size = RATE  # 标准属性映射 x264 keyint（options 传参实测不生效）
-    for _ in range(RATE * seconds):
+    y_plane = 64 * 64
+    for i in range(RATE * seconds):
         frame = av.VideoFrame(64, 64, "yuv420p")
+        data = bytearray(y_plane)  # Y 平面亮度逐帧渐变（内容非静态）
+        value = min(250, i * 2)
+        for p in range(y_plane):
+            data[p] = value
+        frame.planes[0].update(bytes(data))
         for packet in stream.encode(frame):
             container.mux(packet)
     for packet in stream.encode(None):
@@ -156,9 +165,7 @@ class TestPassthrough:
 
         with av.open(video) as c:
             src_ms = int(c.duration / 1000)
-        estimate, _ = estimate_export_size(
-            [TrackClip(1, video, 0, src_ms, 0)]
-        )
+        estimate, _ = estimate_export_size([TrackClip(1, video, 0, src_ms, 0)])
         assert estimate is not None
         assert estimate.bytes_estimate == os.path.getsize(video)
         assert "直通复制" in estimate.method
@@ -214,9 +221,7 @@ class TestSandwichPlan:
     KF = [0, 1_000, 2_000, 3_000, 4_000, 5_000]
 
     def test_cut_in_middle(self):
-        plans = _build_cut_plan(
-            [TrackClip(1, "s.mp4", 500, 2_500, 0)], self.KF
-        )
+        plans = _build_cut_plan([TrackClip(1, "s.mp4", 500, 2_500, 0)], self.KF)
         assert [(p.kind, p.src_start_ms, p.src_end_ms, p.timeline_start_ms) for p in plans] == [
             ("encode", 500, 1_000, 0),
             ("copy", 1_000, 2_000, 500),
@@ -224,31 +229,23 @@ class TestSandwichPlan:
         ]
 
     def test_exact_keyframe_boundaries_all_copy(self):
-        plans = _build_cut_plan(
-            [TrackClip(1, "s.mp4", 1_000, 2_000, 0)], self.KF
-        )
+        plans = _build_cut_plan([TrackClip(1, "s.mp4", 1_000, 2_000, 0)], self.KF)
         assert [(p.kind, p.src_start_ms, p.src_end_ms) for p in plans] == [
             ("copy", 1_000, 2_000),
         ]
 
     def test_shorter_than_gop_degrades_to_encode(self):
-        plans = _build_cut_plan(
-            [TrackClip(1, "s.mp4", 400, 600, 0)], self.KF
-        )
+        plans = _build_cut_plan([TrackClip(1, "s.mp4", 400, 600, 0)], self.KF)
         assert [(p.kind, p.src_start_ms, p.src_end_ms) for p in plans] == [
             ("encode", 400, 600),
         ]
 
     def test_timeline_offset_accumulates(self):
-        plans = _build_cut_plan(
-            [TrackClip(1, "s.mp4", 500, 2_500, 100)], self.KF
-        )
+        plans = _build_cut_plan([TrackClip(1, "s.mp4", 500, 2_500, 100)], self.KF)
         assert [p.timeline_start_ms for p in plans] == [100, 600, 1_600]
 
     def test_no_keyframes_degrades_to_encode(self):
-        plans = _build_cut_plan(
-            [TrackClip(1, "s.mp4", 500, 2_500, 0)], []
-        )
+        plans = _build_cut_plan([TrackClip(1, "s.mp4", 500, 2_500, 0)], [])
         assert [(p.kind, p.src_start_ms, p.src_end_ms) for p in plans] == [
             ("encode", 500, 2_500),
         ]
@@ -342,9 +339,7 @@ class TestSnapMode:
             a_tb = float(a[0].time_base)
             for packet in c.demux(a[0]):
                 if packet.pts is not None:
-                    last_a_ms = max(
-                        last_a_ms, packet.pts * a_tb * 1000
-                    )
+                    last_a_ms = max(last_a_ms, packet.pts * a_tb * 1000)
             assert abs(last_a_ms - expected_video_s * 1000) < 250
 
     def test_snap_start_snaps_to_floor_when_closer(self, gop_video, tmp_path):
@@ -452,9 +447,7 @@ class TestExportProgressCallback:
         assert total > 0
         assert dones == sorted(dones)  # 单调递增
         assert dones[-1] >= total * 0.9  # 帧裁剪/关键帧提前量容差
-        assert any(
-            "已完成片段" in note or "区块完成" in note for _, _, note in seen
-        )
+        assert any("已完成片段" in note or "区块完成" in note for _, _, note in seen)
 
     def test_progress_exception_not_fatal(self, video, tmp_path):
         """进度回调抛异常 → 导出不中断、文件正常产出（需求 4）。"""
@@ -480,3 +473,114 @@ class TestExportNaming:
         assert default_export_path("a.mkv").name == "anew.mp4"
         assert default_export_path("b.wmv").name == "bnew.mp4"
         assert default_export_path("c.avi").name == "cnew.mp4"
+
+
+def _make_av_media(tmp_path, *, seconds=SECONDS, rate=RATE, gop=False) -> str:
+    """合成带音频的 mp4（48kHz 立体声静音 AAC；音视频按时间交错 mux）。
+
+    良序源（首个音频包紧随首视频包）模拟正常素材；产物交错断言的
+    基准（若合成器自身交错劣化，断言失去意义——故写入时逐帧同步
+    mux 两流）。``gop=True`` 时锁定关键帧间隔（同 _make_video）。
+    """
+    path = tmp_path / ("src_av_gop.mp4" if gop else "src_av.mp4")
+    container = av.open(str(path), "w")
+    v = container.add_stream("libx264", rate=rate)
+    v.width = 64
+    v.height = 64
+    v.pix_fmt = "yuv420p"
+    if gop:
+        v.gop_size = int(float(rate))  # 帧粒度 keyint（Fraction rate 下向上取）
+    a = container.add_stream("aac", rate=48_000)
+    a.layout = "stereo"
+    samples_per_frame = 48_000 // rate  # 1600 @ 30fps；2002 @ 23.976fps
+    total_frames = int(rate * seconds)
+    for _ in range(total_frames):
+        for packet in v.encode(av.VideoFrame(64, 64, "yuv420p")):
+            container.mux(packet)
+        frame = av.AudioFrame(format="fltp", layout="stereo", samples=samples_per_frame)
+        frame.sample_rate = 48_000
+        for plane in frame.planes:
+            plane.update(bytes(4 * samples_per_frame))  # fltp 静音
+        for packet in a.encode(frame):
+            container.mux(packet)
+    for packet in v.encode(None):
+        container.mux(packet)
+    for packet in a.encode(None):
+        container.mux(packet)
+    container.close()
+    return str(path)
+
+
+def _first_audio_packet_index(path, limit=400) -> int:
+    """产物 demux 序中首个音频包位置（-1 = 前 limit 包内无音频）。"""
+    with av.open(str(path)) as c:
+        for i, packet in enumerate(c.demux()):
+            if i >= limit:
+                break
+            if packet.stream.type == "audio" and packet.pts is not None:
+                return i
+    return -1
+
+
+class TestInterleavedMux:
+    """音视频归并 mux 回归：产物包交错不得出现纯视频前置。
+
+    缺陷背景（实测 new.mp4）：重编码路径按「先全部视频后全部音频」
+    分阶段 mux，ffmpeg 交错缓冲被视频流独占，产物首音频包落在第 26
+    包（≈1.1s）——播放器 demux 音频滞后越过预填充余量 → 起播断供 →
+    音频时钟基准重跳 → 渲染弃帧风暴（画面冻结、音频周期性断续）。
+    """
+
+    LIMIT = 8  # 首音频包允许的最大包序（归并后应在时间零点附近）
+
+    def test_reencode_interleaves(self, tmp_path):
+        src = _make_av_media(tmp_path)
+        out = tmp_path / "out.mp4"
+        export_clips([TrackClip(1, src, 2_000, 4_000, 0)], out)
+        idx = _first_audio_packet_index(out)
+        assert 0 < idx <= self.LIMIT, f"首音频包位置 {idx}（>={self.LIMIT} 即交错劣化）"
+        with av.open(str(out)) as c:
+            audio = c.streams.audio
+            assert audio, "导出产物丢失音频流"
+            assert c.duration is not None
+
+    def test_reencode_full_file_interleave_ntsc_rate(self, tmp_path):
+        """23.976fps 源全文件交错回归（时基错位缺陷）。
+
+        缺陷背景（实测 new-crf18.mp4）：归并键用输出流 time_base，
+        header 写出前未定稿回退 1/30，而重编码帧时基是 1/23.976——
+        键整体偏小 ~25%，音视频在归并中系统性错位，muxer 纠错后产物
+        仍从 ~42s 起残留 1124 个包的交错断裂（滞后最大 1229ms），
+        播放到该区间即断供 → 时钟重跳 → 弃帧停滞。修复后归并键按
+        每包自带 time_base 换算，全文件滞后应恒在帧级水平。
+
+        23.976fps 是触发器：30fps 下 fallback 1/30 恰好正确，缺陷
+        不可见（既有合成媒体未覆盖的原因）。
+        """
+        from fractions import Fraction
+
+        rate = Fraction(24_000, 1_001)  # 23.976
+        src = _make_av_media(tmp_path, rate=rate)
+        out = tmp_path / "out_ntsc.mp4"
+        export_clips([TrackClip(1, src, 2_000, 4_000, 0)], out)
+        with av.open(str(out)) as c:
+            last_a = None
+            worst = 0.0
+            for packet in c.demux():
+                if packet.pts is None:
+                    continue
+                ms = packet.pts * float(packet.stream.time_base) * 1000
+                if packet.stream.type == "audio":
+                    last_a = ms
+                elif last_a is not None:
+                    worst = max(worst, abs(ms - last_a))
+        assert worst <= 500, f"全文件音视最大滞后 {worst:.0f}ms（>500ms 即归并时基错位复发）"
+
+    def test_snap_interleaves(self, tmp_path):
+        src = _make_av_media(tmp_path, gop=True)
+        out = tmp_path / "out.mp4"
+        export_clips([TrackClip(1, src, 0, 3_000, 0)], out, mode="snap")
+        idx = _first_audio_packet_index(out)
+        assert 0 < idx <= self.LIMIT, f"首音频包位置 {idx}（>={self.LIMIT} 即交错劣化）"
+        with av.open(str(out)) as c:
+            assert c.streams.audio, "导出产物丢失音频流"

@@ -141,9 +141,7 @@ class TestReplaceAndClear:
         from renpy_overlay.video.clip.editing.interfaces import ClipSegment
 
         marker.mark(9_000)  # 制造挂起
-        marker.replace_all(
-            [ClipSegment(5_000, 6_000), ClipSegment(1_000, 2_000)]
-        )
+        marker.replace_all([ClipSegment(5_000, 6_000), ClipSegment(1_000, 2_000)])
         assert segs(marker) == [(1_000, 2_000), (5_000, 6_000)]
         assert marker.pending_start() is None
 

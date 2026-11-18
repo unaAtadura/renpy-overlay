@@ -231,9 +231,7 @@ def test_api_url_appends_v1_once():
 def test_translate_text_with_v1_suffixed_base(stub_server):
     # 基址自带 /v1：请求路径不重复追加，往返正常
     base, received = stub_server
-    result = translator.translate_text(
-        "hi", base_url=f"{base}/v1", timeout=5, model="m"
-    )
+    result = translator.translate_text("hi", base_url=f"{base}/v1", timeout=5, model="m")
     assert result == "你好，世界"
     assert received[0]["path"] == "/v1/chat/completions"
 

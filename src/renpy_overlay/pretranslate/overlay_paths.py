@@ -56,9 +56,7 @@ def list_relative(root: Path, suffix: str) -> list[str]:
     if not base.is_dir():
         return []
     return sorted(
-        path.relative_to(base).as_posix()
-        for path in base.rglob(f"*{suffix}")
-        if path.is_file()
+        path.relative_to(base).as_posix() for path in base.rglob(f"*{suffix}") if path.is_file()
     )
 
 

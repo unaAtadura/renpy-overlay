@@ -4,8 +4,14 @@ from __future__ import annotations
 
 import sqlite3
 
-from renpy_overlay.translation_cache import choice_translation_text, hash_original
+from renpy_overlay.translation_cache import (
+    choice_translation_text,
+    hash_original,
+    make_hash_func,
+    translation_profile_id,
+)
 from renpy_overlay.translation_store import CACHE_DIR_NAME, DB_FILENAME, open_store
+from renpy_overlay.translator import DEFAULT_SYSTEM_PROMPT
 
 
 def test_open_creates_dir_and_db(tmp_path):
@@ -31,6 +37,35 @@ def test_put_get_roundtrip_and_persistence(tmp_path):
         assert reopened.get("Hello") == "你好", "重启后数据库记录应保留"
     finally:
         reopened.close()
+
+
+def test_set_hash_func_keeps_old_rows_and_switches_keys(tmp_path):
+    """profile 变更：新键写入新行，旧 profile 的历史条目保留（切回仍可命中）。"""
+    store = open_store(tmp_path)
+    try:
+        store.put("Hello", "你好")
+        store.set_hash_func(make_hash_func("p1"))
+        assert store.get("Hello") is None  # 旧键不再命中
+        store.put("Hello", "Hello-en")
+        assert store.get("Hello") == "Hello-en"
+        store.set_hash_func(hash_original)
+        assert store.get("Hello") == "你好"  # 默认 profile 的旧条目仍在
+        assert store.count() == 2  # 两个 profile 共存
+    finally:
+        store.close()
+
+
+def test_prebuild_and_runtime_share_profile_keys(tmp_path):
+    """预构建与运行时注入同一 profile 哈希：写入后可直接互命中。"""
+    profile = translation_profile_id("CUSTOM PROMPT", DEFAULT_SYSTEM_PROMPT)
+    writer = open_store(tmp_path, hash_func=make_hash_func(profile))
+    writer.put("Hello", "Hello-en")
+    writer.close()
+    reader = open_store(tmp_path, hash_func=make_hash_func(profile))
+    try:
+        assert reader.get("Hello") == "Hello-en"
+    finally:
+        reader.close()
 
 
 def test_put_overwrites_same_original(tmp_path):

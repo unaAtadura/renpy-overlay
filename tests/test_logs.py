@@ -47,9 +47,7 @@ def _handler_levels(root: logging.Logger) -> tuple[int, int]:
     return stream[0].level, file_handlers[0].level
 
 
-def test_default_console_level_is_info_and_filters_debug(
-    fresh_logging, capsys, tmp_path
-):
+def test_default_console_level_is_info_and_filters_debug(fresh_logging, capsys, tmp_path):
     """默认级别（INFO）下控制台不输出 DEBUG（缺陷排查结论的防回归）。"""
     logs.setup_logging(level="INFO", log_dir=tmp_path)
     log = logs.get_logger("probe")

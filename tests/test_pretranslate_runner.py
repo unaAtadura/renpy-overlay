@@ -292,7 +292,10 @@ def test_circuit_break_terminates_round(tmp_path, monkeypatch):
     store = FakeStore()
     recordings: dict[str, list] = {"counting": [], "ready": [], "progress": [], "finished": []}
     task, _stop = make_task(
-        tmp_path, [rel], store, make_options(circuit_break_threshold=3, max_concurrency=1),
+        tmp_path,
+        [rel],
+        store,
+        make_options(circuit_break_threshold=3, max_concurrency=1),
         recordings,
     )
 
@@ -399,8 +402,10 @@ def test_dynamic_concurrency_uses_limiter(tmp_path, monkeypatch):
     store = FakeStore()
     recordings: dict[str, list] = {"counting": [], "ready": [], "progress": [], "finished": []}
     task, _stop = make_task(
-        tmp_path, [rel], store, make_options(max_concurrency=2, initial_concurrency=1,
-                                             increase_after=2),
+        tmp_path,
+        [rel],
+        store,
+        make_options(max_concurrency=2, initial_concurrency=1, increase_after=2),
         recordings,
     )
     monkeypatch.setattr(
@@ -419,9 +424,7 @@ def test_worker_returns_failure_on_empty_translation(tmp_path, monkeypatch):
     store = FakeStore()
     recordings: dict[str, list] = {"counting": [], "ready": [], "progress": [], "finished": []}
     task, _stop = make_task(tmp_path, [rel], store, make_options(), recordings)
-    monkeypatch.setattr(
-        translator, "translate_text", lambda text, **kwargs: "   ", raising=True
-    )
+    monkeypatch.setattr(translator, "translate_text", lambda text, **kwargs: "   ", raising=True)
     task.run()
     assert recordings["progress"] == [(0, 1, 1)]
     assert store.put_calls == []

@@ -9,6 +9,7 @@ OpenAI 兼容 `chat/completions` + `input_audio`（**qwen-omni 等全模态 chat
 - **三键回退链** `resolve_asr_options`：`api_base_url_asr`/`model_asr`/`api_key_asr` 空值分别回退主链路 `api_base_url`/`model`/`api_key`（与 vision 同构）；**无备选模型自动发现**（留空即直接用主链路模型）；
 - **音频载荷** `audio_content`：wav 字节 → `input_audio` 段，`data` 必须用 **Data URL**（`data:audio/wav;base64,...`）而非纯 base64——DashScope compatible-mode 把 data 当音频 URL 解析，纯 base64 会被判 "The provided URL does not appear to be valid"（HTTP 400 实测）；
 - **专用 ASR 模型形态** `is_dedicated_asr_model`：模型名含 "asr"（不区分大小写，如 qwen3-asr-flash / qwen-audio-3.x-asr-flash）时，只发**单条 user 消息且 content 仅含 input_audio 段**——text 指令段与思考方言字段会被其判 "The dedicated task `asr` does not support this input"（HTTP 400 实测）；通用全模态模型则按标准多模态形态附指令文本（`DEFAULT_INSTRUCTION`："请把这段音频中的语音内容逐字转写为文本……"）与 `temperature: 0`；
+- **提示词固定**：转写指令为模块常量 `DEFAULT_INSTRUCTION`，**无配置键**（转写不锁定目标语言；专用 ASR 模型根本不发文本段）；可配置的是 ASR 三键（链路/模型/密钥）；
 - 音频来源：`av_media.extract_wav` 截取视频音轨为 **16k 单声道 s16le** wav（约 32KB/s，见 [video.md](video.md) §4）；
 - 成功结果写入 asr.db（字幕制作场景**不落库**——落库的是"语音识别历史"功能的独立识别条目）。
 

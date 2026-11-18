@@ -158,7 +158,9 @@ class SdlAudioOutput:
         self._paused = True
         logger.info(
             "SDL 音频设备就绪：%dHz/%dch/s16（块 %d 样本 ≈ %.1fms）",
-            self.rate, self.channels, self.samples,
+            self.rate,
+            self.channels,
+            self.samples,
             self.samples / self.rate * 1000.0,
         )
 
@@ -220,9 +222,7 @@ class SdlAudioOutput:
                 # 本块首样本）。正常音频边界差值小；接近满幅的跳变即为
                 # 听感咔嗒
                 if self._stats is not None:
-                    samples = ctypes.cast(
-                        stream, ctypes.POINTER(ctypes.c_int16)
-                    )
+                    samples = ctypes.cast(stream, ctypes.POINTER(ctypes.c_int16))
                     first = samples[0]
                     self._prev_last = samples[length // 2 - 1]
                     prev = self._prev_last_first

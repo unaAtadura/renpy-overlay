@@ -48,19 +48,69 @@ class SourceText:
 #: 这些关键字开头的行不是 say（流程 / 数据 / screen language 语句等）
 _NON_SAY_PREFIX = frozenset(
     {
-        "add", "bar", "button", "call", "caption", "default", "define", "drag",
-        "draggroup", "elif", "else", "expression", "fixed", "for", "frame", "grid",
-        "hide", "hbox", "hotbar", "hotspot", "if", "image", "imagemap", "imagebutton",
-        "init", "jump", "key", "label", "mousearea", "nearrect", "new", "null", "old",
-        "pause", "play", "python", "queue", "return", "scene", "screen", "set",
-        "show", "side", "stop", "style", "text", "textbutton", "timer", "transform",
-        "translate", "transclude", "use", "vbox", "viewport", "voice", "while",
-        "window", "with",
+        "add",
+        "bar",
+        "button",
+        "call",
+        "caption",
+        "default",
+        "define",
+        "drag",
+        "draggroup",
+        "elif",
+        "else",
+        "expression",
+        "fixed",
+        "for",
+        "frame",
+        "grid",
+        "hide",
+        "hbox",
+        "hotbar",
+        "hotspot",
+        "if",
+        "image",
+        "imagemap",
+        "imagebutton",
+        "init",
+        "jump",
+        "key",
+        "label",
+        "mousearea",
+        "nearrect",
+        "new",
+        "null",
+        "old",
+        "pause",
+        "play",
+        "python",
+        "queue",
+        "return",
+        "scene",
+        "screen",
+        "set",
+        "show",
+        "side",
+        "stop",
+        "style",
+        "text",
+        "textbutton",
+        "timer",
+        "transform",
+        "translate",
+        "transclude",
+        "use",
+        "vbox",
+        "viewport",
+        "voice",
+        "while",
+        "window",
+        "with",
     }
 )
 
 #: menu 条目：字符串后紧跟 ":"（可选 if 条件），行尾只允许空白或注释
-_MENU_ENTRY_RE = re.compile(r'\s*(?:if\b[^:]*)?\s*:\s*(?:#.*)?$')
+_MENU_ENTRY_RE = re.compile(r"\s*(?:if\b[^:]*)?\s*:\s*(?:#.*)?$")
 _TRANSLATE_STRINGS_RE = re.compile(r"^translate\s+\S+\s+strings\s*:\s*(?:#.*)?$")
 _PYTHON_RE = re.compile(r"^(?:init\s+(?:-\d+\s+)?|screen\s+lang\s+)?python.*:\s*(?:#.*)?$")
 _SAY_PREFIX_RE = re.compile(r"\s*(?:([A-Za-z_]\w*)\s+)?")
@@ -262,9 +312,7 @@ def _rpa_index(archive: Path) -> dict[str, list[tuple[int, int]]]:
         raise ValueError(f"归档索引不是字典：{archive.name}")
     decoded: dict[str, list[tuple[int, int]]] = {}
     for name, entries in index.items():
-        decoded[str(name)] = [
-            (int(offset) ^ key, int(length)) for offset, length in entries
-        ]
+        decoded[str(name)] = [(int(offset) ^ key, int(length)) for offset, length in entries]
     return decoded
 
 

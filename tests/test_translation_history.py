@@ -55,9 +55,7 @@ def test_index_after_delete_keeps_position_or_falls_back():
 
 # ---- 定位（哈希 + 原文）-----------------------------------------------------
 
-_KEYED_ROWS = [
-    (hash_original(original), original, translated) for original, translated in _ROWS
-]
+_KEYED_ROWS = [(hash_original(original), original, translated) for original, translated in _ROWS]
 
 
 def test_locate_row_matches_hash_and_original_exactly():

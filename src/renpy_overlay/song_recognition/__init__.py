@@ -28,9 +28,7 @@ from .recorder import (
 from .store import SongStore, open_store
 
 #: 是否存在至少一个可用的系统音频录制方案
-RECORDER_AVAILABLE = (
-    SOUNDCARD_AVAILABLE or PYAUDIOWPATCH_AVAILABLE or PYAUDIO_AVAILABLE
-)
+RECORDER_AVAILABLE = SOUNDCARD_AVAILABLE or PYAUDIOWPATCH_AVAILABLE or PYAUDIO_AVAILABLE
 
 __all__ = [
     "PYAUDIO_AVAILABLE",

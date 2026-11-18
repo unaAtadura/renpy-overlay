@@ -163,9 +163,7 @@ class ChoiceEffectLog:
                 )
             )
         self._entries.append(
-            ChoiceLogEntry(
-                ts=now, who=str(who or ""), what=str(what or ""), items=clean_items
-            )
+            ChoiceLogEntry(ts=now, who=str(who or ""), what=str(what or ""), items=clean_items)
         )
         self._last_fingerprint = fingerprint
         self._last_ts = now

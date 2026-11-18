@@ -61,9 +61,7 @@ class MouseLockIndicatorWindow(QWidget):
         提示窗放大 DPR 倍并右下偏移（见 logs/renpy_overlay_20260922_211428.log）。
         """
         left, top, right, bottom = (int(value) for value in rect)
-        self.setGeometry(
-            QRect(left, top, max(1, right - left), max(1, bottom - top))
-        )
+        self.setGeometry(QRect(left, top, max(1, right - left), max(1, bottom - top)))
         self.show()
         logger.debug("锁鼠标范围提示窗口已显示（区域 %r）", (left, top, right, bottom))
 

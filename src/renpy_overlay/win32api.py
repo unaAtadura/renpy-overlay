@@ -820,9 +820,7 @@ def send_key_up(vk: int, *, extended: bool = False) -> None:
     item = INPUT(type=INPUT_KEYBOARD)
     item.ki = KEYBDINPUT(0, scan & 0xFFFF, flags, 0, 0)
     try:
-        sent = ctypes.windll.user32.SendInput(
-            1, ctypes.byref(item), ctypes.sizeof(INPUT)
-        )
+        sent = ctypes.windll.user32.SendInput(1, ctypes.byref(item), ctypes.sizeof(INPUT))
     except OSError:  # pragma: no cover
         return
     if sent == 1:

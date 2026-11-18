@@ -3,9 +3,20 @@
 对应目录：`tests/`（70 个测试文件）。运行命令：
 
 ```bash
-uv run pytest          # 单元测试
-uv run ruff check .    # 静态检查
+uv run pytest                    # 单元测试
+uv run ruff check .              # 静态检查
+uv run ruff format --check .     # 格式检查（与 check 一并跑）
+uv run pre-commit run --all-files  # 提交前门禁全量自检（check + format）
 ```
+
+**格式门禁**（2026-11 起）：全仓库已完成 ruff format 基线（224 个
+Python 文件全部洁净），此后以「基线洁净 + 增量门禁」代替人工全量
+format——`.pre-commit-config.yaml` 在提交时自动跑 `ruff check` 与
+`ruff format --check`（激活：`uv run pre-commit install`；payload/
+为 py2.7 兼容注入代码，已在 pyproject `extend-exclude` 与钩子
+exclude 双重排除）。新代码建议在 IDE 开启保存时自动格式化——仅在
+基线已洁净后开启才是安全的（否则会对历史脏文件产生整文件重排）。
+格式化变更不得与功能变更混入同一提交。
 
 ## 1. 测试约定
 
@@ -49,14 +60,14 @@ uv run ruff check .    # 静态检查
 | --- | --- |
 | `test_translator.py` | OpenAI 兼容协议往返、空文本拒绝、协议缺字段报错、服务不可达收敛 `TranslationError`（本地 HTTP 桩） |
 | `test_translator_stream.py` | SSE 桩：逐块产出与顺序、`stream: true` 请求体、生成器惰性、错误路径 |
-| `test_translation_cache.py` | 分桶共存（同哈希多原文）、桶内覆盖与顺序刷新、记录级 FIFO 淘汰（不整桶淘汰）、哈希键稳定性、UTF-8 字节计量、单条超限拒绝 |
-| `test_translation_store.py` | 建库、增量写入、同原文覆盖、同哈希多原文共存、旧版单主键自动迁移、重启持久化、目录不可建降级 |
+| `test_translation_cache.py` | 分桶共存（同哈希多原文）、桶内覆盖与顺序刷新、记录级 FIFO 淘汰（不整桶淘汰）、哈希键稳定性、UTF-8 字节计量、单条超限拒绝；默认 profile 哈希与历史一致、自定义 profile 键不同、`set_hash_func` 切键并清空内存 |
+| `test_translation_store.py` | 建库、增量写入、同原文覆盖、同哈希多原文共存、旧版单主键自动迁移、重启持久化、目录不可建降级；`set_hash_func` 后新键写入、旧 profile 条目保留可切回命中 |
 | `test_translation_history.py` | 历史窗口数据装配 |
 | `test_pretranslate_parser.py` | say 三形态 / menu / tl strings / python 块跳过 / 三引号跨行 / rpa 索引与解包 |
 | `test_pretranslate_cleaning.py` | `clean_text` 与 agent 口径的样本表钉住、`build_choice_key` |
 | `test_concurrency.py` | AIMD 升降级、时延闸门、熔断 |
 | `test_pretranslate_runner.py` | 两阶段流水、重试、熔断收束、取消语义、单条单事务落库 |
-| `test_prebuild_formatting.py` / `test_prebuild_window.py` | 进度文案纯函数、三页签窗口状态机 |
+| `test_prebuild_formatting.py` / `test_prebuild_window.py` | 进度文案纯函数、三页签窗口状态机、热重载替换配置引用 |
 | `test_external_tools.py` / `test_tools_runner.py` / `test_overlay_paths.py` | 子进程执行与超时强杀、反编译/解包任务幂等跳过、unrpa 路径映射 |
 
 ### 截图与视觉（→ [screenshot.md](screenshot.md)）
@@ -65,8 +76,9 @@ uv run ruff check .    # 静态检查
 | --- | --- |
 | `test_screenshot_processing.py` | 宽高比约束（0.10~10.00 白填充）、百分比压缩、≤10w 像素缩略图、JPEG/base64 往返 |
 | `test_screen_capture.py` | 虚拟屏原点与区域裁剪、无效区域拒绝 |
-| `test_screenshot_vision.py` | vision 请求体（image_url base64、思考模式方言）、译文解析、CJK 占比校验与强化重试、错误路径（HTTP 桩） |
-| `test_screenshot_store.py` | screenshot.db 建库/插入/首末时间戳/升序列表/按位读取与降级 |
+| `test_screenshot_vision.py` | vision 请求体（image_url base64、思考模式方言）、译文解析、CJK 占比校验与强化重试、自定义重试指令、`verify=False` 单请求、提示词指纹、错误路径（HTTP 桩） |
+| `test_screenshot_prompt_options.py` | 截图提示词/校验开关经共享 `_vision_prompt_options()` 进入手动与遥控两条链路 |
+| `test_screenshot_store.py` | screenshot.db 建库/插入/首末时间戳/升序列表/按位读取与降级；签名缓存 profile 首次不清空、变更清空并写回 meta |
 | `test_screenshot_history.py` | 历史窗口数据装配与导出魔数判定 |
 | `test_screenshot_window_visual.py` | 截图窗绘制与边缘检测纯函数 |
 | `test_screenshot_hotkeys.py` | 快捷键模式状态机（开关联动热键注册、数字键命中锁定窗口、模式退出注销） |
@@ -93,7 +105,8 @@ uv run ruff check .    # 静态检查
 | `test_video_audio_capture.py` | 持续环回三案回退与停止 |
 | `test_video_av_media.py` | extract_wav 区间整理与样本数推进、merge_streams 时间戳归零与 -shortest 截断、布局归一化 |
 | `test_video_clip_flow.py` | 剪辑窗口与宿主接线 |
-| `test_clip_*.py`（18 个） | 命令流/导出器/几何/日志面板/切片标记/解码器/引擎/关键帧索引/队列/流选择/同步时钟/资源面板/字幕/时间轴模型/音量同步/波形（模型与视图） |
+| `test_clip_*.py`（19 个） | 命令流/导出器/几何/日志面板/切片标记/解码器/引擎/关键帧索引/队列/流选择/同步时钟/资源面板/字幕/时间轴模型/音量同步/波形（模型与视图）；`test_clip_subtitle_worker.py` 钉住「制作字幕」读取 `system_prompt` |
+| `test_one_click_subtitle.py` | 分行/编排/ASR 采集/批量编号协议（含可配行宽与协议熔断）/ASS 兼容/主流程注入 |
 
 ### 配置与设置（→ [config.md](config.md)）
 

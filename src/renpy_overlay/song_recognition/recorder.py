@@ -119,9 +119,7 @@ def _record_with_soundcard(
             logger.info("[方案1] 检测到蓝牙耳机，soundcard 环回可能不支持")
             return None, "蓝牙耳机可能不支持 soundcard 环回"
 
-        loopback_mic = sc.get_microphone(
-            id=str(default_speaker.name), include_loopback=True
-        )
+        loopback_mic = sc.get_microphone(id=str(default_speaker.name), include_loopback=True)
         logger.info("[方案1] 成功获取环形回录麦克风：%s", loopback_mic.name)
 
         with loopback_mic.recorder(samplerate=_SAMPLE_RATE, channels=2) as mic:
@@ -216,9 +214,7 @@ def _record_with_pyaudio(
             info = p.get_device_info_by_index(i)
             name = str(info.get("name", ""))
             if int(info.get("maxInputChannels", 0)) > 0 and (
-                "立体声混音" in name
-                or "Stereo Mix" in name
-                or "stereo mix" in name
+                "立体声混音" in name or "Stereo Mix" in name or "stereo mix" in name
             ):
                 stereo_mix_index = i
                 logger.info("[方案3] 找到立体声混音设备：%s", name)

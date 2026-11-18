@@ -39,9 +39,7 @@ class TimelineView(QWidget):
 
     seek_requested = pyqtSignal(int)  # 序列时间（毫秒）
 
-    def __init__(
-        self, view_state: ViewState, model: TimelineModel, *, parent=None
-    ) -> None:
+    def __init__(self, view_state: ViewState, model: TimelineModel, *, parent=None) -> None:
         super().__init__(parent)
         self._view = view_state
         self._model = model
@@ -86,9 +84,7 @@ class TimelineView(QWidget):
         for clip in self._model.clips():
             x0 = self._t_to_x(clip.timeline_start_ms)
             x1 = self._t_to_x(clip.timeline_end_ms)
-            painter.fillRect(
-                int(x0), height - 16, max(2, int(x1 - x0)), 12, CLIP_BAR
-            )
+            painter.fillRect(int(x0), height - 16, max(2, int(x1 - x0)), 12, CLIP_BAR)
             if clip.clip_id == self._model.selected_id():
                 painter.setPen(QPen(POINTER, 2))
                 painter.drawRect(int(x0), height - 16, int(x1 - x0), 12)
@@ -103,7 +99,9 @@ class TimelineView(QWidget):
             step_frames = max(1, int(FRAME_TICK_MIN_PX / (px_per_ms * frame_ms)))
             first_frame = int(self._view.start_ms // frame_ms)
             last_frame = int((self._view.start_ms + self._view.span_ms) // frame_ms) + 1
-            for frame in range(first_frame - first_frame % step_frames, last_frame + 1, step_frames):
+            for frame in range(
+                first_frame - first_frame % step_frames, last_frame + 1, step_frames
+            ):
                 x = self._t_to_x(frame * frame_ms)
                 if x < -40 or x > self.width() + 40:
                     continue

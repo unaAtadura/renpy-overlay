@@ -81,15 +81,11 @@ def extract_waveform(
                 logger.info("无音频轨，跳过波形提取：%s", path)
                 return None
             stream = audio_streams[0]
-            resampler = av.AudioResampler(
-                format="s16", layout="mono", rate=16_000
-            )
+            resampler = av.AudioResampler(format="s16", layout="mono", rate=16_000)
             block_bytes = max(2, 16_000 * block_ms // 1000) * 2  # s16 字节宽
             peaks: list[float] = []
             carry = bytearray()
-            total_frames = (
-                int(stream.frames) if stream.frames and stream.frames > 0 else 0
-            )
+            total_frames = int(stream.frames) if stream.frames and stream.frames > 0 else 0
             decoded = 0  # 本地解码帧计数（AudioFrame 无 index 属性，不可读 frame.index）
             for frame in container.decode(stream):
                 for plane in resampler.resample(frame):
@@ -131,9 +127,7 @@ def cached_waveform(
     return data
 
 
-def _load_cache(
-    cache_file: Path, source: Path, block_ms: int
-) -> WaveformData | None:
+def _load_cache(cache_file: Path, source: Path, block_ms: int) -> WaveformData | None:
     try:
         if not cache_file.is_file():
             return None
@@ -168,8 +162,6 @@ def _save_cache(cache_file: Path, source: Path, data: WaveformData) -> None:
             "block_ms": data.block_ms,
             "peaks": data.peaks,
         }
-        cache_file.write_text(
-            json.dumps(payload, separators=(",", ":")), encoding="utf-8"
-        )
+        cache_file.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
     except OSError:
         logger.debug("波形缓存写入失败（忽略）：%s", cache_file, exc_info=True)

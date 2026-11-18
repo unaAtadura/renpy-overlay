@@ -52,10 +52,7 @@ class ToolResult:
     def ok(self) -> bool:
         """正常完成（返回码 0、未超时 / 取消 / 跳过）。"""
         return (
-            self.returncode == 0
-            and not self.timed_out
-            and not self.cancelled
-            and not self.skipped
+            self.returncode == 0 and not self.timed_out and not self.cancelled and not self.skipped
         )
 
 

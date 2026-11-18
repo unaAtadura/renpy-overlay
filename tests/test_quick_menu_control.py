@@ -469,9 +469,22 @@ class _FakeMenu:
 def _menu_labels(fake_menu: _FakeMenu) -> list[str]:
     """菜单构建序列 → 标签列表（分隔线/子菜单用占位名）。"""
     return [
-        item.text if isinstance(item, _FakeMenuAction) else str(item)
-        for item in fake_menu.items
+        item.text if isinstance(item, _FakeMenuAction) else str(item) for item in fake_menu.items
     ]
+
+
+def test_show_context_menu_uses_injected_menu_factory(monkeypatch):
+    """menu_factory 注入的实例被实际使用（锚点 AnchorContextMenu 走同一路径）。"""
+    fake_menu = _FakeMenu()
+
+    def _unexpected():
+        raise AssertionError("不应回退到默认 QMenu")
+
+    monkeypatch.setattr(quick_menu_module, "QMenu", _unexpected)
+    menu = _menu_with()
+    menu.show_context_menu(QPoint(0, 0), menu_factory=lambda: fake_menu)
+    assert fake_menu.exec_positions == [QPoint(0, 0)]
+    assert "创建截图窗口（0/8）" in _menu_labels(fake_menu)
 
 
 def _automation_stub(calls: list[str]) -> SimpleNamespace:
@@ -596,9 +609,10 @@ def test_menu_without_positioner_pops_at_global_pos(monkeypatch):
 
 
 def test_menu_returns_chosen_action_for_host_double_click_check(monkeypatch):
-    """返回 exec 的选中项：宿主据此判定“菜单快速开合”（锚点双击兜底）。
+    """返回 exec 的选中项：宿主据此区分“选中”与“关闭”。
 
-    选中菜单项 → 返回对应 action；外部点击/Esc 关闭 → 返回 None。
+    选中菜单项 → 返回对应 action；外部点击/Esc 关闭 → 返回 None（菜单外
+    第二击的位置/时刻由注入的菜单实例另行记录，不依赖该返回值）。
     """
     fake_menu = _FakeMenu()
     monkeypatch.setattr(quick_menu_module, "QMenu", lambda: fake_menu)

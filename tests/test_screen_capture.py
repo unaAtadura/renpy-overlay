@@ -93,16 +93,19 @@ def test_record_screen_opens_gdigrab_with_options():
             return _StubInContainer(types.SimpleNamespace(is_set=lambda: True))
         return _StubOutContainer()
 
-    assert record_screen(
-        OUT,
-        types.SimpleNamespace(is_set=lambda: False),
-        offset_x=-1920,
-        offset_y=0,
-        width=1920,
-        height=1080,
-        fps=30,
-        open_fn=open_fn,
-    ) is True
+    assert (
+        record_screen(
+            OUT,
+            types.SimpleNamespace(is_set=lambda: False),
+            offset_x=-1920,
+            offset_y=0,
+            width=1920,
+            height=1080,
+            fps=30,
+            open_fn=open_fn,
+        )
+        is True
+    )
     (src_call, out_call) = opened
     assert src_call[0] == "desktop"
     assert src_call[1] == ()
@@ -126,9 +129,10 @@ def test_record_screen_encodes_libx264_ultrafast(tmp_path):
     def open_fn(path, *args, **kwargs):
         return _StubInContainer(stop, max_frames=3) if "desktop" in str(path) else dst
 
-    assert record_screen(
-        OUT, stop, offset_x=0, offset_y=0, width=800, height=600, open_fn=open_fn
-    ) is True
+    assert (
+        record_screen(OUT, stop, offset_x=0, offset_y=0, width=800, height=600, open_fn=open_fn)
+        is True
+    )
     assert len(dst.added) == 1
     encoder = dst.added[0]
     assert encoder.codec == "libx264"
@@ -159,9 +163,10 @@ def test_record_screen_stops_on_event_mid_stream():
         return state["count"] > 2
 
     stop.is_set = flip_on_third_check
-    assert record_screen(
-        OUT, stop, offset_x=0, offset_y=0, width=800, height=600, open_fn=open_fn
-    ) is True
+    assert (
+        record_screen(OUT, stop, offset_x=0, offset_y=0, width=800, height=600, open_fn=open_fn)
+        is True
+    )
     assert dst.added[0].encoded == ["frame-0"], "事件置位后不再取新帧"
     assert dst.added[0].flushed is True
 

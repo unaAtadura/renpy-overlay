@@ -67,9 +67,7 @@ SETTLE_SPIN_INTERVAL_MS = 33
 SETTLE_SPIN_STEP_DEG = 12
 #: 停顿图标资产（素材 stroke 为撞色亮黄 #FDE047；渲染时以 SETTLE_ICON_COLOR
 #: 运行时替换 stroke，调色只需改常量；路径基准同 stream/icons.py）
-SETTLE_ICON_PATH = (
-    Path(__file__).parent.parent / "assets" / "icons" / "刷新_refresh.svg"
-)
+SETTLE_ICON_PATH = Path(__file__).parent.parent / "assets" / "icons" / "刷新_refresh.svg"
 
 
 def trigger_fill_color() -> QColor:

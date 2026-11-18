@@ -27,7 +27,7 @@
 
 `AdaptiveLimiter`：AIMD 并发上限控制器（纯逻辑无线程代码，仅调度线程调用）：
 
-- **加性增长**：连续成功 ≥ `increase_after`（默认 6）条，且近 16 条成功时延的**中位数** < `latency_guard_seconds`（默认 15s，服务端未过载信号）→ 并发 +1（封顶 `max_concurrency`，默认 8，上限硬限 64）；
+- **加性增长**：连续成功 ≥ `increase_after`（默认 6）条，且近 16 条成功时延的**中位数** < `latency_guard_seconds`（默认 15s，服务端未过载信号）→ 并发 +1（封顶 `max_concurrency`，默认 4，上限硬限 64）；
 - **乘性减少**：任何失败（普通翻译错误 / 端点不可达）把并发减半（下限 1）——失败通常意味着服务端过载或模型切换中；
 - **熔断**：连续 `circuit_break_threshold`（默认 5）条端点不可达 → `broken = True`，批量任务收束本轮；
 - 时延滚动窗口 `LATENCY_WINDOW = 16`（deque maxlen），空窗口视为未过载。

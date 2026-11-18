@@ -146,6 +146,7 @@ class ScreenshotFlowMixin:
             "api_key": self._config.api_key_vision,
             "enable_thinking": self._config.enable_thinking,
             "reasoning_effort": self._config.reasoning_effort,
+            **self._vision_prompt_options(),
         }
         thread = threading.Thread(
             target=self._screenshot_worker,
@@ -183,6 +184,17 @@ class ScreenshotFlowMixin:
                     except Exception:  # pragma: no cover - 窗口销毁竞态
                         pass
         on_done(image)
+
+    def _vision_prompt_options(self) -> dict:
+        """截图提示词与校验开关（手动/遥控两条链路共用，避免只改一处漂移）。
+
+        三个键均在请求时现取 ``self._config``：设置窗口热重载后立即生效。
+        """
+        return {
+            "instruction": self._config.screenshot_prompt,
+            "retry_instruction": self._config.screenshot_retry_prompt,
+            "verify": self._config.screenshot_verify_translation,
+        }
 
     def _screenshot_worker(self, seq: int, image, stop: threading.Event, api_options: dict) -> None:
         """后台线程：宽高比约束副本 → 压缩至配置百分比 → vision API → 结果入队。
@@ -254,7 +266,9 @@ class ScreenshotFlowMixin:
         """主线程：截图翻译失败收尾（提示与单击/自动一致；内存图像已随 worker 释放）。"""
         seq = item.get("seq")
         if seq != self._translation_seq:
-            logger.info("截图翻译失败结果已过期（seq=%s，当前=%s），丢弃", seq, self._translation_seq)
+            logger.info(
+                "截图翻译失败结果已过期（seq=%s，当前=%s），丢弃", seq, self._translation_seq
+            )
             return
         self._translating = False
         logger.warning("截图翻译失败：%s", item.get("error"))
@@ -271,9 +285,7 @@ class ScreenshotFlowMixin:
         self._display_text(text + "\n")
         self._update_title("翻译完成")
 
-    def _submit_remote_auto_translation(
-        self, window, image, signature: tuple[int, ...]
-    ) -> bool:
+    def _submit_remote_auto_translation(self, window, image, signature: tuple[int, ...]) -> bool:
         """自动化截图翻译提交（主线程，控制器回调）。
 
         与手动截图翻译共用 ``_translating`` 互斥槽（同时只允许一个在途），
@@ -299,6 +311,7 @@ class ScreenshotFlowMixin:
             "api_key": self._config.api_key_vision,
             "enable_thinking": self._config.enable_thinking,
             "reasoning_effort": self._config.reasoning_effort,
+            **self._vision_prompt_options(),
         }
         thread = threading.Thread(
             target=self._remote_auto_worker,
@@ -332,17 +345,13 @@ class ScreenshotFlowMixin:
         thumb_jpeg = None
         try:
             ratio_image = constrain_aspect_ratio(image)
-            api_image = scale_to_percent(
-                ratio_image, self._config.screenshot_compress_percent
-            )
+            api_image = scale_to_percent(ratio_image, self._config.screenshot_compress_percent)
             jpeg_base64 = encode_jpeg_base64(api_image)
             if stop.is_set():
                 aborted = True
             else:
                 # 带结果校验（与手动同源）：偶发「只识别不翻译」时强化指令重试一次
-                text = translate_image_verified(
-                    jpeg_base64, abort_check=stop.is_set, **api_options
-                )
+                text = translate_image_verified(jpeg_base64, abort_check=stop.is_set, **api_options)
                 if stop.is_set():
                     aborted = True
                 else:
@@ -396,9 +405,7 @@ class ScreenshotFlowMixin:
         if not aborted and current and text:
             self._display_text(text + "\n")
             self._update_title("翻译完成")
-            logger.info(
-                "自动化截图翻译完成（seq=%d，译文 %d 字），已显示在正文窗", seq, len(text)
-            )
+            logger.info("自动化截图翻译完成（seq=%d，译文 %d 字），已显示在正文窗", seq, len(text))
             record_id = self._store_remote_auto_record(item, text)
         elif not aborted and current:
             logger.warning("自动化截图翻译失败：%s", item.get("error") or "返回空文本")
@@ -413,7 +420,7 @@ class ScreenshotFlowMixin:
 
     def _store_remote_auto_record(self, item: dict, text: str) -> int | None:
         """自动化成功结果的入库门卫(主线程):默认不入库,开关放行时才写。
-    
+
         ``remote_auto_store_enable``(默认 False)关闭时直接返回 None:
         原始图/缩略图不再写入 game_screenshot(历史行为切换:持久化缓存
         命中已可免 API,图片入库仅余库膨胀代价;签名缓存写入与译文上屏

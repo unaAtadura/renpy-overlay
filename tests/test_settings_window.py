@@ -18,6 +18,7 @@ from renpy_overlay.settings_window import (
     KIND_INT,
     KIND_LANGS,
     KIND_STR,
+    KIND_TEXT,
     SettingSpec,
     commit_value,
     format_langs,
@@ -88,7 +89,9 @@ def test_config_fields_covered_or_hidden():
         written = set(json.loads(target.read_text(encoding="utf-8")))
     visible = visible_spec_keys()
     hidden = hidden_spec_keys()
-    assert written - visible - hidden == set(), f"未收录进设置窗口的键：{written - visible - hidden}"
+    assert written - visible - hidden == set(), (
+        f"未收录进设置窗口的键：{written - visible - hidden}"
+    )
     assert visible | hidden <= written, f"设置窗口引用了不存在的键：{visible | hidden - written}"
 
 
@@ -145,6 +148,32 @@ def test_body_fill_color_spec_registered_in_stream_style_section():
     assert spec.default == config.DEFAULT_BODY_FILL_COLOR
     keys = {s.key for s in specs_for_section("流式窗口样式")}
     assert "body_fill_color" in keys
+
+
+def test_prompt_specs_registered_in_expected_sections():
+    """截图/字幕提示词与辅助键：栏目归属、控件类型、默认值与 config 同源。"""
+    vision_keys = {spec.key for spec in specs_for_section("视觉/识图")}
+    assert {
+        "screenshot_prompt",
+        "screenshot_retry_prompt",
+        "screenshot_verify_translation",
+    } <= vision_keys
+    video_keys = {spec.key for spec in specs_for_section("视频录制与剪辑")}
+    assert {"subtitle_system_prompt", "subtitle_max_line_chars"} <= video_keys
+
+    assert spec_by_key("screenshot_prompt").kind == KIND_TEXT
+    assert spec_by_key("screenshot_prompt").default == config.DEFAULT_SCREENSHOT_PROMPT
+    assert spec_by_key("screenshot_retry_prompt").default == config.DEFAULT_SCREENSHOT_RETRY_PROMPT
+    assert spec_by_key("screenshot_verify_translation").kind == KIND_BOOL
+    assert spec_by_key("screenshot_verify_translation").default is True
+    assert spec_by_key("subtitle_system_prompt").default == config.DEFAULT_SUBTITLE_SYSTEM_PROMPT
+    max_spec = spec_by_key("subtitle_max_line_chars")
+    assert max_spec.kind == KIND_INT
+    assert (max_spec.minimum, max_spec.maximum) == (
+        config.MIN_SUBTITLE_MAX_LINE_CHARS,
+        config.MAX_SUBTITLE_MAX_LINE_CHARS,
+    )
+    assert max_spec.default == config.DEFAULT_SUBTITLE_MAX_LINE_CHARS
 
 
 def test_prebuild_section_has_concurrency_and_scan_keys():
@@ -210,19 +239,19 @@ def test_raw_value_for_enum_invalid_falls_back():
 
 def test_raw_value_for_color_falls_back_on_invalid():
     """颜色键刷新走 config._read_color 同一校验（缺键/非法均回退默认）。"""
-    spec = SettingSpec("k", "名", KIND_COLOR, "#ADD8E6")
+    spec = SettingSpec("k", "名", KIND_COLOR, "#FFFFFF")
     assert raw_value_for(spec, {"k": "#FF8000"}) == "#FF8000"
-    assert raw_value_for(spec, {}) == "#ADD8E6"
-    assert raw_value_for(spec, {"k": "red"}) == "#ADD8E6"
-    assert raw_value_for(spec, {"k": 16711680}) == "#ADD8E6"
+    assert raw_value_for(spec, {}) == "#FFFFFF"
+    assert raw_value_for(spec, {"k": "red"}) == "#FFFFFF"
+    assert raw_value_for(spec, {"k": 16711680}) == "#FFFFFF"
 
 
 def test_commit_value_color_normalizes_uppercase():
     """写盘值规范化为 #RRGGBB 大写；非法输入回退 spec 默认（与控件无非法输出）。"""
-    spec = SettingSpec("k", "名", KIND_COLOR, "#ADD8E6")
+    spec = SettingSpec("k", "名", KIND_COLOR, "#FFFFFF")
     assert commit_value(spec, "#ff8000") == "#FF8000"
     assert commit_value(spec, "#abc") == "#AABBCC"
-    assert commit_value(spec, "red") == "#ADD8E6"
+    assert commit_value(spec, "red") == "#FFFFFF"
 
 
 # ------------------------------------------------------------------ 合并写盘
@@ -237,9 +266,7 @@ def test_update_config_keys_merges_without_losing_others(tmp_path):
     )
     spec = spec_by_key("max_concurrency")
     assert spec is not None
-    assert config.update_config_keys(
-        {spec.key: commit_value(spec, 16)}, path=target
-    )
+    assert config.update_config_keys({spec.key: commit_value(spec, 16)}, path=target)
     written = json.loads(target.read_text(encoding="utf-8"))
     assert written["max_concurrency"] == 16
     assert written["api_key"] == "sk-user", "未展示键不得丢失"

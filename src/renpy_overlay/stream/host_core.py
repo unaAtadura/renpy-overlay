@@ -20,8 +20,11 @@ from PyQt6.QtWidgets import QApplication
 from .. import config, layout, translation_store, win32api
 from ..quick_menu import QuickMenu
 from ..quick_menu_anchor import (
+    CLICK_SUPPRESS_SECONDS,
+    AnchorContextMenu,
     QuickMenuAnchorWindow,
     default_anchor_position,
+    is_anchor_reclick,
     menu_popup_position,
 )
 from ..restart import spawn_self
@@ -37,10 +40,17 @@ from ..screenshot import (
     open_store,
     signature_scheme_for_algo,
 )
+from ..screenshot.vision import screenshot_profile_id
 from ..song_recognition import SongHistoryWindow
 from ..song_recognition.store import open_store as open_song_store
-from ..translation_cache import TranslationCache, choice_translation_text
+from ..translation_cache import (
+    TranslationCache,
+    choice_translation_text,
+    make_hash_func,
+    translation_profile_id,
+)
 from ..translation_history_window import TranslationHistoryWindow
+from ..translator import DEFAULT_SYSTEM_PROMPT
 from ..tray_icon import ManagedItem, TrayIconController
 from ..video import (
     AsrRtController,
@@ -173,12 +183,26 @@ class StreamOverlayCore:
         self._translation_seq = 0
         self._stream_seq = 0  # 正文窗正在流式呈现的翻译世代号（0 = 非翻译内容）
         self._current_stop: threading.Event | None = None
-        self._translation_cache = TranslationCache(
-            max_bytes=self._config.translation_cache_size_kb * 1024
+        # 提示词 profile：默认提示词 → 空串（哈希与历史完全一致，旧缓存继续命中）
+        self._translation_profile = translation_profile_id(
+            self._config.system_prompt, DEFAULT_SYSTEM_PROMPT
         )
-        self._translation_store = translation_store.open_store(game_dir or None)
+        self._profile_hash = make_hash_func(self._translation_profile)
+        self._screenshot_profile = screenshot_profile_id(
+            self._config.screenshot_prompt, self._config.screenshot_retry_prompt
+        )
+        self._translation_cache = TranslationCache(
+            max_bytes=self._config.translation_cache_size_kb * 1024,
+            hash_func=self._profile_hash,
+        )
+        self._translation_store = translation_store.open_store(
+            game_dir or None, hash_func=self._profile_hash
+        )
         # 截图翻译：独立数据库 + 快捷菜单（窗口池），历史窗口单例惰性创建
         self._screenshot_store = open_store(game_dir or None)
+        if self._screenshot_store is not None:
+            # 首次运行只记录不清空；profile 不一致才重建签名缓存
+            self._screenshot_store.ensure_signature_profile(self._screenshot_profile)
         # 听歌识曲：成功识别结果独立落库（game_song.db，与 screenshot.db 同目录）
         self._song_store = open_song_store(game_dir or None)
         # AI 对话：用户消息与回复成对落库（chat.db，与 screenshot.db 同目录）
@@ -281,8 +305,10 @@ class StreamOverlayCore:
         self._asr_rt = AsrRtController(
             submit=lambda kind, payload: self._queue.put((kind, payload)),
             notify=self._update_title,
-            is_busy=lambda: self._is_translation_busy()
-            or (self._prebuild_window is not None and self._prebuild_window.is_running),
+            is_busy=lambda: (
+                self._is_translation_busy()
+                or (self._prebuild_window is not None and self._prebuild_window.is_running)
+            ),
             acquire=self._acquire_chat_slot,
             release=self._release_chat_slot,
             options=lambda: resolve_asr_rt_options(self._config),
@@ -326,12 +352,12 @@ class StreamOverlayCore:
         # 线程，独立世代号作废迟到结果）；选项译文目标（编号拼接，兼作缓存
         # 键）与既有翻译链路完全不变（见 translate_flow._present_menu_translation）
         self._menu_prompt_pending_input: str | None = None  # choice 登记的提问原文
-        self._menu_prompt_input: str | None = None          # 已进入合并流程（""=无提问菜单）
-        self._menu_prompt_state: str = "idle"               # idle / pending / ready / failed
-        self._menu_prompt_translated: str | None = None     # 提问译文
-        self._menu_prompt_seq: int = 0                      # 世代号：作废在途线程的迟到结果
+        self._menu_prompt_input: str | None = None  # 已进入合并流程（""=无提问菜单）
+        self._menu_prompt_state: str = "idle"  # idle / pending / ready / failed
+        self._menu_prompt_translated: str | None = None  # 提问译文
+        self._menu_prompt_seq: int = 0  # 世代号：作废在途线程的迟到结果
         self._menu_prompt_stop: threading.Event | None = None
-        self._menu_choice_translated: str | None = None     # 已就绪待合并的选项译文
+        self._menu_choice_translated: str | None = None  # 已就绪待合并的选项译文
         # 运行时翻译模式（仅内存状态）：初值取自 config.json 的 auto_translate，
         # 标题窗「切换翻译模式」入口可随时切换，不回写配置文件
         self._auto_translate_on = self._config.auto_translate
@@ -430,27 +456,44 @@ class StreamOverlayCore:
         不覆盖锚点）。
 
         双击切换锁定：单击松开即弹菜单后，双击的第二击会作为“菜单外点击”
-        立即关闭刚打开的菜单（模态 grab 下锚点收不到第二击与 DClick）——
-        打开到关闭（未选中任何项）的间隔在系统双击窗口内即判定为双击，
-        切换锚点锁定态（开合闪烁为已接受取舍，见 quick_menu_anchor）。
+        关闭刚打开的菜单（模态 grab 下锚点收不到第二击与 DClick）。菜单用
+        :class:`AnchorContextMenu` 记录该次按下的全局位置与时刻，再由
+        :func:`is_anchor_reclick` 按“系统双击时间 + 位移容差”判定 —— 与
+        Qt/系统原生双击同判据；Esc 或点屏幕别处关闭不会误判为第二击。
+        菜单开合闪烁仍为已接受的取舍（换取锁定态单击零延迟）。
         """
         self._context_menu_open = True
+        menu: AnchorContextMenu | None = None
         try:
-            opened_at = time.monotonic()
             anchor_rect = self._menu_anchor.geometry()
+
+            def make_menu() -> AnchorContextMenu:
+                nonlocal menu
+                menu = AnchorContextMenu()
+                return menu
+
             chosen = self._quick_menu.show_context_menu(
                 anchor_rect.topLeft(),
-                popup_positioner=lambda menu: menu_popup_position(
-                    anchor_rect, menu.sizeHint(), self._anchor_screen_rect()
+                popup_positioner=lambda popup: menu_popup_position(
+                    anchor_rect, popup.sizeHint(), self._anchor_screen_rect()
                 ),
+                menu_factory=make_menu,
             )
             if (
                 chosen is None
-                and (time.monotonic() - opened_at) * 1000
-                < QApplication.instance().doubleClickInterval()
+                and menu is not None
+                and is_anchor_reclick(
+                    menu.dismiss_global,
+                    menu.dismiss_monotonic,
+                    self._menu_anchor.last_click_press_global,
+                    self._menu_anchor.last_click_press_monotonic,
+                    win32api.double_click_time_ms(),
+                )
             ):
-                # 菜单在双击窗口内被外部点击关闭：双击切换锁定态
+                # 菜单被锚点上的同位置第二击关闭：切换锁定态，并抑制双击
+                # 余波/三击（避免第三击立刻把菜单重新打开）
                 self._menu_anchor.toggle_lock()
+                self._menu_anchor.suppress_clicks(CLICK_SUPPRESS_SECONDS)
         finally:
             self._context_menu_open = False
             self._reassert_topmost()  # 菜单关闭后立即恢复各窗的置顶层级
@@ -475,9 +518,7 @@ class StreamOverlayCore:
 
         返回 None=已触发重启；错误字符串=拉起失败（调用方提示并保留当前会话）。
         """
-        extra = self._restart_args or (
-            ["--pid", str(self.target_pid)] if self.target_pid else []
-        )
+        extra = self._restart_args or (["--pid", str(self.target_pid)] if self.target_pid else [])
         if not extra or not spawn_self(extra):
             return "启动新实例失败，详见日志"
         if callable(self.on_quit):
@@ -524,9 +565,44 @@ class StreamOverlayCore:
         logger.info("配置已热重载并生效（重启问询由设置窗口二次确认弹窗承担）")
         return None
 
+    def _apply_prompt_profiles(self, cfg: config.AppConfig) -> list[str]:
+        """提示词 profile 变更 → 切换缓存哈希口径并清理旧语言缓存。
+
+        - 翻译缓存/数据库：set_hash_func（内存清空，数据库保留旧条目共存）；
+        - 遥控器自动化：内存缓存清空 + 签名缓存按 ``overlay_meta`` 指纹重建。
+        默认提示词 profile 为空串，故未自定义时本方法恒为无操作。
+        """
+        errors: list[str] = []
+        profile = translation_profile_id(cfg.system_prompt, DEFAULT_SYSTEM_PROMPT)
+        if profile != self._translation_profile:
+            self._translation_profile = profile
+            self._profile_hash = make_hash_func(profile)
+            self._translation_cache.set_hash_func(self._profile_hash)
+            if self._translation_store is not None:
+                self._translation_store.set_hash_func(self._profile_hash)
+            logger.info(
+                "翻译提示词 profile 已切换（%s），旧缓存键不再命中",
+                profile or "default",
+            )
+        shot_profile = screenshot_profile_id(cfg.screenshot_prompt, cfg.screenshot_retry_prompt)
+        if shot_profile != self._screenshot_profile:
+            self._screenshot_profile = shot_profile
+            try:
+                self._remote_automation.clear_cache()
+            except Exception as exc:  # pragma: no cover - 控制器已销毁竞态
+                logger.warning("遥控器缓存清理失败：%s", exc)
+                errors.append(f"遥控器缓存清理失败：{exc}")
+            if self._screenshot_store is not None:
+                try:
+                    self._screenshot_store.ensure_signature_profile(shot_profile)
+                except Exception as exc:  # pragma: no cover - 库降级已内部处理
+                    logger.warning("截图签名缓存清理失败：%s", exc)
+                    errors.append(f"截图签名缓存清理失败：{exc}")
+        return errors
+
     def _apply_runtime_config(self, cfg: config.AppConfig) -> list[str]:
         """把 ``cfg`` 热应用到运行时组件（热键/鼠标锁重建 + 定时器间隔）。"""
-        errors: list[str] = []
+        errors: list[str] = self._apply_prompt_profiles(cfg)
         try:
             self._body_window.set_fill_color(cfg.body_fill_color)
             self._title_window.set_fill_color(cfg.body_fill_color)
@@ -572,6 +648,21 @@ class StreamOverlayCore:
         except Exception as exc:
             logger.exception("锁鼠标逃脱键重注册失败")
             errors.append(f"锁鼠标热键重注册失败：{exc}")
+        # 剪辑窗口已打开时热替换配置引用：后续「制作字幕」/「一键字幕」取新值
+        # （运行中的 worker 持有任务启动快照，不受影响；窗口无需重开/重启）
+        clip_window = getattr(self, "_video_clip_window", None)
+        if clip_window is not None:
+            try:
+                clip_window.update_config(cfg)
+            except Exception as exc:  # pragma: no cover - 窗口销毁竞态
+                errors.append(f"剪辑窗口配置更新失败：{exc}")
+        # 预构建窗口同理：下次任务取新提示词与同 profile 哈希（运行中任务不受影响）
+        prebuild_window = getattr(self, "_prebuild_window", None)
+        if prebuild_window is not None:
+            try:
+                prebuild_window.update_config(cfg)
+            except Exception as exc:  # pragma: no cover - 窗口销毁竞态
+                errors.append(f"预构建窗口配置更新失败：{exc}")
         return errors
 
     # ------------------------------------------------------------ 布局持久化
@@ -720,10 +811,7 @@ class StreamOverlayCore:
                     entry.x,
                     entry.y,
                 )
-            if (
-                self._quick_menu.restore_window(width, height, locked=entry.locked, pos=pos)
-                is None
-            ):
+            if self._quick_menu.restore_window(width, height, locked=entry.locked, pos=pos) is None:
                 break
             restored += 1
         logger.info("布局恢复：已恢复 %d/%d 个截图窗口", restored, len(entries))
@@ -767,9 +855,7 @@ class StreamOverlayCore:
         screenshots = []
         for window in self._quick_menu.screenshot_windows():
             geo = window.geometry()
-            screenshots.append(
-                (geo.x(), geo.y(), geo.width(), geo.height(), window.is_locked)
-            )
+            screenshots.append((geo.x(), geo.y(), geo.width(), geo.height(), window.is_locked))
         choice = self._choice_log_window
         choice_rect = None
         choice_locked = False
@@ -961,8 +1047,7 @@ class StreamOverlayCore:
             )
         ]
         items.extend(
-            item(w.isVisible, w.hide, w.show)
-            for w in self._quick_menu.screenshot_windows()
+            item(w.isVisible, w.hide, w.show) for w in self._quick_menu.screenshot_windows()
         )
         items.append(
             item(
@@ -972,13 +1057,9 @@ class StreamOverlayCore:
             )
         )
         items.extend(
-            item(w.isVisible, w.hide, w.show)
-            for w in self._remote_screenshot.managed_windows()
+            item(w.isVisible, w.hide, w.show) for w in self._remote_screenshot.managed_windows()
         )
-        items.extend(
-            item(w.isVisible, w.hide, w.show)
-            for w in self._mouse_lock.managed_windows()
-        )
+        items.extend(item(w.isVisible, w.hide, w.show) for w in self._mouse_lock.managed_windows())
         for window in (
             self._chat_window,
             self._history_window,
@@ -1067,10 +1148,7 @@ class StreamOverlayCore:
     def _handle_say(self, payload: dict) -> None:
         # 新对话到达：作废未完成的 Menu 合并（迟到的提问翻译结果不再整替
         # 正文，逐条译文的既有呈现随即恢复常态）
-        if (
-            self._menu_prompt_input is not None
-            or self._menu_prompt_pending_input is not None
-        ):
+        if self._menu_prompt_input is not None or self._menu_prompt_pending_input is not None:
             self._menu_prompt_pending_input = None
             self._menu_prompt_input = None
             self._menu_prompt_state = "idle"
@@ -1135,11 +1213,7 @@ class StreamOverlayCore:
         无前置提问时 what 为空、仅显示选项列表；选项翻译目标（编号拼接，
         兼作缓存键）与去重重置照常；选择后的「→ 已选择：…」提示不受影响。
         """
-        items = [
-            str(item).strip()
-            for item in (payload.get("items") or [])
-            if str(item).strip()
-        ]
+        items = [str(item).strip() for item in (payload.get("items") or []) if str(item).strip()]
         who = str(payload.get("who") or "").strip()
         what = str(payload.get("what") or "").strip()
         choice_text = choice_translation_text(items)
@@ -1170,8 +1244,7 @@ class StreamOverlayCore:
                 self._update_title("出现选项")
         if not self._config.show_original_text:
             logger.debug(
-                "已捕获分支选项（show_original_text=false，正文区不更新）："
-                "%s",
+                "已捕获分支选项（show_original_text=false，正文区不更新）：%s",
                 " / ".join(items) or "<空>",
             )
         effects = payload.get("effects")
@@ -1199,9 +1272,7 @@ class StreamOverlayCore:
             ts=payload.get("ts"),
         )
         if not appended:
-            logger.debug(
-                "副作用日志：未新增条目（同指纹时间窗合并或选项为空）"
-            )
+            logger.debug("副作用日志：未新增条目（同指纹时间窗合并或选项为空）")
         if self._choice_log_window is not None:
             self._choice_log_window.refresh()
 

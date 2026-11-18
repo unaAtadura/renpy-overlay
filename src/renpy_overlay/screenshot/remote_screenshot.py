@@ -218,9 +218,7 @@ class RemoteScreenshotController:
         self._arm_hidden = True
         if self._window_b is not None:
             self._window_b.hide()
-        logger.info(
-            "遥控截图：已隐藏瞄准器 B（触发器 A 保持可见；「显示遥控器」可恢复）"
-        )
+        logger.info("遥控截图：已隐藏瞄准器 B（触发器 A 保持可见；「显示遥控器」可恢复）")
 
     def set_trigger_settle(self, active: bool) -> None:
         """停顿（稳定观察）视觉提示开关（自动化控制器回调）：转发触发器 A。
@@ -256,12 +254,8 @@ class RemoteScreenshotController:
             self._destroy_windows()
 
     def _create_windows(self) -> None:
-        self._window_a = self._window_factory(
-            "A", self._diameter_a, self.on_trigger_requested
-        )
-        self._window_b = self._window_factory(
-            "B", self._diameter_b, self.update_arm_state
-        )
+        self._window_a = self._window_factory("A", self._diameter_a, self.on_trigger_requested)
+        self._window_b = self._window_factory("B", self._diameter_b, self.update_arm_state)
         show_a, show_b = resolve_window_visibility(self._user_hidden, self._arm_hidden)
         if show_a:
             self._window_a.show()  # 先 show 再定位（Qt 渲染管线要求，同 QuickMenu）
@@ -305,9 +299,7 @@ class RemoteScreenshotController:
         """B 拖拽移动后重估装填状态：候选现取自锁定窗口列表（防御状态漂移）。"""
         if self._window_b is None:
             return
-        candidates = [
-            (window_rect(window), window) for window in self._locked_windows_provider()
-        ]
+        candidates = [(window_rect(window), window) for window in self._locked_windows_provider()]
         armed = resolve_armed(window_rect(self._window_b), candidates, self._armed)
         if armed is self._armed:
             return
@@ -372,11 +364,7 @@ class RemoteScreenshotController:
         isVisible 实测为准，user_hidden 的 A/B 本就不可见、不会被恢复）。
         未生成时返回空列表。
         """
-        return [
-            window
-            for window in (self._window_a, self._window_b)
-            if window is not None
-        ]
+        return [window for window in (self._window_a, self._window_b) if window is not None]
 
     def reassert_topmost(self) -> None:
         """把 A/B 重新压回最顶层（对抗独占全屏被激活时的覆盖）。"""

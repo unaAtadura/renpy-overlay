@@ -174,9 +174,7 @@ class _StubAnchor:
         self._locked = True
 
     def apply_layout(self, diameter, pos=None, locked=False) -> None:
-        self.applied.append(
-            {"diameter": diameter, "pos": pos, "locked": bool(locked)}
-        )
+        self.applied.append({"diameter": diameter, "pos": pos, "locked": bool(locked)})
         self._diameter = int(diameter)
         self._locked = bool(locked)
         if pos is not None:
@@ -221,9 +219,7 @@ class _RecordingHost:
             resize=lambda w, h: None,
             set_fill_color=lambda color: None,
         )
-        self._auto_timer = SimpleNamespace(
-            setInterval=lambda ms: None, start=lambda: None
-        )
+        self._auto_timer = SimpleNamespace(setInterval=lambda ms: None, start=lambda: None)
         self._auto_translate_on = False
         self._remote_screenshot = object()  # 热重载仅转发给 HotkeyMode attach
         self._mouse_lock = SimpleNamespace(shutdown=lambda: None)
@@ -264,6 +260,10 @@ class _RecordingHost:
     def _restore_screenshot_windows(self, entries) -> None:
         # 绑定真实编排方法：_apply_layout 经 self 调用，stub 必须可达
         StreamOverlayCore._restore_screenshot_windows(self, entries)
+
+    def _apply_prompt_profiles(self, cfg) -> list[str]:
+        """提示词 profile 热应用：鸭子宿主不涉及缓存层，直接无操作。"""
+        return []
 
 
 def _layout_state(**overrides) -> layout.LayoutState:
@@ -329,7 +329,9 @@ def test_apply_layout_hotkey_mode_not_reenabled_when_already_on():
     StreamOverlayCore._apply_layout(
         host,
         _layout_state(
-            stream_locked=False, stream_user_offset=None, screenshot_windows=[],
+            stream_locked=False,
+            stream_user_offset=None,
+            screenshot_windows=[],
             choice_log_open=False,
         ),
     )
@@ -406,6 +408,50 @@ def test_apply_runtime_config_preserves_hotkey_enabled(monkeypatch):
     assert rebuilt.main_hotkey == config.AppConfig().hotkey_main  # 新配置热键组生效
 
 
+def test_apply_runtime_config_forwards_to_open_clip_window(monkeypatch):
+    """剪辑窗口已打开时热重载：配置引用被替换，后续任务无需重开窗口。"""
+    host = _RecordingHost()
+    forwarded: list[object] = []
+    host._video_clip_window = SimpleNamespace(update_config=forwarded.append)
+    errors = _apply_runtime_config_with_stub(monkeypatch, host)
+    assert errors == []
+    assert len(forwarded) == 1
+    assert isinstance(forwarded[0], config.AppConfig)
+
+
+def test_apply_runtime_config_forwards_to_open_prebuild_window(monkeypatch):
+    """预构建窗口已打开时热重载：配置引用被替换，下次任务取新提示词/profile。"""
+    host = _RecordingHost()
+    forwarded: list[object] = []
+    host._prebuild_window = SimpleNamespace(update_config=forwarded.append)
+    errors = _apply_runtime_config_with_stub(monkeypatch, host)
+    assert errors == []
+    assert len(forwarded) == 1
+    assert isinstance(forwarded[0], config.AppConfig)
+
+
+def test_apply_runtime_config_clip_window_error_is_reported(monkeypatch):
+    host = _RecordingHost()
+
+    def _raise(_cfg):
+        raise RuntimeError("窗口已销毁")
+
+    host._video_clip_window = SimpleNamespace(update_config=_raise)
+    errors = _apply_runtime_config_with_stub(monkeypatch, host)
+    assert any("剪辑窗口配置更新失败" in item for item in errors)
+
+
+def test_apply_runtime_config_prebuild_window_error_is_reported(monkeypatch):
+    host = _RecordingHost()
+
+    def _raise(_cfg):
+        raise RuntimeError("窗口已销毁")
+
+    host._prebuild_window = SimpleNamespace(update_config=_raise)
+    errors = _apply_runtime_config_with_stub(monkeypatch, host)
+    assert any("预构建窗口配置更新失败" in item for item in errors)
+
+
 def test_apply_runtime_config_keeps_hotkey_disabled(monkeypatch):
     """重启前模式为「关」:重建后保持关闭(不额外触发 set_enabled 联动)。"""
     host = _RecordingHost()
@@ -449,9 +495,7 @@ def test_persist_layout_records_hotkey_enabled(tmp_path, monkeypatch):
 def test_apply_layout_restores_anchor_diameter_pos_locked():
     host = _RecordingHost()
     StreamOverlayCore._apply_layout(host, _layout_state())
-    assert host._menu_anchor.applied == [
-        {"diameter": 70, "pos": (12, 34), "locked": True}
-    ]
+    assert host._menu_anchor.applied == [{"diameter": 70, "pos": (12, 34), "locked": True}]
 
 
 def test_apply_layout_anchor_offscreen_falls_back_to_default_pos():
@@ -467,9 +511,7 @@ def test_apply_layout_anchor_offscreen_falls_back_to_default_pos():
         ),
     )
     # 坐标落到屏幕之外：回退默认位置（不移动），直径与锁定态照常应用
-    assert host._menu_anchor.applied == [
-        {"diameter": 50, "pos": None, "locked": False}
-    ]
+    assert host._menu_anchor.applied == [{"diameter": 50, "pos": None, "locked": False}]
 
 
 def test_apply_layout_anchor_no_record_keeps_initial_pos():
@@ -668,9 +710,7 @@ class _ChoiceHost:
 
 
 def _patch_log_window(monkeypatch):
-    monkeypatch.setattr(
-        "renpy_overlay.stream.choice_log_window.ChoiceLogWindow", _FakeLogWindow
-    )
+    monkeypatch.setattr("renpy_overlay.stream.choice_log_window.ChoiceLogWindow", _FakeLogWindow)
 
 
 def test_open_choice_log_uses_layout_position_when_onscreen(monkeypatch):
@@ -713,9 +753,7 @@ def test_open_choice_log_skipped_when_already_open(monkeypatch):
             super().__init__(log, width, height)
             created.append(self)
 
-    monkeypatch.setattr(
-        "renpy_overlay.stream.choice_log_window.ChoiceLogWindow", _TrackedLogWindow
-    )
+    monkeypatch.setattr("renpy_overlay.stream.choice_log_window.ChoiceLogWindow", _TrackedLogWindow)
     host = _ChoiceHost([(0, 0, 1920, 1080)])
     host._choice_log_window = object()
     InjectionFlowMixin._open_choice_log(host, 150, 300, pos=(0, 0))

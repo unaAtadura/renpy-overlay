@@ -105,7 +105,9 @@ def draw_edge_highlight(painter: QPainter, rect: QRect, edge: str) -> None:
         painter.drawLine(
             r.bottomLeft().x() + 1, r.bottom() - 1, r.bottomLeft().x() + 30, r.bottom() - 1
         )
-        painter.drawLine(r.left() + 1, r.bottomLeft().y() - 30, r.left() + 1, r.bottomLeft().y() - 1)
+        painter.drawLine(
+            r.left() + 1, r.bottomLeft().y() - 30, r.left() + 1, r.bottomLeft().y() - 1
+        )
     elif edge == "se":
         painter.drawLine(
             r.bottomRight().x() - 30, r.bottom() - 1, r.bottomRight().x() - 1, r.bottom() - 1

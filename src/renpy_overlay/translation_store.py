@@ -34,6 +34,7 @@ def db_path_for(game_dir) -> Path:
     """游戏根目录对应的翻译数据库路径（GUI 展示 / 预构建提示用）。"""
     return Path(game_dir) / CACHE_DIR_NAME / DB_FILENAME
 
+
 #: 进程级写锁：同一库存在两条写链路 —— 前台翻译落库（Qt 主线程）与离线
 #: 预构建落库（后台线程，独立连接）；put/delete 持锁串行化，粒度为单条
 #: 记录，对既有主线程调用方无竞争（恒立即获得）。读不加锁（读写在
@@ -82,6 +83,15 @@ class TranslationStore:
         self._db_path = db_path
         self._hash_func = hash_func
         self._broken = False  # 运行时写入失败后降级短路，避免反复报错刷屏
+
+    def set_hash_func(self, hash_func: HashFunc) -> None:
+        """切换哈希口径（提示词 profile 变更）：连接不重建，旧条目保留共存。
+
+        不删旧行：切回默认提示词后历史译文仍可命中；新 profile 的写入
+        使用新键，不会覆盖旧条目（主键为 ``(hash, original)``）。
+        """
+        self._hash_func = hash_func
+        logger.info("翻译数据库哈希口径已切换（提示词 profile 变更，历史条目保留）")
 
     @property
     def path(self) -> Path:

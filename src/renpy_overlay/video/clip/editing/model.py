@@ -148,7 +148,8 @@ class TimelineModel(QObject):
         removed = clip.duration_ms
         rest = [
             c.with_timeline_start(
-                c.timeline_start_ms - removed if c.timeline_start_ms >= clip.timeline_end_ms
+                c.timeline_start_ms - removed
+                if c.timeline_start_ms >= clip.timeline_end_ms
                 else c.timeline_start_ms
             )
             for c in self._clips[:idx] + self._clips[idx + 1 :]
@@ -253,8 +254,7 @@ class TimelineModel(QObject):
                 blockers = [
                     o
                     for o in others
-                    if pos < o.timeline_end_ms
-                    and o.timeline_start_ms < pos + duration
+                    if pos < o.timeline_end_ms and o.timeline_start_ms < pos + duration
                 ]
                 if not blockers:
                     return origin

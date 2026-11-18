@@ -66,6 +66,29 @@ def wall_clock_ms(start_pts_ms: int, start_wall_ms: float, now_wall_ms: float) -
     return int(start_pts_ms + max(0.0, now_wall_ms - start_wall_ms))
 
 
+def renderer_clock_ms(
+    audio_clock_ms: float | None,
+    last_pts_ms: int | None,
+    last_present_wall_ms: float,
+    play_base_pts_ms: int,
+    play_base_wall_ms: float,
+    now_wall_ms: float,
+) -> int:
+    """渲染主时钟：音频优先；失效回退墙钟（基线跟随最后上屏帧）。
+
+    墙钟基线不采用 play 时刻基准：音频断供致基准失效后，解码供给被
+    vqueue 背压限制在 1x，play 基准墙钟会迅速超前于帧 pts，渲染陷入
+    持续弃帧（画面冻结、demux 洪水写入、PCM 暂存暴涨）。跟随最后
+    上屏帧推进让回退期渲染按实际进度平稳节流，音频恢复后重跳量亦从
+    追赶差缩回正常漂移。
+    """
+    if audio_clock_ms is not None:
+        return int(audio_clock_ms)
+    if last_pts_ms is not None and last_present_wall_ms > 0:
+        return wall_clock_ms(last_pts_ms, last_present_wall_ms, now_wall_ms)
+    return wall_clock_ms(play_base_pts_ms, play_base_wall_ms, now_wall_ms)
+
+
 def pace_wait_ms(frame_pts_ms: int, clock_ms: int) -> int:
     """当前帧距到期还差多少毫秒（≤0 即到期可上屏）。
 

@@ -26,9 +26,7 @@ from ..song_recognition.recorder import (
 logger = logging.getLogger("renpy_overlay.video.audio_capture")
 
 #: 是否存在至少一个可用的系统音频录制方案（缺失时录制降级为仅视频）
-RECORD_AVAILABLE = (
-    SOUNDCARD_AVAILABLE or PYAUDIOWPATCH_AVAILABLE or PYAUDIO_AVAILABLE
-)
+RECORD_AVAILABLE = SOUNDCARD_AVAILABLE or PYAUDIOWPATCH_AVAILABLE or PYAUDIO_AVAILABLE
 
 #: 逐块读取的块大小（帧）：兼顾停止响应速度与读取开销
 _CHUNK = 1024
@@ -79,9 +77,7 @@ def record_loopback(out_path: Path, stop_event: threading.Event) -> bool:
     return False
 
 
-def _loop_with_soundcard(
-    out_path: Path, stop_event: threading.Event
-) -> tuple[bool, str | None]:
+def _loop_with_soundcard(out_path: Path, stop_event: threading.Event) -> tuple[bool, str | None]:
     """方案 1：soundcard 默认扬声器环回（逐块阻塞读取，蓝牙耳机可能不支持）。"""
     try:
         import numpy as np
@@ -94,9 +90,7 @@ def _loop_with_soundcard(
             logger.info("[方案1] 检测到蓝牙耳机，soundcard 环回可能不支持")
             return False, "蓝牙耳机可能不支持 soundcard 环回"
 
-        loopback_mic = sc.get_microphone(
-            id=str(default_speaker.name), include_loopback=True
-        )
+        loopback_mic = sc.get_microphone(id=str(default_speaker.name), include_loopback=True)
         logger.info("[方案1] 环回录音持续进行（%s）", loopback_mic.name)
 
         wrote = False
@@ -169,9 +163,7 @@ def _loop_with_pyaudiowpatch(
         return False, str(exc)
 
 
-def _loop_with_pyaudio(
-    out_path: Path, stop_event: threading.Event
-) -> tuple[bool, str | None]:
+def _loop_with_pyaudio(out_path: Path, stop_event: threading.Event) -> tuple[bool, str | None]:
     """方案 3：pyaudio 立体声混音（需 Windows 手动启用该录音设备）。"""
     p = None
     try:
@@ -186,9 +178,7 @@ def _loop_with_pyaudio(
             info = p.get_device_info_by_index(i)
             name = str(info.get("name", ""))
             if int(info.get("maxInputChannels", 0)) > 0 and (
-                "立体声混音" in name
-                or "Stereo Mix" in name
-                or "stereo mix" in name
+                "立体声混音" in name or "Stereo Mix" in name or "stereo mix" in name
             ):
                 stereo_mix_index = i
                 logger.info("[方案3] 找到立体声混音设备：%s", name)

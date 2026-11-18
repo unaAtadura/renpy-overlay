@@ -549,15 +549,15 @@ def test_show_remote_clears_arm_hidden_and_shows_both():
     controller, _ = _make_controller(factory=factory)
     controller.on_hotkey_mode_changed(True)
     a, b = factory.created
-    controller.hide_arm_window()        # 自动化中间态（仅 B 隐藏）
-    controller.set_user_hidden(True)    # 「隐藏遥控器」：全部隐藏
+    controller.hide_arm_window()  # 自动化中间态（仅 B 隐藏）
+    controller.set_user_hidden(True)  # 「隐藏遥控器」：全部隐藏
     assert a.calls == ["show", "hide"]  # hide_arm 不动 A
     assert b.calls == ["show", "hide", "hide"]  # hide_arm 与抓屏前各 hide 一次
-    controller.set_user_hidden(False)   # 「显示遥控器」：全部显示 + 清中间态
+    controller.set_user_hidden(False)  # 「显示遥控器」：全部显示 + 清中间态
     assert a.calls == ["show", "hide", "show"]
     assert b.calls == ["show", "hide", "hide", "show"]
     controller.hide_windows()
-    controller.show_windows()           # 中间态已清：抓屏恢复双窗
+    controller.show_windows()  # 中间态已清：抓屏恢复双窗
     assert b.calls[-1] == "show"
 
 

@@ -138,9 +138,9 @@ def test_start_video_only_without_recorder_schemes(tmp_path):
     harness = _Harness(tmp_path, audio_available=False)
     assert harness.recorder.start() is True
     out_path, _, _ = harness.capture_calls[0]
-    assert out_path == (
-        tmp_path / "renpy_overlay_cache" / "video" / "20261011-101010.tmp.mkv"
-    ), "仅视频降级：同样录到 mkv 中间容器（停止时 remux 为 mp4）"
+    assert out_path == (tmp_path / "renpy_overlay_cache" / "video" / "20261011-101010.tmp.mkv"), (
+        "仅视频降级：同样录到 mkv 中间容器（停止时 remux 为 mp4）"
+    )
     assert harness.audio_calls == []
     assert harness.notifies[0] == RECORD_START_TEXT  # 三段提示文案不变
 

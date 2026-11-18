@@ -10,9 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 #: 绑定窗口入口图标（淡蓝色书本，与标题/正文文字同一视觉语言）
-BOUND_PREBUILD_ICON = str(
-    Path(__file__).parent.parent / "assets" / "icons" / "书籍1_book-one.svg"
-)
+BOUND_PREBUILD_ICON = str(Path(__file__).parent.parent / "assets" / "icons" / "书籍1_book-one.svg")
 #: 「定位翻译位置」入口图标（淡蓝色文档搜索，与既有入口同一视觉语言）
 BOUND_LOCATE_ICON = str(
     Path(__file__).parent.parent / "assets" / "icons" / "文档搜索_doc-search-two.svg"
@@ -27,9 +25,7 @@ BOUND_MODE_AUTO_ICON = str(
 )
 #: 「选项副作用日志」入口图标（淡蓝色对话气泡提示，与既有入口同一视觉语言；
 #: 原素材描边 #333 在入口条半透明黑底上不可辨，已统一改为主题淡蓝）
-CHOICE_LOG_ICON = str(
-    Path(__file__).parent.parent / "assets" / "icons" / "提示_tips-one.svg"
-)
+CHOICE_LOG_ICON = str(Path(__file__).parent.parent / "assets" / "icons" / "提示_tips-one.svg")
 
 
 def translation_mode_icon(auto_translate_on: bool) -> str:

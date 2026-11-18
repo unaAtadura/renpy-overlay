@@ -10,7 +10,7 @@ JSON 非法、字段类型不对时逐项回退默认值并记录日志（不回
       "auto_translate": true,             # 自动翻译开关（仅悬浮窗锁定状态生效，默认开启）
       "auto_translate_interval": 1.0,     # 自动翻译轮询间隔（秒）
       "show_original_text": false,        # 悬浮窗正文区是否随对话显示游戏原文（默认关闭）
-      "translation_cache_size_kb": 2048,  # 内存翻译缓存上限（KB）
+      "translation_cache_size_kb": 512,   # 内存翻译缓存上限（KB）
       "api_base_url": "http://127.0.0.1:1234",  # OpenAI 兼容 API 地址
       "api_timeout": 30.0,                # 请求超时（秒）
       "model": "",                        # 模型代号；空 = 自动用 /v1/models 的第一个
@@ -21,15 +21,15 @@ JSON 非法、字段类型不对时逐项回退默认值并记录日志（不回
       "api_key_chat": "",                 # AI 对话窗的 API Key（留空则跟随主链路 api_key）
       "enable_thinking": false,           # 模型思考（reasoning）模式开关，默认关闭
       "reasoning_effort": "none",         # 关闭思考时的 reasoning_effort 取值
-      "stream_window_width": 1760,        # 流式正文窗宽度（像素，被游戏窗口宽度钳制）
+      "stream_window_width": 1000,        # 流式正文窗宽度（像素，被游戏窗口宽度钳制）
       "stream_window_height": 200,        # 流式正文窗高度（像素）
-      "stream_window_font_size": 14,      # 流式正文窗字号（像素）
-      "stream_window_line_spacing": 1.45, # 流式正文行距倍数
-      "stream_window_title_font_size": 8, # 流式标题窗字号（像素）
-      "stream_window_title_gap": 4,       # 标题窗与正文窗的间距（像素）
+      "stream_window_font_size": 18,      # 流式正文窗字号（像素）
+      "stream_window_line_spacing": 1.15, # 流式正文行距倍数
+      "stream_window_title_font_size": 12, # 流式标题窗字号（像素）
+      "stream_window_title_gap": 2,       # 标题窗与正文窗的间距（像素）
       "translate_window_style": 1,        # 流式输出窗口样式（1=当前样式；2=半透明黑色悬浮窗新样式）
-      "body_fill_color": "#ADD8E6",       # 流式文字填充色（样式 1 的标题与正文；十六进制 #RGB/#RRGGBB）
-      "chat_window_width": 1760,          # AI 对话窗宽度（像素；缺省回退流式正文窗宽度）
+      "body_fill_color": "#FFFFFF",       # 流式文字填充色（样式 1 的标题与正文；十六进制 #RGB/#RRGGBB）
+      "chat_window_width": 1000,          # AI 对话窗宽度（像素；缺省回退流式正文窗宽度）
       "chat_window_height": 200,          # AI 对话窗高度（像素；缺省回退流式正文窗高度）
       "screenshot_compress_percent": 10,  # 截图翻译发送 API 前的等比压缩百分比（像素面积比）
       "recording_duration": 8,            # 听歌识曲录制系统音频的时长（秒）
@@ -46,6 +46,9 @@ JSON 非法、字段类型不对时逐项回退默认值并记录日志（不回
       "api_base_url_vision": "",          # 视觉链路独立 API 基址；空 = 跟随主链路 api_base_url
       "model_vision": "",                 # 视觉（识图）模型；空 = 自动向 /v1/models 发现（需 vision 能力）
       "api_key_vision": "",               # 视觉链路的 API Key（留空则不携带鉴权头）
+      "screenshot_prompt": "...",         # 截图翻译首轮指令（默认见 prompts.DEFAULT_SCREENSHOT_PROMPT）
+      "screenshot_retry_prompt": "...",   # 译文疑似未翻译时的强化重试指令（默认见 prompts.RETRY_SCREENSHOT_PROMPT）
+      "screenshot_verify_translation": true, # 译文校验（CJK 占比）；目标语言非中文时建议关闭
       "api_base_url_asr": "",             # 语音识别链路独立 API 基址；空 = 跟随主链路 api_base_url
       "model_asr": "",                    # 语音识别模型；空 = 跟随主链路 model（无备选模型）
       "api_key_asr": "",                  # 语音识别链路的 API Key（留空则跟随主链路 api_key）
@@ -53,15 +56,17 @@ JSON 非法、字段类型不对时逐项回退默认值并记录日志（不回
       "model_asr_rt": "",                # 实时语音识别模型（不回退其它链路，留空即不可用）
       "api_key_asr_rt": "",              # 实时语音识别的 API Key（不回退其它链路，留空即不可用）
       "fullscreen_mode": "sdl",           # 视频剪辑全屏渲染路径：sdl=SDL 独立窗口（默认）/ qt=Qt 顶层回退
-      "remote_screenshot_enable": true,   # 遥控截图开关（快捷键模式期间生成 A/B 触发/瞄准小圆窗）
-      "remote_screenshot_hide": false,    # 遥控截图初始隐藏（菜单初始「显示遥控器」，快捷键模式不自动显示 A/B）
+      "subtitle_system_prompt": "...",    # 一键字幕翻译系统提示词（默认见 prompts.SUBTITLE_ZH_SYSTEM_PROMPT）
+      "subtitle_max_line_chars": 16,      # 一键字幕每行最大字符数（中文 16；英文建议 32-42）
+      "remote_screenshot_enable": true,   # 遥控截图开关（快捷键模式期间生成 A/B 触发/对准小圆窗）
+      "remote_screenshot_hide": true,     # 遥控截图初始隐藏（菜单初始「显示遥控器」，快捷键模式不自动显示 A/B）
       "remote_screenshot_interval": 0.5,  # 遥控器自动化:周期截图间隔(秒)
       "remote_cache_size_count": 50,      # 遥控器自动化:内存循环队列缓存条数(签名↔译文)
       "remote_signature_algo": 1,         # 遥控器自动化:画面签名算法(1=精确哈希默认;2=感知签名)
       "remote_auto_store_enable": false,  # 遥控器自动化:成功后原图/缩略图是否写入 game_screenshot(默认不入库)
-      "remote_screenshot_diameterA": 100, # 遥控截图窗口 A（触发器）直径（像素）
-      "remote_screenshot_diameterB": 100, # 遥控截图窗口 B（瞄准器）直径（像素）
-      "max_concurrency": 8,               # 预构建自适应并发的上限（在途请求数）
+      "remote_screenshot_diameterA": 50,  # 遥控截图窗口 A（触发器）直径（像素）
+      "remote_screenshot_diameterB": 50,  # 遥控截图窗口 B（瞄准器）直径（像素）
+      "max_concurrency": 4,               # 预构建自适应并发的上限（在途请求数）
       "initial_concurrency": 1,           # 预构建本轮起步并发（保守起步自动爬坡）
       "concurrency_increase_after": 6,    # 连续成功多少条后并发 +1
       "latency_guard_seconds": 15.0,      # 时延闸门：近期中位时延超过此值不再升档
@@ -70,7 +75,7 @@ JSON 非法、字段类型不对时逐项回退默认值并记录日志（不回
       "include_tl_strings": true,         # 预构建是否把 game/tl/ 下的翻译文件纳入扫描
       "tl_langs": [],                     # 预构建 tl 语言过滤；空列表 = 全部语言
       "last_game_dir": "",                # 预构建上次选择的游戏目录（启动时预填）
-      "quick_menu_anchor_diameter": 50,   # 快捷菜单锚点圆形窗口直径（像素）
+      "quick_menu_anchor_diameter": 40,   # 快捷菜单锚点圆形窗口直径（像素）
     }
 """
 
@@ -83,6 +88,11 @@ import sys
 from dataclasses import dataclass
 from pathlib import Path
 
+from .prompts import (
+    DEFAULT_SCREENSHOT_PROMPT,
+    RETRY_SCREENSHOT_PROMPT,
+    SUBTITLE_ZH_SYSTEM_PROMPT,
+)
 from .screenshot.hotkeys import DEFAULT_WINDOW_HOTKEYS, parse_hotkey
 from .screenshot.remote_automation import (
     SIGNATURE_ALGO_EXACT,
@@ -102,7 +112,7 @@ CONFIG_FILENAME = "config.json"
 DEFAULT_AUTO_TRANSLATE = True  # 默认开启：锁定状态下自动翻译最新对话
 DEFAULT_AUTO_TRANSLATE_INTERVAL = 1.0
 DEFAULT_SHOW_ORIGINAL_TEXT = False
-DEFAULT_TRANSLATION_CACHE_SIZE_KB = 2048
+DEFAULT_TRANSLATION_CACHE_SIZE_KB = 512
 DEFAULT_MODEL = ""  # 空：自动向 /v1/models 查询第一个已加载模型
 DEFAULT_API_KEY = ""  # 空：不携带 Authorization 头
 #: AI 对话窗口专用链路：基址/模型/密钥三键紧跟主链路 api_key（需求），
@@ -113,10 +123,10 @@ DEFAULT_API_KEY_CHAT = ""
 DEFAULT_ENABLE_THINKING = False  # 模型思考（reasoning）模式默认关闭
 #: 请求超时（秒）：独立于 translator 的兜底常量（20.0），对慢端点更宽松
 DEFAULT_API_TIMEOUT = 30.0
-#: 正文窗尺寸：默认宽 = 历史 CLI 默认 880 的 2 倍，高与历史默认一致
-DEFAULT_STREAM_WINDOW_WIDTH = 1760
+#: 正文窗尺寸（像素）：默认 1000×200，宽度会被游戏窗口宽度钳制
+DEFAULT_STREAM_WINDOW_WIDTH = 1000
 DEFAULT_STREAM_WINDOW_HEIGHT = 200
-DEFAULT_STREAM_WINDOW_FONT_SIZE = 16  # 正文窗字号（像素）
+DEFAULT_STREAM_WINDOW_FONT_SIZE = 18  # 正文窗字号（像素）
 DEFAULT_STREAM_WINDOW_LINE_SPACING = 1.15  # 正文行距倍数
 DEFAULT_STREAM_WINDOW_TITLE_FONT_SIZE = 12  # 标题窗字号（像素）
 DEFAULT_STREAM_WINDOW_TITLE_GAP = 2  # 标题窗与正文窗间距（像素）
@@ -137,6 +147,10 @@ DEFAULT_API_BASE_URL_VISION = ""
 #: 视觉（识图）模型：与文本模型（model）彻底解耦；空 = 自动向 /v1/models 发现首个可用模型
 DEFAULT_MODEL_VISION = ""
 DEFAULT_API_KEY_VISION = ""  # 空：不携带 Authorization 头
+#: 截图强化重试指令默认值（同源 :data:`prompts.RETRY_SCREENSHOT_PROMPT`）
+DEFAULT_SCREENSHOT_RETRY_PROMPT = RETRY_SCREENSHOT_PROMPT
+#: 截图译文校验默认开启（按 CJK 占比判定；目标语言非中文时应关闭）
+DEFAULT_SCREENSHOT_VERIFY_TRANSLATION = True
 #: 语音识别（ASR）链路：基址/模型/密钥三键与视觉同构（紧跟 vision 三键便于编辑）；
 #: 基址空 = 跟随主链路 api_base_url，模型空 = 跟随主链路 model，密钥空 = 跟随主链路 api_key；无备选模型
 DEFAULT_API_BASE_URL_ASR = ""
@@ -150,6 +164,13 @@ DEFAULT_API_KEY_ASR_RT = ""
 #: 视频剪辑全屏渲染路径："sdl"=SDL 独立顶层窗口（默认）；"qt"=Qt 顶层窗口 +
 #: 画布重绑保底回退（外部移植方案实测 sdl 更稳，qt 存在窗口不显示风险）
 DEFAULT_FULLSCREEN_MODE = "sdl"
+#: 一键字幕系统提示词默认值（同源 :data:`prompts.SUBTITLE_ZH_SYSTEM_PROMPT`）
+DEFAULT_SUBTITLE_SYSTEM_PROMPT = SUBTITLE_ZH_SYSTEM_PROMPT
+#: 一键字幕每行最大字符数（默认 16，与 one_click_subtitle.MAX_LINE_CHARS 一致；
+#: 目标为外文时通常需要调大，且要与提示词中的行宽规则同步）
+DEFAULT_SUBTITLE_MAX_LINE_CHARS = 16
+MIN_SUBTITLE_MAX_LINE_CHARS = 4
+MAX_SUBTITLE_MAX_LINE_CHARS = 200
 #: 听歌识曲录制系统音频的时长（秒）：参考项目验证值
 DEFAULT_RECORDING_DURATION = 8
 #: 快捷键模式：主开关键默认 Alt+T（不含 Ctrl 以规避 Ren'Py 持续快进），窗口键默认数字 1-8（红橙黄绿青蓝紫黑）
@@ -160,9 +181,9 @@ DEFAULT_HOTKEY_MOUSE_ESCAPE = "alt+o"
 #: 遥控截图：快捷键模式期间生成的 A/B 触发/瞄准小圆窗（开关 + 各自直径，像素）
 DEFAULT_REMOTE_SCREENSHOT_ENABLE = True
 #: 用户级显隐初值：true 时进入快捷键模式生成 A/B 后保持隐藏（快捷菜单初始
-#: 「显示遥控器」）；默认 false 保持既有行为（生成即自动显示）。紧跟 enable（需求）
-DEFAULT_REMOTE_SCREENSHOT_HIDE = False
-DEFAULT_REMOTE_SCREENSHOT_DIAMETER = 100
+#: 「显示遥控器」）；默认 true（生成后保持隐藏，此后以用户操作为准）。紧跟 enable（需求）
+DEFAULT_REMOTE_SCREENSHOT_HIDE = True
+DEFAULT_REMOTE_SCREENSHOT_DIAMETER = 50
 #: 直径下限：再小无法瞄准与点击，低于回退默认
 MIN_REMOTE_SCREENSHOT_DIAMETER = 20
 #: 录制时长下限：过短的采样难以命中 Shazam 指纹库
@@ -217,8 +238,8 @@ DEFAULT_REMOTE_SIGNATURE_ALGO = SIGNATURE_ALGO_EXACT
 #: 不入库,防库膨胀;签名缓存写入与译文上屏不受本开关影响。默认关闭;
 #: 每次成功收尾现取(reload_config 热重载即时生效),放行入库置 true。
 DEFAULT_REMOTE_AUTO_STORE_ENABLE = False
-# 预构建自适应并发默认值（移植自 renpy-overlay-batch-translator）
-DEFAULT_MAX_CONCURRENCY = 8
+# 预构建自适应并发默认值（出厂值与 config.json 对齐）
+DEFAULT_MAX_CONCURRENCY = 4
 DEFAULT_INITIAL_CONCURRENCY = 1
 DEFAULT_CONCURRENCY_INCREASE_AFTER = 6
 DEFAULT_LATENCY_GUARD_SECONDS = 15.0
@@ -234,7 +255,7 @@ MAX_RETRIES_LIMIT = 10
 #: 快捷菜单锚点（future_右键快捷菜单_分离）：独立圆形半透明窗口直径（像素）。
 #: 直径为初始默认值，layout.json 记录的直径在恢复时优先（与布局优先于配置的
 #: 既定冲突规则一致）
-DEFAULT_QUICK_MENU_ANCHOR_DIAMETER = 50
+DEFAULT_QUICK_MENU_ANCHOR_DIAMETER = 40
 #: 直径下限：再小无法承载图标与点击，低于回退默认（与遥控截图小圆窗同口径）
 MIN_QUICK_MENU_ANCHOR_DIAMETER = 20
 
@@ -278,6 +299,10 @@ class AppConfig:
     api_base_url_vision: str = DEFAULT_API_BASE_URL_VISION
     model_vision: str = DEFAULT_MODEL_VISION
     api_key_vision: str = DEFAULT_API_KEY_VISION
+    # 截图翻译提示词与译文校验（默认中文指令；外文目标需自定义并关闭校验）
+    screenshot_prompt: str = DEFAULT_SCREENSHOT_PROMPT
+    screenshot_retry_prompt: str = DEFAULT_SCREENSHOT_RETRY_PROMPT
+    screenshot_verify_translation: bool = DEFAULT_SCREENSHOT_VERIFY_TRANSLATION
     # 语音识别（ASR）：三键追加到视觉三键之后，三种大模型 API 排在一起（需求）
     api_base_url_asr: str = DEFAULT_API_BASE_URL_ASR
     model_asr: str = DEFAULT_MODEL_ASR
@@ -288,6 +313,9 @@ class AppConfig:
     api_key_asr_rt: str = DEFAULT_API_KEY_ASR_RT
     # 视频剪辑（全屏渲染路径：sdl / qt，非法值回退 qt 保底）
     fullscreen_mode: str = DEFAULT_FULLSCREEN_MODE
+    # 一键字幕：批量翻译系统提示词与每行字符上限（协议规则须与提示词一致）
+    subtitle_system_prompt: str = DEFAULT_SUBTITLE_SYSTEM_PROMPT
+    subtitle_max_line_chars: int = DEFAULT_SUBTITLE_MAX_LINE_CHARS
     # 听歌识曲
     recording_duration: int = DEFAULT_RECORDING_DURATION
     # 截图翻译快捷键模式（主开关 + 8 个窗口键，均为全局热键）
@@ -364,9 +392,7 @@ def update_config_keys(updates: dict, path: Path | None = None) -> bool:
     raw.update(updates)
     try:
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(
-            json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-        )
+        target.write_text(json.dumps(raw, indent=2, ensure_ascii=False) + "\n", encoding="utf-8")
     except OSError as exc:
         logger.warning("保存配置失败（%s）：%s", target, exc)
         return False
@@ -389,6 +415,9 @@ def _write_defaults(target: Path) -> None:
         "api_base_url_vision": DEFAULT_API_BASE_URL_VISION,
         "model_vision": DEFAULT_MODEL_VISION,
         "api_key_vision": DEFAULT_API_KEY_VISION,
+        "screenshot_prompt": DEFAULT_SCREENSHOT_PROMPT,
+        "screenshot_retry_prompt": DEFAULT_SCREENSHOT_RETRY_PROMPT,
+        "screenshot_verify_translation": DEFAULT_SCREENSHOT_VERIFY_TRANSLATION,
         "api_base_url_asr": DEFAULT_API_BASE_URL_ASR,
         "model_asr": DEFAULT_MODEL_ASR,
         "api_key_asr": DEFAULT_API_KEY_ASR,
@@ -396,6 +425,8 @@ def _write_defaults(target: Path) -> None:
         "model_asr_rt": DEFAULT_MODEL_ASR_RT,
         "api_key_asr_rt": DEFAULT_API_KEY_ASR_RT,
         "fullscreen_mode": DEFAULT_FULLSCREEN_MODE,
+        "subtitle_system_prompt": DEFAULT_SUBTITLE_SYSTEM_PROMPT,
+        "subtitle_max_line_chars": DEFAULT_SUBTITLE_MAX_LINE_CHARS,
         "enable_thinking": DEFAULT_ENABLE_THINKING,
         "reasoning_effort": DEFAULT_REASONING_EFFORT,
         "api_timeout": DEFAULT_API_TIMEOUT,
@@ -554,7 +585,9 @@ def _read_fullscreen_mode(raw: dict) -> str:
     """视频剪辑全屏渲染路径校验（仅 sdl/qt）：非法值回退 qt（attach 保底）。"""
     value = raw.get("fullscreen_mode", DEFAULT_FULLSCREEN_MODE)
     if not isinstance(value, str):
-        logger.warning("fullscreen_mode 不是字符串（%r），回退默认 %r", value, DEFAULT_FULLSCREEN_MODE)
+        logger.warning(
+            "fullscreen_mode 不是字符串（%r），回退默认 %r", value, DEFAULT_FULLSCREEN_MODE
+        )
         return DEFAULT_FULLSCREEN_MODE
     mode = value.strip().lower()
     if mode not in ("sdl", "qt"):
@@ -583,8 +616,7 @@ def _read_signature_algo(raw: dict) -> int:
     )
     if not legal:
         logger.warning(
-            "remote_signature_algo 非法(%r,仅支持 1=精确哈希/2=感知签名),"
-            "回退默认 %d(精确哈希)",
+            "remote_signature_algo 非法(%r,仅支持 1=精确哈希/2=感知签名),回退默认 %d(精确哈希)",
             value,
             DEFAULT_REMOTE_SIGNATURE_ALGO,
         )
@@ -784,11 +816,18 @@ def load_config(path: Path | None = None) -> AppConfig:
         screenshot_compress_percent=_read_percent(
             raw, "screenshot_compress_percent", DEFAULT_SCREENSHOT_COMPRESS_PERCENT
         ),
-        api_base_url_vision=_read_str(
-            raw, "api_base_url_vision", DEFAULT_API_BASE_URL_VISION
-        ),
+        api_base_url_vision=_read_str(raw, "api_base_url_vision", DEFAULT_API_BASE_URL_VISION),
         model_vision=_read_str(raw, "model_vision", DEFAULT_MODEL_VISION),
         api_key_vision=_read_str(raw, "api_key_vision", DEFAULT_API_KEY_VISION),
+        screenshot_prompt=_read_str(
+            raw, "screenshot_prompt", DEFAULT_SCREENSHOT_PROMPT, allow_empty=False
+        ),
+        screenshot_retry_prompt=_read_str(
+            raw, "screenshot_retry_prompt", DEFAULT_SCREENSHOT_RETRY_PROMPT, allow_empty=False
+        ),
+        screenshot_verify_translation=_read_bool(
+            raw, "screenshot_verify_translation", DEFAULT_SCREENSHOT_VERIFY_TRANSLATION
+        ),
         api_base_url_asr=_read_str(raw, "api_base_url_asr", DEFAULT_API_BASE_URL_ASR),
         model_asr=_read_str(raw, "model_asr", DEFAULT_MODEL_ASR),
         api_key_asr=_read_str(raw, "api_key_asr", DEFAULT_API_KEY_ASR),
@@ -796,14 +835,22 @@ def load_config(path: Path | None = None) -> AppConfig:
         model_asr_rt=_read_str(raw, "model_asr_rt", DEFAULT_MODEL_ASR_RT),
         api_key_asr_rt=_read_str(raw, "api_key_asr_rt", DEFAULT_API_KEY_ASR_RT),
         fullscreen_mode=_read_fullscreen_mode(raw),
+        subtitle_system_prompt=_read_str(
+            raw, "subtitle_system_prompt", DEFAULT_SUBTITLE_SYSTEM_PROMPT, allow_empty=False
+        ),
+        subtitle_max_line_chars=_read_int_in_range(
+            raw,
+            "subtitle_max_line_chars",
+            DEFAULT_SUBTITLE_MAX_LINE_CHARS,
+            MIN_SUBTITLE_MAX_LINE_CHARS,
+            MAX_SUBTITLE_MAX_LINE_CHARS,
+        ),
         recording_duration=_read_positive_int(
             raw, "recording_duration", DEFAULT_RECORDING_DURATION, MIN_RECORDING_DURATION
         ),
         hotkey_main=_read_hotkey(raw, "hotkey_main", DEFAULT_HOTKEY_MAIN),
         hotkey_windows=_read_hotkeys(raw),
-        hotkey_mouse_escape=_read_hotkey(
-            raw, "hotkey_mouse_escape", DEFAULT_HOTKEY_MOUSE_ESCAPE
-        ),
+        hotkey_mouse_escape=_read_hotkey(raw, "hotkey_mouse_escape", DEFAULT_HOTKEY_MOUSE_ESCAPE),
         remote_screenshot_enable=_read_bool(
             raw, "remote_screenshot_enable", DEFAULT_REMOTE_SCREENSHOT_ENABLE
         ),

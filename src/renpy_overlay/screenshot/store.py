@@ -86,6 +86,10 @@ CREATE TABLE IF NOT EXISTS screenshot_signature_cache (
     created_ts BIGINT NOT NULL,
     updated_ts BIGINT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS overlay_meta (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 CREATE INDEX IF NOT EXISTS idx_ssc_updated ON screenshot_signature_cache(updated_ts);
 """
 
@@ -141,7 +145,12 @@ class ScreenshotStore:
         except sqlite3.Error as exc:
             self._degrade("写入", exc)
             return None
-        logger.debug("截图记录已写入（id=%s，译文 %d 字）：%s", cursor.lastrowid, len(ocr_text), self._db_path)
+        logger.debug(
+            "截图记录已写入（id=%s，译文 %d 字）：%s",
+            cursor.lastrowid,
+            len(ocr_text),
+            self._db_path,
+        )
         return int(cursor.lastrowid)
 
     def delete(self, record_id: int) -> bool:
@@ -167,9 +176,7 @@ class ScreenshotStore:
         if self._broken:
             return None
         try:
-            row = self._conn.execute(
-                "SELECT MIN(ts), MAX(ts) FROM game_screenshot"
-            ).fetchone()
+            row = self._conn.execute("SELECT MIN(ts), MAX(ts) FROM game_screenshot").fetchone()
         except sqlite3.Error as exc:
             self._degrade("查询首末时间", exc)
             return None
@@ -222,12 +229,12 @@ class ScreenshotStore:
         return int(row[0]) if row else 0
 
     # ---- 签名缓存(遥控器自动化持久化两级命中;仅主线程,_degrade 同模式) ----
-    
+
     def lookup_signature(
         self, sig_bytes: bytes, means: tuple[int, ...] | None = None
     ) -> str | None:
         """按签名查找缓存译文;未命中/降级/异常返回 None(语义=未命中)。
-    
+
         按签名 BLOB 长度自动分派算法(调用方无需传算法标识,混存表天然隔离):
         - 512 字节网格(感知签名):SQL 区均值预筛(仅网格行)后逐条零超阈
           细比较;``means`` 缺失为防御性未命中(正常路径由宿主侧
@@ -238,15 +245,14 @@ class ScreenshotStore:
         if len(sig_bytes) == SIGNATURE_SIZE[0] * SIGNATURE_SIZE[1]:
             return self._lookup_perceptual(sig_bytes, means)
         return self._lookup_exact(sig_bytes)
-    
+
     def _lookup_exact(self, sig_bytes: bytes) -> str | None:
         """精确哈希路径:``signature = ?`` 单条 SQL 精确匹配。"""
         if self._broken:
             return None
         try:
             row = self._conn.execute(
-                "SELECT id, translated FROM screenshot_signature_cache "
-                "WHERE signature = ? LIMIT 1",
+                "SELECT id, translated FROM screenshot_signature_cache WHERE signature = ? LIMIT 1",
                 (bytes(sig_bytes),),
             ).fetchone()
         except sqlite3.Error as exc:
@@ -257,10 +263,8 @@ class ScreenshotStore:
         self._touch_lru(int(row[0]))
         logger.debug("签名缓存命中(id=%s,译文 %d 字)", row[0], len(row[1]))
         return str(row[1])
-    
-    def _lookup_perceptual(
-        self, sig_bytes: bytes, means: tuple[int, ...] | None
-    ) -> str | None:
+
+    def _lookup_perceptual(self, sig_bytes: bytes, means: tuple[int, ...] | None) -> str | None:
         """感知签名路径:区均值预筛 + 零超阈细比较(dev 基线语义)。"""
         if self._broken:
             return None
@@ -281,7 +285,7 @@ class ScreenshotStore:
             logger.debug("签名缓存命中(id=%s,译文 %d 字)", row_id, len(translated))
             return str(translated)
         return None
-    
+
     def _prescreen_rows(self, means: tuple[int, ...]):
         """区均值预筛候选(最新优先;length=512 已排除全部 digest 行)。"""
         params: list[object] = []
@@ -289,7 +293,7 @@ class ScreenshotStore:
             params.extend((int(mean), SIGNATURE_CACHE_PRESCREEN_TOLERANCE))
         params.append(SIGNATURE_CACHE_QUERY_LIMIT)
         return self._conn.execute(_SIG_CACHE_PRESCREEN_SQL, params).fetchall()
-    
+
     def _touch_lru(self, row_id: int) -> None:
         """命中刷新 LRU 活性(把被命中条目移出冷端淘汰候选区);失败仅降级。"""
         try:
@@ -312,7 +316,7 @@ class ScreenshotStore:
         means: tuple[int, ...] | None = None,
     ) -> bool:
         """写入/去重一条签名缓存;失败返回 False(不影响调用方主流程)。
-    
+
         按签名 BLOB 长度自动分派算法(与 lookup 同口径,混存表天然隔离):
         - 512 字节网格(感知签名):信息量护栏(签名极差 < 16 拒写,防网格
           量化碰撞)→ 区均值预筛去重(相似条目覆盖译文)→ INSERT(承载
@@ -341,7 +345,7 @@ class ScreenshotStore:
         return self._put_exact(
             sig_bytes, text, region_width, region_height, screenshot_id, capacity
         )
-    
+
     def _put_exact(
         self,
         sig_bytes: bytes,
@@ -365,9 +369,7 @@ class ScreenshotStore:
                     (text, now, int(row[0])),
                 )
                 self._conn.commit()
-                logger.info(
-                    "签名缓存同哈希条目已覆盖(id=%d,译文 %d 字)", int(row[0]), len(text)
-                )
+                logger.info("签名缓存同哈希条目已覆盖(id=%d,译文 %d 字)", int(row[0]), len(text))
                 return True
             cursor = self._conn.execute(
                 "INSERT INTO screenshot_signature_cache ("
@@ -400,7 +402,7 @@ class ScreenshotStore:
         if capacity is not None:
             self.prune_cold_random(int(capacity))
         return True
-    
+
     def _put_perceptual(
         self,
         sig_bytes: bytes,
@@ -435,9 +437,7 @@ class ScreenshotStore:
                     (text, now, hit_id),
                 )
                 self._conn.commit()
-                logger.info(
-                    "签名缓存相似条目已覆盖(id=%d,译文 %d 字)", hit_id, len(text)
-                )
+                logger.info("签名缓存相似条目已覆盖(id=%d,译文 %d 字)", hit_id, len(text))
                 return True
             cursor = self._conn.execute(
                 "INSERT INTO screenshot_signature_cache ("
@@ -477,13 +477,77 @@ class ScreenshotStore:
         if self._broken:
             return -1
         try:
-            row = self._conn.execute(
-                "SELECT COUNT(*) FROM screenshot_signature_cache"
-            ).fetchone()
+            row = self._conn.execute("SELECT COUNT(*) FROM screenshot_signature_cache").fetchone()
         except sqlite3.Error as exc:
             self._degrade("统计签名缓存", exc)
             return -1
         return int(row[0]) if row else 0
+
+    # ---- 提示词 profile（签名缓存随目标语言失效） ---------------------------
+
+    def meta_get(self, key: str) -> str | None:
+        """读取元数据键；缺失或降级返回 ``None``。"""
+        if self._broken:
+            return None
+        try:
+            row = self._conn.execute(
+                "SELECT value FROM overlay_meta WHERE key = ?", (str(key),)
+            ).fetchone()
+        except sqlite3.Error as exc:
+            self._degrade("读取元数据", exc)
+            return None
+        return str(row[0]) if row else None
+
+    def meta_set(self, key: str, value: str) -> bool:
+        """写入 / 覆盖元数据键；失败返回 False（已降级）。"""
+        if self._broken:
+            return False
+        try:
+            self._conn.execute(
+                "INSERT INTO overlay_meta (key, value) VALUES (?, ?) "
+                "ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (str(key), str(value)),
+            )
+            self._conn.commit()
+        except sqlite3.Error as exc:
+            self._degrade("写入元数据", exc)
+            return False
+        return True
+
+    def clear_signature_cache(self) -> int:
+        """清空签名缓存（提示词 profile 变更），返回删除行数。"""
+        if self._broken:
+            return 0
+        try:
+            cursor = self._conn.execute("DELETE FROM screenshot_signature_cache")
+            self._conn.commit()
+        except sqlite3.Error as exc:
+            self._degrade("清空签名缓存", exc)
+            return 0
+        removed = max(0, int(cursor.rowcount))
+        logger.info("签名缓存已清空（截图提示词 profile 变更）：%d 条", removed)
+        return removed
+
+    def ensure_signature_profile(self, profile: str) -> int:
+        """记录 / 校验截图提示词指纹；不一致则清空签名缓存并写回。
+
+        首次运行（无记录）视为历史默认口径：只写入不清空，保证升级后
+        默认配置下旧缓存继续命中。返回删除行数。
+        """
+        stored = self.meta_get("screenshot_profile")
+        if stored is None:
+            self.meta_set("screenshot_profile", profile)
+            return 0
+        if stored == profile:
+            return 0
+        removed = self.clear_signature_cache()
+        self.meta_set("screenshot_profile", profile)
+        logger.info(
+            "截图提示词 profile 变更：%r → %r，签名缓存已重建",
+            stored,
+            profile,
+        )
+        return removed
 
     def prune_cold_random(self, high: int) -> int:
         """超限水位淘汰（冷端随机）：返回实际删除行数；异常降级返回 0。
@@ -496,9 +560,7 @@ class ScreenshotStore:
         if self._broken:
             return 0
         try:
-            row = self._conn.execute(
-                "SELECT COUNT(*) FROM screenshot_signature_cache"
-            ).fetchone()
+            row = self._conn.execute("SELECT COUNT(*) FROM screenshot_signature_cache").fetchone()
             total = int(row[0]) if row else 0
             if total <= int(high):
                 return 0
@@ -556,9 +618,7 @@ class ScreenshotStore:
     def _degrade(self, action: str, exc: Exception) -> None:
         if not self._broken:
             self._broken = True
-            logger.error(
-                "截图数据库%s失败（%s），后续降级为不入库：%s", action, self._db_path, exc
-            )
+            logger.error("截图数据库%s失败（%s），后续降级为不入库：%s", action, self._db_path, exc)
         else:  # pragma: no cover - 已降级后不应再进入（短路保护）
             logger.debug("截图数据库%s继续失败（已降级）：%s", action, exc)
 
@@ -579,9 +639,7 @@ def open_store(game_dir) -> ScreenshotStore | None:
         connection = sqlite3.connect(db_path)
         connection.executescript(_SCHEMA_SCRIPT)
         connection.commit()
-        cached = connection.execute(
-            "SELECT COUNT(*) FROM screenshot_signature_cache"
-        ).fetchone()
+        cached = connection.execute("SELECT COUNT(*) FROM screenshot_signature_cache").fetchone()
     except (OSError, sqlite3.Error) as exc:
         logger.warning("初始化截图数据库失败（%s），降级为不入库：%s", db_path, exc)
         return None

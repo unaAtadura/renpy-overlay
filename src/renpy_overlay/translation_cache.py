@@ -30,13 +30,39 @@ MAX_CACHE_BYTES = 256 * 1024
 HashFunc = Callable[[str], str]
 
 
-def hash_original(text: str) -> str:
+def hash_original(text: str, profile: str = "") -> str:
     """原文的稳定哈希键：sha256 前 128 位（32 个十六进制字符）。
 
     跨进程、跨运行结果一致，保证内存缓存与 SQLite 记录能相互对应；
     不用内置 ``hash()``（带随机化盐，重启即变）。
+
+    ``profile`` 为目标提示词指纹（见 :func:`translation_profile_id`）：
+    空串 = 历史默认口径，哈希值与升级前完全一致（旧库继续命中）；
+    非空时把指纹并入摘要，不同目标语言/风格的缓存互不干扰。
     """
-    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:32]
+    payload = text if not profile else f"{profile}\x00{text}"
+    return hashlib.sha256(payload.encode("utf-8")).hexdigest()[:32]
+
+
+def translation_profile_id(prompt: str, default_prompt: str) -> str:
+    """目标提示词 → 缓存 profile 标识（纯函数，离线可测）。
+
+    与默认提示词完全相同时返回空串：此时 :func:`hash_original` 保持历史
+    算法，升级后旧缓存（内存/SQLite/预构建）全部继续命中。用户自定义后
+    返回 8 位摘要，新条目写入新键、旧条目自然不再命中（共存不互相覆盖），
+    从而避免"切换目标语言后仍返回旧中文译文"。
+    """
+    text = str(prompt or "")
+    if text == default_prompt:
+        return ""
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()[:8]
+
+
+def make_hash_func(profile: str) -> HashFunc:
+    """按 profile 生成符合 ``HashFunc`` 单参签名的哈希函数。"""
+    if not profile:
+        return hash_original
+    return lambda text: hash_original(text, profile=profile)
 
 
 def choice_translation_text(items: list[str]) -> str:
@@ -65,6 +91,16 @@ class TranslationCache:
         self._buckets: dict[str, list[tuple[str, str]]] = {}
         self._order: OrderedDict[tuple[str, str], int] = OrderedDict()
         self._bytes = 0  # 全表 哈希 + 原文 + 译文 的 UTF-8 字节数之和
+
+    def set_hash_func(self, hash_func: HashFunc) -> None:
+        """切换哈希函数并清空内存缓存（提示词 profile 变更时由宿主调用）。
+
+        旧键下的记录已无法命中，留着只占容量，故直接清空；SQLite 侧由
+        ``TranslationStore.set_hash_func`` 保留历史条目（只换哈希口径）。
+        """
+        self._hash_func = hash_func
+        self.clear()
+        logger.info("翻译缓存哈希已切换（提示词 profile 变更），内存缓存已清空")
 
     @property
     def max_bytes(self) -> int:

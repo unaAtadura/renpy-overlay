@@ -115,9 +115,7 @@ def clamp_point_to_rect(pt: tuple[int, int], rect: tuple[int, int, int, int]) ->
     return (x, y)
 
 
-def mouse_hook_outcome(
-    event: int, pt: tuple[int, int], rect: tuple[int, int, int, int]
-) -> str:
+def mouse_hook_outcome(event: int, pt: tuple[int, int], rect: tuple[int, int, int, int]) -> str:
     """低级鼠标钩子事件决策（纯函数）。
 
     - ``OUTCOME_SWALLOW``：点击/滚轮类事件落在矩形外 → 吞掉（范围外
@@ -170,9 +168,7 @@ class MouseLockController(QAbstractNativeEventFilter):
         self._get_clip_cursor = get_clip_cursor or win32api.get_clip_cursor
         self._set_mouse_hook = set_mouse_hook_fn or win32api.set_mouse_hook
         self._unset_mouse_hook = unset_mouse_hook_fn or win32api.unset_mouse_hook
-        self._call_next_mouse_hook = (
-            call_next_mouse_hook_fn or win32api.call_next_mouse_hook
-        )
+        self._call_next_mouse_hook = call_next_mouse_hook_fn or win32api.call_next_mouse_hook
 
         self._enabled = False  # 菜单开关状态（决定热键注册与范围窗口存在）
         self._engaged = False  # 双击锁定已生效（鼠标当前被限制）
@@ -244,9 +240,7 @@ class MouseLockController(QAbstractNativeEventFilter):
         可见；恢复后与隐藏前完全一致）。
         """
         return [
-            window
-            for window in (self._indicator_window, self._region_window)
-            if window is not None
+            window for window in (self._indicator_window, self._region_window) if window is not None
         ]
 
     def _teardown(self) -> None:
@@ -386,9 +380,7 @@ class MouseLockController(QAbstractNativeEventFilter):
         proc = win32api.LOWLEVEL_MOUSE_PROC(self._on_mouse_hook)
         hook = self._set_mouse_hook(proc)
         if hook is None:
-            logger.warning(
-                "低级鼠标钩子安装失败（ClipCursor 仍生效），范围外拦截能力降级"
-            )
+            logger.warning("低级鼠标钩子安装失败（ClipCursor 仍生效），范围外拦截能力降级")
             return
         self._mouse_hook = hook
         self._mouse_hook_proc = proc
@@ -426,9 +418,7 @@ class MouseLockController(QAbstractNativeEventFilter):
                 if outcome == OUTCOME_CLAMP:
                     clamped = clamp_point_to_rect(pt, self._region_rect)
                     info.pt.x, info.pt.y = clamped
-                    self._log_hook_throttled(
-                        "范围外移动已钳回 %r -> %r", pt, clamped
-                    )
+                    self._log_hook_throttled("范围外移动已钳回 %r -> %r", pt, clamped)
             return self._call_next_mouse_hook(self._mouse_hook, ncode, wparam, lparam)
         except Exception:
             logger.exception("低级鼠标钩子回调异常，本次事件已放行")

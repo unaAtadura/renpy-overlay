@@ -361,9 +361,7 @@ class ScreenshotWindow(QWidget):
             # 保证命中测试缓存与真实状态一致（进入与退出都生效）
             win32api.set_clickthrough(self.hwnd, enable)
         except Exception:  # pragma: no cover - 窗口销毁竞态
-            logger.warning(
-                "截图窗口 #%d 设置鼠标穿透失败（enable=%r）", self._index, enable
-            )
+            logger.warning("截图窗口 #%d 设置鼠标穿透失败（enable=%r）", self._index, enable)
         if not enable:
             self.recreate_native_window()
 

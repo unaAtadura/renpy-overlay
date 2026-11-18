@@ -61,6 +61,8 @@ git merge main   # 回合同步，红线二要求，合入 main 后立即执行
 每次提交与推送前，逐项确认：
 
 - [ ] `git branch --show-current` 输出与预期目标分支一致（红线三）；
+- [ ] `uv run ruff check .` 与 `uv run ruff format --check .` 通过（或 `uv run pre-commit run --all-files` 一把过；已装 pre-commit 钩子时提交会自动执行）；
+- [ ] 格式化变更与功能变更未混入同一提交（纯格式化提交单独成笔，提交消息注明无功能变更）；
 - [ ] 目标分支为 `main` 时：本次变更已完成完整人工测试，可编译、可正常运行（红线一）；
 - [ ] 目标分支为 `main` 时：已准备好合并完成后立即回合同步到 `dev`（红线二）；
 - [ ] 来源分支与目标分支符合工作流：改动从 `dev`（或从 `dev` 切出的 `feat/*`）出发，未直接在 `main` 上开发；

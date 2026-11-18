@@ -123,9 +123,7 @@ class _ClickableSlider(QSlider):
 
     def mousePressEvent(self, event) -> None:  # noqa: N802
         if event.button() == Qt.MouseButton.LeftButton:
-            value = slider_value_from_click(
-                event.position().x(), self.width(), self.maximum()
-            )
+            value = slider_value_from_click(event.position().x(), self.width(), self.maximum())
             self.setValue(value)
             self.sliderMoved.emit(value)
             self._dragging = True
@@ -135,9 +133,7 @@ class _ClickableSlider(QSlider):
 
     def mouseMoveEvent(self, event) -> None:  # noqa: N802
         if self._dragging and (event.buttons() & Qt.MouseButton.LeftButton):
-            value = slider_value_from_click(
-                event.position().x(), self.width(), self.maximum()
-            )
+            value = slider_value_from_click(event.position().x(), self.width(), self.maximum())
             self.setValue(value)
             self.sliderMoved.emit(value)
             event.accept()
@@ -204,12 +200,8 @@ class PlayerPane(QWidget):
         self._video_path: str | None = None
 
         # ---- 播放引擎（SDL2 + PyAV） ----------------------------------------
-        self._player = (
-            player_factory(self) if player_factory is not None else VideoPlayer(self)
-        )
-        self._player.open_failed.connect(
-            lambda text: self.set_status(f"打开失败：{text}")
-        )
+        self._player = player_factory(self) if player_factory is not None else VideoPlayer(self)
+        self._player.open_failed.connect(lambda text: self.set_status(f"打开失败：{text}"))
         self._fps = DEFAULT_FPS
         self._clock_ms = clock_ms or (lambda: time.monotonic() * 1000.0)
         self._last_seek_ms = -1.0

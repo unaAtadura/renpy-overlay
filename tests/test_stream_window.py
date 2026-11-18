@@ -110,9 +110,9 @@ def test_pair_layout_clamps_degenerate_values():
 
 
 def test_pair_layout_with_config_size():
-    """正文窗尺寸来自配置（如默认 1760x200）时：整体几何与两窗拆分保持一致，
+    """正文窗尺寸来自配置（如 1760x200）时：整体几何与两窗拆分保持一致，
     超出游戏窗口的宽度仍被 compute_geometry 的既有规则钳制。"""
-    config_total = (1760, 200 + TITLE_H + GAP)  # config 默认正文窗尺寸 + 标题/间距
+    config_total = (1760, 200 + TITLE_H + GAP)  # 示例正文窗尺寸 + 标题/间距
     total = compute_geometry(GAME, config_total, "top-center")
     title, body = pair_layout(total, TITLE_H, GAP)
     assert (body[2], body[3]) == (1176, 200)  # 宽被钳到 1200 - 2*MARGIN，高保持配置值
@@ -290,10 +290,7 @@ def test_drag_scroll_rate_fast_zone():
     """快速区（超过 120px）：慢速的 5 倍，即每 0.2 秒 1 格滚轮。"""
     dy = DRAG_SCROLL_FAST_PX + 1.0
     fast = (
-        DRAG_SCROLL_FAST_FACTOR
-        * DRAG_SCROLL_SLOW_NOTCHES_PER_SEC
-        * WHEEL_LINES_PER_NOTCH
-        * LINE_H
+        DRAG_SCROLL_FAST_FACTOR * DRAG_SCROLL_SLOW_NOTCHES_PER_SEC * WHEEL_LINES_PER_NOTCH * LINE_H
     )
     assert body_drag_scroll_rate(-dy, LINE_H) == fast
     assert body_drag_scroll_rate(dy, LINE_H) == -fast
