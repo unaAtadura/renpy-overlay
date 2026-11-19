@@ -184,7 +184,7 @@ def test_menu_layout_and_order(monkeypatch):
     退出（设置与退出之间无分隔线）。"""
     menu, _calls = _open(monkeypatch, recorder=_StubRecorder("录制视频"))
     assert _layout(menu) == [
-        "创建截图窗口（0/8）",
+        "创建截图窗口（0/12）",
         "销毁截图窗口",
         # 无快捷键模式与锁鼠标控制器时无对应项
         "---",

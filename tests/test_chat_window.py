@@ -49,14 +49,27 @@ def test_chat_system_prompt_requests_plain_text():
 
 
 def test_color_labels_match_frame_color_order():
-    # 八色边框按创建序命名：红橙黄绿青蓝紫黑（与 FRAME_COLORS 一一对应）
+    # 十二色边框按创建序命名：红/红橙/橙/橙黄/黄/黄绿/绿/蓝绿/蓝/蓝紫/紫/紫红
     labels = [color_label(color) for color in FRAME_COLORS]
     assert labels == list(FRAME_COLOR_NAMES)
-    assert labels == ["红", "橙", "黄", "绿", "青", "蓝", "紫", "黑"]
+    assert labels == [
+        "红",
+        "红橙",
+        "橙",
+        "橙黄",
+        "黄",
+        "黄绿",
+        "绿",
+        "蓝绿",
+        "蓝",
+        "蓝紫",
+        "紫",
+        "紫红",
+    ]
 
 
 def test_color_label_unknown_color_falls_back_to_hex():
-    # 防御性兜底：非八色的边框色回退十六进制色值（下拉列表仍可区分窗口）
+    # 防御性兜底：非十二色的边框色回退十六进制色值（下拉列表仍可区分窗口）
     assert color_label(QColor(1, 2, 3)) == "#010203"
 
 

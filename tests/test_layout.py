@@ -192,10 +192,12 @@ def test_quick_menu_anchor_missing_locked_defaults_locked():
 
 
 def test_screenshot_entries_truncated_to_limit():
+    assert layout.MAX_SCREENSHOT_WINDOWS == 12  # 上限单一事实来源钉住
     entries = [(i * 10, 0, 300, 200, False) for i in range(layout.MAX_SCREENSHOT_WINDOWS + 4)]
     state = layout.parse_layout(_snapshot(screenshot_windows=entries))
-    # 需求：不得超过 8 个——截断保留前 8 个（创建序优先）
-    assert len(state.screenshot_windows) == layout.MAX_SCREENSHOT_WINDOWS
+    # 需求：不得超过 12 个——截断保留前 12 个（创建序优先）
+    assert len(state.screenshot_windows) == 12
+    assert [entry.x for entry in state.screenshot_windows] == [i * 10 for i in range(12)]
 
 
 def test_screenshot_non_dict_entry_dropped():

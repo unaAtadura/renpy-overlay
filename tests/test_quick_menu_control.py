@@ -484,7 +484,7 @@ def test_show_context_menu_uses_injected_menu_factory(monkeypatch):
     menu = _menu_with()
     menu.show_context_menu(QPoint(0, 0), menu_factory=lambda: fake_menu)
     assert fake_menu.exec_positions == [QPoint(0, 0)]
-    assert "创建截图窗口（0/8）" in _menu_labels(fake_menu)
+    assert "创建截图窗口（0/12）" in _menu_labels(fake_menu)
 
 
 def _automation_stub(calls: list[str]) -> SimpleNamespace:

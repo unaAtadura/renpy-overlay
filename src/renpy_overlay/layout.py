@@ -17,7 +17,7 @@
   窗口的偏移（null = 从未拖动 = 自动停靠）与退出时总几何（win32 物理像素，
   仅诊断与离屏校验，不作为恢复依据）；
 - 已创建的截图区域：大小、位置、锁定状态，数组序即创建序；数量超过上限
-  （``MAX_SCREENSHOT_WINDOWS``，与 QuickMenu 同源）截断保留前 8 个；
+  （``MAX_SCREENSHOT_WINDOWS``，与 QuickMenu 同源）截断保留前 12 个；
 - 截图快捷键模式开关（仅模式状态；主开关状态不记录——恢复后恒为关）；
 - 选项副作用日志窗口：是否打开、大小、位置、锁定状态（跳过注入模式由宿主
   侧硬守卫不恢复，本模块照记不误）；
@@ -59,9 +59,9 @@ LAYOUT_FILENAME = "layout.json"
 #: 兼容：未来新增字段只增不改语义，旧工具读到高版本直接放弃而非误读）
 LAYOUT_VERSION = 1
 
-#: 截图窗口数量上限（与 QuickMenu.MAX_WINDOWS 同源：需求上限 8，超出截断保留
-#: 前 8 个。常量单列于此，避免纯逻辑模块依赖 Qt 组件模块）
-MAX_SCREENSHOT_WINDOWS = 8
+#: 截图窗口数量上限（与 QuickMenu.MAX_WINDOWS 同源：需求上限 12，超出截断保留
+#: 前 12 个。常量单列于此，避免纯逻辑模块依赖 Qt 组件模块）
+MAX_SCREENSHOT_WINDOWS = 12
 #: 截图窗口最小尺寸（与 ScreenshotWindow 构造 setMinimumSize 同源口径）
 MIN_SCREENSHOT_WINDOW_WIDTH = 80
 MIN_SCREENSHOT_WINDOW_HEIGHT = 60
@@ -214,7 +214,7 @@ def _read_stream_window(raw: dict) -> StreamLayout:
 
 
 def _read_screenshot_windows(raw: dict) -> tuple[ScreenshotWindowLayout, ...]:
-    """截图区域列表解析：数量超上限截断保留前 8 个，非对象条目跳过。"""
+    """截图区域列表解析：数量超上限截断保留前 12 个，非对象条目跳过。"""
     value = raw.get("screenshot_windows")
     if value is None:
         return ()
@@ -225,7 +225,7 @@ def _read_screenshot_windows(raw: dict) -> tuple[ScreenshotWindowLayout, ...]:
     for item in value:
         if len(entries) >= MAX_SCREENSHOT_WINDOWS:
             logger.warning(
-                "layout 截图区域记录超过上限 %d 个，超出部分忽略（需求：不得超过 8 个）",
+                "layout 截图区域记录超过上限 %d 个，超出部分忽略",
                 MAX_SCREENSHOT_WINDOWS,
             )
             break
