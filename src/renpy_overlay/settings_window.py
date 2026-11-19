@@ -472,6 +472,17 @@ _SECTIONS: tuple[tuple[str, tuple[SettingSpec, ...]], ...] = (
                 minimum=config.MIN_REMOTE_SCREENSHOT_DIAMETER,
                 maximum=500,
             ),
+            SettingSpec(
+                "remote_screenshot_aimer_count",
+                "瞄准器数量",
+                KIND_INT,
+                config.DEFAULT_REMOTE_SCREENSHOT_AIMER_COUNT,
+                minimum=config.MIN_REMOTE_SCREENSHOT_AIMER_COUNT,
+                maximum=config.MAX_REMOTE_SCREENSHOT_AIMER_COUNT,
+                note="同时生成的瞄准器（B 窗口）数量；每个瞄准器须装填不同截图区域"
+                "（先到先得，后到保持圆形）；A 单击按区域创建序批量截图翻译并"
+                "按区域边框色块汇总上屏；修改后重启生效",
+            ),
         ),
     ),
     (

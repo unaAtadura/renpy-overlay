@@ -80,6 +80,7 @@ def test_missing_file_creates_defaults(tmp_path):
         "remote_settle_frames": 3,
         "remote_signature_algo": 1,
         "remote_auto_store_enable": False,
+        "remote_screenshot_aimer_count": 1,
         "remote_screenshot_diameterA": 50,
         "remote_screenshot_diameterB": 50,
         "max_concurrency": 4,
@@ -163,6 +164,7 @@ def test_default_file_key_order_matches_target(tmp_path):
         "remote_settle_frames",
         "remote_signature_algo",
         "remote_auto_store_enable",
+        "remote_screenshot_aimer_count",
         "remote_screenshot_diameterA",
         "remote_screenshot_diameterB",
         "max_concurrency",
@@ -234,6 +236,7 @@ def test_remote_screenshot_defaults_loaded(tmp_path):
     assert loaded.remote_cache_persist_enable is False  # 默认关（持久化是显式可选增强）
     assert loaded.remote_cache_db_size_count == 40000
     assert loaded.remote_settle_frames == 3  # 稳定窗口默认 3 帧（1.0s 确认窗）
+    assert loaded.remote_screenshot_aimer_count == 1  # 瞄准器默认 1（单装填既有行为）
     assert loaded.remote_screenshot_diameter_a == 50
     assert loaded.remote_screenshot_diameter_b == 50
 
@@ -368,6 +371,23 @@ def test_remote_settle_frames_loaded_and_fall_back(tmp_path):
         target.write_text(json.dumps({"remote_settle_frames": bad}), encoding="utf-8")
         loaded = config.load_config(target)
         assert loaded.remote_settle_frames == 3, f"{bad!r} 应回退默认 3"
+
+
+def test_remote_screenshot_aimer_count_loaded_and_fall_back(tmp_path, caplog):
+    """瞄准器数量：合法值生效；缺省/类型错/越界回退默认 1（上限=截图窗口数 8）。"""
+    from renpy_overlay.layout import MAX_SCREENSHOT_WINDOWS
+
+    target = tmp_path / "config.json"
+    for value in (1, 2, 4, MAX_SCREENSHOT_WINDOWS):  # 上限取可创建截图窗口数（同源常量）
+        target.write_text(json.dumps({"remote_screenshot_aimer_count": value}), encoding="utf-8")
+        assert config.load_config(target).remote_screenshot_aimer_count == value, (
+            f"{value!r} 应生效"
+        )
+    for bad in (0, -1, MAX_SCREENSHOT_WINDOWS + 1, "3", True, None, 1.5):
+        target.write_text(json.dumps({"remote_screenshot_aimer_count": bad}), encoding="utf-8")
+        loaded = config.load_config(target)
+        assert loaded.remote_screenshot_aimer_count == 1, f"{bad!r} 应回退默认 1"
+        assert "remote_screenshot_aimer_count" in caplog.text
 
 
 def test_screenshot_compress_percent_out_of_range_falls_back(tmp_path):

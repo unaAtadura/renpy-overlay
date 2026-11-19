@@ -482,6 +482,21 @@ def test_remote_signature_algo_spec_visible_in_remote_section():
     assert "remote_signature_algo" not in hidden_spec_keys()
 
 
+def test_remote_screenshot_aimer_count_spec_visible_in_remote_section():
+    """瞄准器数量进设置窗口(遥控截图栏目):范围 1..可创建截图窗口数,上限同源。"""
+    from renpy_overlay.layout import MAX_SCREENSHOT_WINDOWS
+
+    spec = spec_by_key("remote_screenshot_aimer_count")
+    assert spec is not None
+    assert spec.kind == KIND_INT
+    assert spec.default == config.DEFAULT_REMOTE_SCREENSHOT_AIMER_COUNT == 1
+    assert spec.minimum == 1
+    assert spec.maximum == config.MAX_REMOTE_SCREENSHOT_AIMER_COUNT == MAX_SCREENSHOT_WINDOWS
+    assert spec in specs_for_section("遥控截图")  # 栏目归属
+    assert "remote_screenshot_aimer_count" in visible_spec_keys()
+    assert "remote_screenshot_aimer_count" not in hidden_spec_keys()
+
+
 def test_remote_signature_algo_value_roundtrip():
     """config int ↔ 控件字符串往返:非法值回退默认,合法值原样落盘。"""
     spec = spec_by_key("remote_signature_algo")

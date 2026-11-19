@@ -64,6 +64,7 @@ JSON 非法、字段类型不对时逐项回退默认值并记录日志（不回
       "remote_cache_size_count": 50,      # 遥控器自动化:内存循环队列缓存条数(签名↔译文)
       "remote_signature_algo": 1,         # 遥控器自动化:画面签名算法(1=精确哈希默认;2=感知签名)
       "remote_auto_store_enable": false,  # 遥控器自动化:成功后原图/缩略图是否写入 game_screenshot(默认不入库)
+      "remote_screenshot_aimer_count": 1,  # 遥控截图瞄准器数量（各自装填不同截图区域；先到先得；改后需重启）
       "remote_screenshot_diameterA": 50,  # 遥控截图窗口 A（触发器）直径（像素）
       "remote_screenshot_diameterB": 50,  # 遥控截图窗口 B（瞄准器）直径（像素）
       "max_concurrency": 4,               # 预构建自适应并发的上限（在途请求数）
@@ -238,6 +239,30 @@ DEFAULT_REMOTE_SIGNATURE_ALGO = SIGNATURE_ALGO_EXACT
 #: 不入库,防库膨胀;签名缓存写入与译文上屏不受本开关影响。默认关闭;
 #: 每次成功收尾现取(reload_config 热重载即时生效),放行入库置 true。
 DEFAULT_REMOTE_AUTO_STORE_ENABLE = False
+#: 遥控截图瞄准器（窗口 B）数量：多瞄准器各自装填不同截图区域（先到先得），
+#: A 单击按区域创建序批量触发截图翻译。上限取可创建的截图区域窗口数
+#: （事实来源 layout.MAX_SCREENSHOT_WINDOWS，与 QuickMenu/布局层同源单列）；
+#: 修改需重启生效（控制器构造期注入，与直径键同口径）。
+#: 因 layout 反向依赖本模块常量（循环导入约束），上限经模块级
+#: ``__getattr__`` 惰性解析（访问时 layout 必已完整初始化，任意导入顺序安全）。
+DEFAULT_REMOTE_SCREENSHOT_AIMER_COUNT = 1
+MIN_REMOTE_SCREENSHOT_AIMER_COUNT = 1
+
+
+def _max_aimer_count() -> int:
+    """瞄准器数量上限（惰性取 layout.MAX_SCREENSHOT_WINDOWS，防循环导入）。"""
+    from .layout import MAX_SCREENSHOT_WINDOWS  # noqa: PLC0415 - 防循环导入
+
+    return MAX_SCREENSHOT_WINDOWS
+
+
+def __getattr__(name: str):
+    """惰性解析跨模块常量（仅限不在模块层导入的循环依赖名；外部访问入口）。"""
+    if name == "MAX_REMOTE_SCREENSHOT_AIMER_COUNT":
+        return _max_aimer_count()
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 # 预构建自适应并发默认值（出厂值与 config.json 对齐）
 DEFAULT_MAX_CONCURRENCY = 4
 DEFAULT_INITIAL_CONCURRENCY = 1
@@ -339,6 +364,8 @@ class AppConfig:
     remote_signature_algo: int = DEFAULT_REMOTE_SIGNATURE_ALGO
     # 自动化截图成功后原图/缩略图是否入库(默认 False 不入库;每次收尾现取)
     remote_auto_store_enable: bool = DEFAULT_REMOTE_AUTO_STORE_ENABLE
+    # 遥控截图瞄准器数量(每个瞄准器须装填不同截图区域,先到先得;改后需重启)
+    remote_screenshot_aimer_count: int = DEFAULT_REMOTE_SCREENSHOT_AIMER_COUNT
     remote_screenshot_diameter_a: int = DEFAULT_REMOTE_SCREENSHOT_DIAMETER
     remote_screenshot_diameter_b: int = DEFAULT_REMOTE_SCREENSHOT_DIAMETER
     # 预构建翻译缓存：自适应并发 / 重试 / 熔断 / 扫描范围 / 目录记忆
@@ -459,6 +486,7 @@ def _write_defaults(target: Path) -> None:
     payload["remote_settle_frames"] = DEFAULT_REMOTE_SETTLE_FRAMES
     payload["remote_signature_algo"] = DEFAULT_REMOTE_SIGNATURE_ALGO
     payload["remote_auto_store_enable"] = DEFAULT_REMOTE_AUTO_STORE_ENABLE
+    payload["remote_screenshot_aimer_count"] = DEFAULT_REMOTE_SCREENSHOT_AIMER_COUNT
     payload["remote_screenshot_diameterA"] = DEFAULT_REMOTE_SCREENSHOT_DIAMETER
     payload["remote_screenshot_diameterB"] = DEFAULT_REMOTE_SCREENSHOT_DIAMETER
     payload["max_concurrency"] = DEFAULT_MAX_CONCURRENCY
@@ -888,6 +916,13 @@ def load_config(path: Path | None = None) -> AppConfig:
         remote_auto_store_enable=_read_bool(
             raw, "remote_auto_store_enable", DEFAULT_REMOTE_AUTO_STORE_ENABLE
         ),
+        remote_screenshot_aimer_count=_read_int_in_range(
+            raw,
+            "remote_screenshot_aimer_count",
+            DEFAULT_REMOTE_SCREENSHOT_AIMER_COUNT,
+            MIN_REMOTE_SCREENSHOT_AIMER_COUNT,
+            _max_aimer_count(),
+        ),
         remote_screenshot_diameter_a=_read_positive_int(
             raw,
             "remote_screenshot_diameterA",
@@ -946,7 +981,7 @@ def load_config(path: Path | None = None) -> AppConfig:
         "asr_rt（base_url=%s，model=%s，api_key=%s），"
         "recording_duration=%ds（%s），"
         "hotkeys（main=%r，windows=%r，mouse_escape=%r），"
-        "remote_screenshot（enable=%s，hide=%s，interval=%.2fs，cache_count=%d，persist=%s，db_size=%d，settle=%d，algo=%d，store=%s，diameterA=%d，diameterB=%d），"
+        "remote_screenshot（enable=%s，hide=%s，interval=%.2fs，cache_count=%d，persist=%s，db_size=%d，settle=%d，algo=%d，store=%s，aimers=%d，diameterA=%d，diameterB=%d），"
         "prebuild（max=%d，initial=%d，increase_after=%d，latency_guard=%.1fs，"
         "circuit_break=%d，retries=%d，include_tl=%s，tl_langs=%s），"
         "last_game_dir=%s，"
@@ -999,6 +1034,7 @@ def load_config(path: Path | None = None) -> AppConfig:
         app_config.remote_settle_frames,
         app_config.remote_signature_algo,
         app_config.remote_auto_store_enable,
+        app_config.remote_screenshot_aimer_count,
         app_config.remote_screenshot_diameter_a,
         app_config.remote_screenshot_diameter_b,
         app_config.max_concurrency,
