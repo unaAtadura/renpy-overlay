@@ -304,3 +304,12 @@ def test_epilog_documents_signature_algo_semantics():
     assert "像素全等" in cli.EPILOG  # 精确方案命中判据
     assert "零超阈格" in cli.EPILOG  # 感知方案命中判据
     assert "零差异画面才命中" not in cli.EPILOG  # 旧笼统表述不回退
+
+
+def test_epilog_documents_window_limit_and_hotkey_slots():
+    """EPILOG 与 12 窗口上限/9-12 未绑定槽位同步（钉住防回退）。"""
+    assert "最多 12 个" in cli.EPILOG
+    assert "hotkey_window_1..12" in cli.EPILOG  # 12 槽位说明存在
+    assert "未绑定" in cli.EPILOG  # 空值语义说明
+    assert "最多 8 个" not in cli.EPILOG
+    assert "上限 8" not in cli.EPILOG

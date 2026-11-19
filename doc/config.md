@@ -78,13 +78,13 @@
 | `screenshot_compress_percent` | `10` | 1..100 | 截图发送 API 前等比压缩百分比 |
 | `screenshot_prompt` / `screenshot_retry_prompt` / `screenshot_verify_translation` | 见「提示词与目标语言」 | — | 截图翻译指令、强化重试指令与译文校验开关 |
 | `hotkey_main` | `"alt+t"` | 合法键位 | 快捷键模式主开关（不含 Ctrl 以规避 Ren'Py 持续快进） |
-| `hotkey_window_1..8` | `"1".."8"` | 合法键位 | 八色截图窗口热键（红橙黄绿青蓝紫黑） |
+| `hotkey_window_1..12` | `"1".."8"` + 空串×4 | 合法键位或空 | 12 色截图窗口热键（红/红橙/橙/橙黄/黄/黄绿/绿/蓝绿/蓝/蓝紫/紫/紫红）；1-8 默认数字，9-12 默认空串=未绑定（空值不注册、不可触发、不报错） |
 | `hotkey_mouse_escape` | `"alt+o"` | 合法键位 | 锁鼠标逃脱键 |
 | `quick_menu_anchor_diameter` | `40` | 20 | 快捷菜单锚点圆形窗口直径（像素）；layout.json 记录的直径恢复时优先 |
 | `remote_screenshot_enable` | `true` | — | 遥控截图 A/B 小圆窗开关 |
 | `remote_screenshot_hide` | `true` | — | A/B 初始隐藏（true = 生成后保持隐藏，快捷菜单初始「显示遥控器」；此后以用户操作为准） |
 | `remote_screenshot_diameterA` / `diameterB` | `50` | 20 | 触发器 / 瞄准器直径（像素） |
-| `remote_screenshot_aimer_count` | `1` | 1..8 | 瞄准器（B）数量：各自装填不同截图区域（同区域先到先得），A 单击按区域创建序批量截图翻译并以色块汇总上屏；上限 = 可创建的截图区域窗口数（`MAX_SCREENSHOT_WINDOWS`）；构造期注入，改后需重启 |
+| `remote_screenshot_aimer_count` | `1` | 1..12 | 瞄准器（B）数量：各自装填不同截图区域（同区域先到先得），A 单击按区域创建序批量截图翻译并以色块汇总上屏；上限 = 可创建的截图区域窗口数（`MAX_SCREENSHOT_WINDOWS`）；构造期注入，改后需重启 |
 | `remote_screenshot_interval` | `0.5` | 0.1 | 遥控器自动化周期截图间隔秒 |
 | `remote_cache_size_count` | `50` | 1 | 自动化内存循环队列缓存条数 |
 | `remote_cache_persist_enable` | `false` | — | 持久化缓存开关（默认关；开启后命中顺序内存 → 数据库 → API） |
