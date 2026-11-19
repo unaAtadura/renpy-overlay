@@ -12,6 +12,8 @@ import os
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
+from types import SimpleNamespace
+
 import pytest
 from PyQt6.QtCore import QCoreApplication
 
@@ -237,3 +239,46 @@ def test_on_clip_asr_ok_without_store_logs_warning(tmp_path):
     EditorWindow._on_clip_asr_ok(host, ClipAsrResult(0, 1000, b"wav", "你好", "Hello", 1))
     kinds = [kind for kind, _text in host._log_panel.lines]
     assert "warning" in kinds, "asr.db 不可用时应提示未入库"
+
+
+# ---------------------------------------------------------------- 入口配置预检
+
+
+class _StreamingConfig(_Config):
+    """回归配置：model_asr 误填实时 WebSocket 专用流式模型。"""
+
+    model_asr = "qwen-audio-3.0-asr-flash-streaming"
+
+
+def test_clip_entry_aborts_on_streaming_model_before_worker(tmp_path):
+    """剪辑「语音识别」入口：流式模型误配时日志给出可操作提示且不建 worker。"""
+    host = SimpleNamespace(
+        _clip_asr_busy=False,
+        _config=_StreamingConfig(),
+        _markers=SimpleNamespace(segments=lambda: [ClipSegment(0, 1000)]),
+        _player=SimpleNamespace(position=lambda: 500),
+        _pane=SimpleNamespace(current_video_path=lambda: str(tmp_path / "v.mp4")),
+        _log_panel=_StubLogPanel(),
+    )
+    EditorWindow._recognize_clip(host)
+    assert not hasattr(host, "_clip_asr_worker"), "预检失败不得启动后台任务"
+    warnings = [text for kind, text in host._log_panel.lines if kind == "warning"]
+    assert warnings and "qwen3-asr-flash" in warnings[0]
+
+
+def test_subtitle_entry_aborts_on_streaming_model_before_confirm(tmp_path):
+    """「制作字幕」共用 HTTP ASR：同一预检生效，不弹确认、不删旧字幕。"""
+    video = tmp_path / "v.mp4"
+    video.write_bytes(b"video")
+    old_subtitle = tmp_path / "v.ass"
+    old_subtitle.write_text("old", encoding="utf-8")
+    host = SimpleNamespace(
+        _config=_StreamingConfig(),
+        _markers=SimpleNamespace(segments=lambda: [ClipSegment(0, 1000)]),
+        _pane=SimpleNamespace(current_video_path=lambda: str(video)),
+        _log_panel=_StubLogPanel(),
+    )
+    EditorWindow._make_subtitles(host)
+    assert old_subtitle.read_text(encoding="utf-8") == "old", "预检失败不得删除旧字幕"
+    warnings = [text for kind, text in host._log_panel.lines if kind == "warning"]
+    assert warnings and "qwen3-asr-flash" in warnings[0]

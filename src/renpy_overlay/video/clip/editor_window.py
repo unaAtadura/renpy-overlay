@@ -48,7 +48,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ...translator import TranslationError, translate_text
-from ..asr import recognize_audio, resolve_asr_options
+from ..asr import asr_http_config_hint, recognize_audio, resolve_asr_options
 from ..asr_rt import DASHSCOPE_AVAILABLE, resolve_asr_rt_options
 from ..av_media import extract_wav
 from ..one_click_subtitle import (
@@ -1073,6 +1073,10 @@ class EditorWindow(QMainWindow):
                 category="字幕",
             )
             return
+        hint = asr_http_config_hint(asr_base_url, asr_model)
+        if hint is not None:
+            self._log_panel.append_warning(hint, category="字幕")
+            return
         subtitle_path = self._subtitle_path_for(video_path)
         sub_path = Path(subtitle_path)
         if sub_path.exists():  # 制作前删除同名字幕，无法删除则中止
@@ -1334,6 +1338,10 @@ class EditorWindow(QMainWindow):
                 "ASR/翻译配置缺失（config.json 三键），无法执行语音识别",
                 category="语音识别",
             )
+            return
+        hint = asr_http_config_hint(asr_base_url, asr_model)
+        if hint is not None:
+            self._log_panel.append_warning(hint, category="语音识别")
             return
         # 生命周期同字幕 worker：不设 parent（窗口销毁不连带销毁线程），
         # finished → deleteLater 自回收；信号接窗口绑定方法

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import base64
 import logging
+from urllib.parse import urlparse
 
 from ..translator import (
     DEFAULT_BASE_URL,
@@ -32,7 +33,10 @@ __all__ = [
     "DEFAULT_INSTRUCTION",
     "EndpointUnavailable",
     "TranslationError",
+    "asr_http_config_hint",
     "audio_content",
+    "is_dedicated_asr_model",
+    "is_http_capable_asr_model",
     "recognize_audio",
     "resolve_asr_options",
 ]
@@ -66,6 +70,52 @@ def is_dedicated_asr_model(model: str) -> bool:
     模型（qwen-omni 系）则按标准多模态形态发送指令文本。
     """
     return "asr" in (model or "").lower()
+
+
+#: 仅支持 WebSocket / 异步链路的模型名标记（不能用于非流式 HTTP chat）
+_NON_HTTP_MODEL_MARKERS = ("-streaming", "-realtime", "-filetrans", "-message")
+
+
+def is_http_capable_asr_model(model: str) -> bool:
+    """模型是否可用于非流式 HTTP ``chat/completions``（纯函数）。
+
+    百炼 Qwen-ASR 中 ``qwen3-asr-flash`` 同时支持 OpenAI 兼容同步调用；
+    ``*-streaming`` / ``*-realtime`` 为实时 WebSocket 链路，``*-message``
+    为 AOQ/WebSocket 链路，``*-filetrans`` 为异步文件转写——它们发给 HTTP
+    ``chat/completions`` 会被网关判为模型与端点不匹配（HTTP 400
+    "url error, please check url"，实测见
+    logs/renpy_overlay_20261119_224834.log）。
+    """
+    lowered = (model or "").lower()
+    return not any(marker in lowered for marker in _NON_HTTP_MODEL_MARKERS)
+
+
+def asr_http_config_hint(base_url: str, model: str) -> str | None:
+    """非实时 HTTP 识别的配置形态预检（纯函数）：返回可操作提示，None=通过。
+
+    只拦截确定不兼容的形态（WebSocket 端点 / 实时或异步专用模型），
+    不改变请求组装与降级语义；调用方在发起请求前打日志并中止，避免
+    用户只看到原始 HTTP 400。
+    """
+    base = str(base_url or "")
+    parsed = urlparse(base)
+    if parsed.scheme in ("ws", "wss") or "/api-ws/" in base:
+        return (
+            "api_base_url_asr 是 WebSocket 实时端点，非实时识别需要 HTTP 兼容端点"
+            "（如 https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1）"
+        )
+    if "/api/v1/services/" in base:
+        return (
+            "api_base_url_asr 是 DashScope 原生接口地址，非实时识别需要兼容模式端点"
+            "（.../compatible-mode/v1）"
+        )
+    if not is_http_capable_asr_model(model):
+        return (
+            f"model_asr={model!r} 仅支持 WebSocket/异步链路，不能用于 HTTP "
+            "chat/completions；请改用 qwen3-asr-flash（实时识别/一键字幕仍用 "
+            "model_asr_rt 的流式模型）"
+        )
+    return None
 
 
 def audio_content(wav_bytes: bytes, audio_format: str = "wav") -> dict:
@@ -107,6 +157,11 @@ def recognize_audio(
     """
     if not wav_bytes:
         raise ValueError("没有可识别的音频数据")
+    # 配置形态预检：WS 端点 / 实时或异步专用模型发 HTTP chat 必被网关
+    # 判为 url error（HTTP 400），提前报可操作错误而非发起无效请求。
+    hint = asr_http_config_hint(base_url, model)
+    if hint is not None:
+        raise TranslationError(hint)
     # 专用 ASR 模型按官方形态发送：单条 user 消息仅含 input_audio（无指令
     # 文本段、无思考方言字段）；通用全模态模型保持标准多模态形态。
     dedicated = is_dedicated_asr_model(model)

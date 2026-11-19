@@ -102,6 +102,60 @@ def test_is_dedicated_asr_model():
     assert asr.is_dedicated_asr_model(None) is False
 
 
+def test_is_http_capable_asr_model():
+    """非流式 HTTP 只接受同步可用的模型：streaming/realtime/filetrans/message 拒绝。"""
+    assert asr.is_http_capable_asr_model("qwen3-asr-flash") is True
+    assert asr.is_http_capable_asr_model("qwen-omni-turbo") is True
+    assert asr.is_http_capable_asr_model("") is True
+    assert asr.is_http_capable_asr_model("qwen-audio-3.0-asr-flash-streaming") is False
+    assert asr.is_http_capable_asr_model("Qwen-Audio-3.1-ASR-Flash-Streaming") is False
+    assert asr.is_http_capable_asr_model("qwen-audio-3.0-realtime-flash") is False
+    assert asr.is_http_capable_asr_model("qwen3-asr-flash-filetrans") is False
+    assert asr.is_http_capable_asr_model("qwen-audio-asr-message") is False
+
+
+def test_asr_http_config_hint_passes_valid_workspace_http():
+    """工作空间专属 HTTP 端点 + qwen3-asr-flash：预检通过（ws- 是 WorkspaceId）。"""
+    base = "https://ws-bha505gf2hzpoh8l.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+    assert asr.asr_http_config_hint(base, "qwen3-asr-flash") is None
+    assert asr.asr_http_config_hint("https://dashscope.aliyuncs.com/compatible-mode/v1", "") is None
+
+
+def test_asr_http_config_hint_rejects_streaming_model():
+    """回归：流式模型走 HTTP chat/completions 会被网关判 url error（本次日志）。"""
+    base = "https://ws-bha505gf2hzpoh8l.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+    hint = asr.asr_http_config_hint(base, "qwen-audio-3.0-asr-flash-streaming")
+    assert hint is not None
+    assert "qwen3-asr-flash" in hint, "提示必须给出可直接替换的 HTTP 模型"
+    assert "WebSocket" in hint
+
+
+def test_asr_http_config_hint_rejects_ws_or_native_endpoint():
+    """WebSocket 端点与 DashScope 原生接口地址均提前拦截并给出 HTTP 端点提示。"""
+    hint = asr.asr_http_config_hint("wss://host/api-ws/v1/inference", "qwen3-asr-flash")
+    assert hint is not None and "HTTP 兼容端点" in hint
+    hint = asr.asr_http_config_hint("https://host/api-ws/v1/inference", "qwen3-asr-flash")
+    assert hint is not None and "HTTP 兼容端点" in hint
+    hint = asr.asr_http_config_hint(
+        "https://host/api/v1/services/aigc/multimodal-generation/generation",
+        "qwen3-asr-flash",
+    )
+    assert hint is not None and "compatible-mode" in hint
+
+
+def test_recognize_audio_rejects_non_http_model_before_request(stub_server):
+    """不在开工后才报 HTTP 400：预检失败直接抛可操作错误且不发起请求。"""
+    base, received = stub_server
+    with pytest.raises(translator.TranslationError, match="仅支持 WebSocket"):
+        asr.recognize_audio(
+            _WAV,
+            base_url=base,
+            timeout=5,
+            model="qwen-audio-3.0-asr-flash-streaming",
+        )
+    assert received == [], "预检失败不得发起网络请求"
+
+
 def test_recognize_audio_dedicated_asr_payload(stub_server):
     """专用 ASR 模型（如 qwen3-asr-flash）按官方形态发送：单条 user 消息
     仅含 input_audio——text 指令段与思考方言字段会被判 does not support
