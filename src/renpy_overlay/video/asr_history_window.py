@@ -1,30 +1,35 @@
-"""语音识别历史窗口：三列浏览 ``asr.db``（播放/时长倒计时/语音文本）。
+"""语音识别历史窗口：四列浏览 ``asr.db``（播放/时长倒计时/语音文本/译文）。
 
 布局与交互（需求给定 future_视频录制.txt，参考翻译/识曲历史窗口）：自上而下
-三段式 —— 「查找」行（标签 + 输入框 + 上一个/下一个/删除按钮）、音量控制条
-（拖拽/滚轮调节，所有播放条目共用同一音量，每次打开重置为静音 0）、下部
-QTableView 三列表格 —— 第一列为播放/停止按钮（逐行 setIndexWidget），第二列
+三段式 —— 「查找」行（标签 + 输入框 + 上一个/下一个/删除/导出/全部导出按钮）、
+音量控制条（拖拽/滚轮调节，所有播放条目共用同一音量，每次打开重置为静音 0）、
+下部 QTableView 四列表格 —— 第一列为播放/停止按钮（逐行 setIndexWidget），第二列
 显示音频时长（播放中每秒倒计时剩余时长，停止或播放结束后恢复时长），第三列
-为语音文本。
+为语音文本，第四列为译文。
 
 行为约定（需求 + 查找参考翻译历史窗口）：
 
 - 查找：部分文字匹配（任一数据列归一化后**包含**查询词即命中）、不区分
-  大小写，上一个/下一个循环跳转到匹配行并整行高亮（时长与语音文本两列
-  参与匹配，播放按钮列除外）；无匹配与空库只记日志，不做界面提示；
+  大小写，上一个/下一个循环跳转到匹配行并整行高亮（时长/语音文本/译文
+  三列参与匹配，播放按钮列除外）；无匹配与空库只记日志，不做界面提示；
 - 删除：删除当前选中行并同步删除数据库记录，随后重建表格并原位回选；
   删除正在播放的行先停止播放；
-- 复制：选中条目 Ctrl+C 直接复制该行语音文本（不复制时长或音频本身）；
+- 复制：选中条目 Ctrl+C 直接复制该行语音文本（不复制时长、译文或音频本身）；
 - 播放互斥：同时只播放一条音频，点击其他播放按钮先停止前一条再播放新的；
+- 导出：把选中/全部记录的音频**原始字节**写入 ``asr.db`` 同级的
+  ``renpy_overlay_cache/asr`` 目录（文件名 ``<asr_id>.wav``，按 BLOB 魔数
+  定扩展名，不转码）；重名一律跳过绝不覆盖，前台静默仅记日志；全部导出
+  分片执行（每轮让出事件循环）且进行中禁用按钮防重入；
 - 本窗口只读浏览已入库记录；窗口关闭 = 隐藏（单例复用，由宿主持有）。
 
-离线测试约定：不构造真实 QWidget —— 换算/显示/查找纯函数与表格模型直接
-单测（模型仅依赖 QCoreApplication），播放适配器经鸭子接口注入 stub。
+离线测试约定：不构造真实 QWidget —— 换算/显示/查找/导出纯函数与表格模型
+直接单测（模型仅依赖 QCoreApplication），播放适配器经鸭子接口注入 stub。
 """
 
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 from PyQt6.QtCore import (
     QAbstractTableModel,
@@ -53,10 +58,12 @@ from .asr_store import AsrStore
 
 logger = logging.getLogger("renpy_overlay.video.asr_history_window")
 
-#: 三列表头（需求：播放/停止、时长倒计时、语音文本）
-HEADERS = ("播放", "时长", "语音文本")
+#: 四列表头（需求：播放/停止、时长倒计时、语音文本、译文）
+HEADERS = ("播放", "时长", "语音文本", "译文")
 #: 语音文本列（0-based；Ctrl+C 只复制该列，需求）
 TEXT_COLUMN = 2
+#: 译文列（0-based；查找与高亮参与）
+TRANSLATION_COLUMN = 3
 #: 播放按钮的两种文案（需求：第一列显示播放/停止按钮）
 PLAY_TEXT = "播放"
 STOP_TEXT = "停止"
@@ -95,11 +102,11 @@ def clamp_volume(value: int) -> int:
     return max(0, min(100, int(value)))
 
 
-def next_match(row_texts: list[tuple[str, str]], query: str, start: int, forward: bool) -> int:
+def next_match(row_texts: list[tuple[str, ...]], query: str, start: int, forward: bool) -> int:
     """查找下一个匹配行索引（纯函数，便于离线单测；与翻译历史同口径）。
 
     部分文字匹配：任一数据列归一化后**包含**查询词即命中（不区分大小写，
-    时长与语音文本两列参与，播放按钮列除外）；从 ``start`` 行起沿
+    时长、语音文本与译文三列参与，播放按钮列除外）；从 ``start`` 行起沿
     ``forward`` 方向循环扫描（next 从下一行、prev 从上一行开始）；
     ``start`` 为 -1（无当前行）时 next 从第 0 行、prev 从最后一行开始；
     找不到或查询词为空返回 -1。
@@ -134,18 +141,85 @@ def _index_after_delete(deleted_index: int, new_count: int) -> int:
     return min(deleted_index, new_count - 1)
 
 
+# ---- 音频导出（纯函数，离线可测；写入与重名判断均不依赖 GUI） ------------------------
+
+#: 导出目录名（与 asr.db 同级：renpy_overlay_cache\asr）
+EXPORT_DIR_NAME = "asr"
+#: 全部导出的分片大小（每轮事件循环处理的记录数，避免大库冻结 UI）
+EXPORT_BATCH_SIZE = 8
+#: 单条导出结果状态（:func:`export_audio_bytes` 的返回值）
+EXPORT_EXPORTED = "exported"  # 成功写入
+EXPORT_SKIPPED = "skipped"  # 重名或 BLOB 为空：跳过不覆盖
+EXPORT_FAILED = "failed"  # 目录创建或写入失败
+
+
+def export_target_dir(db_path: Path) -> Path:
+    """导出目录：asr.db 同级的 ``renpy_overlay_cache/asr``（纯函数）。"""
+    return Path(db_path).parent / EXPORT_DIR_NAME
+
+
+def blob_extension(blob: bytes) -> str:
+    """按 BLOB 魔数推断扩展名（本库音频为 16k 单声道 wav → .wav）。
+
+    当前落库链路只产生 wav（RIFF....WAVE）；额外识别 Ogg/MP3 魔数以便
+    旧库或手工导入数据导出时命名正确，未知格式按 wav 兜底。写入字节
+    始终是数据库原始 BLOB，不转码。
+    """
+    if len(blob) >= 12 and blob[:4] == b"RIFF" and blob[8:12] == b"WAVE":
+        return ".wav"
+    if blob.startswith(b"OggS"):
+        return ".ogg"
+    if blob.startswith(b"ID3") or (len(blob) >= 2 and blob[0] == 0xFF and blob[1] & 0xE0 == 0xE0):
+        return ".mp3"
+    return ".wav"
+
+
+def export_audio_bytes(blob: bytes, target_dir: Path, record_id: int) -> str:
+    """把数据库音频原始 BLOB 写入 ``target_dir/<asr_id>.wav``（纯 IO，前台静默）。
+
+    文件名以记录主键的十进制字符串命名（无前导零）；写入用 ``xb`` 独占
+    创建语义，从机制上保证绝不覆盖/截断既有文件（同名目录经 exists 预检
+    跳过）。重名或 BLOB 为空返回跳过、目录创建或写盘失败返回失败，均只记
+    日志不抛出，调用方继续处理其余记录。
+    """
+    if not blob:
+        logger.warning("导出跳过（asr_id=%s）：音频 BLOB 为空", record_id)
+        return EXPORT_SKIPPED
+    target = target_dir / f"{record_id}{blob_extension(blob)}"
+    if target.exists():  # 文件或目录同名均跳过（预检 + "xb" 独占创建双保险）
+        logger.info("导出跳过（asr_id=%s）：目标已存在（%s）", record_id, target)
+        return EXPORT_SKIPPED
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:  # 含父路径被文件占位的 FileExistsError：目录创建失败
+        logger.warning("导出失败（asr_id=%s）：目录创建失败（%s）：%s", record_id, target_dir, exc)
+        return EXPORT_FAILED
+    try:
+        with open(target, "xb") as handle:  # 独占创建：文件不存在才创建
+            handle.write(blob)
+    except FileExistsError:  # exists 预检与写入之间的竞态窗口兜底
+        logger.info("导出跳过（asr_id=%s）：目标已存在（%s）", record_id, target)
+        return EXPORT_SKIPPED
+    except OSError as exc:
+        logger.warning("导出失败（asr_id=%s → %s）：%s", record_id, target, exc)
+        return EXPORT_FAILED
+    logger.debug("已导出（asr_id=%s）→ %s（%d 字节原始 BLOB）", record_id, target, len(blob))
+    return EXPORT_EXPORTED
+
+
 class _AsrTableModel(QAbstractTableModel):
-    """语音识别记录三列表格模型：行 = ``(asr_id, duration, text)``。
+    """语音识别记录四列表格模型：行 = ``(asr_id, duration, text, translation)``。
 
     第一列不放数据（播放按钮经 setIndexWidget 由窗口管理）；第二列播放行
-    显示倒计时（窗口每秒经 :meth:`set_remaining` 刷新）；第三列语音文本。
+    显示倒计时（窗口每秒经 :meth:`set_remaining` 刷新）；第三列语音文本；
+    第四列译文。
     """
 
     def __init__(self, store: AsrStore | None) -> None:
         super().__init__()
         self._store = store
-        #: 行缓存与 AsrStore.entries() 同构：(asr_id, duration, text)
-        self._rows: list[tuple[int, int, str]] = []
+        #: 行缓存与 AsrStore.entries() 同构：(asr_id, duration, text, translation)
+        self._rows: list[tuple[int, int, str, str]] = []
         self._playing_row: int | None = None
         self._remaining = 0
         self._query = ""  # 归一化后的查找词（"" = 无高亮）
@@ -170,13 +244,16 @@ class _AsrTableModel(QAbstractTableModel):
     def data(self, index: QModelIndex, role: int = Qt.ItemDataRole.DisplayRole):
         if not index.isValid() or not 0 <= index.row() < len(self._rows):
             return None
-        asr_id, duration, text = self._rows[index.row()]
+        asr_id, duration, text, translation = self._rows[index.row()]
         if role == Qt.ItemDataRole.BackgroundRole:
             if not self._query:
                 return None
             # 部分文字匹配（任一数据列包含查询词）：注意 in 对生成器是相等
             # 成员测试（识曲历史的整格精确匹配语义），部分匹配必须 any(子串)
-            if any(self._query in normalize(cell) for cell in (format_duration(duration), text)):
+            if any(
+                self._query in normalize(cell)
+                for cell in (format_duration(duration), text, translation)
+            ):
                 return MATCH_COLOR
             return None
         if role not in (Qt.ItemDataRole.DisplayRole, Qt.ItemDataRole.EditRole):
@@ -185,6 +262,8 @@ class _AsrTableModel(QAbstractTableModel):
             return duration_cell_text(duration, self._playing_row, index.row(), self._remaining)
         if index.column() == TEXT_COLUMN:
             return text
+        if index.column() == TRANSLATION_COLUMN:
+            return translation
         return None  # 第一列由按钮 widget 呈现
 
     def flags(self, index: QModelIndex) -> Qt.ItemFlag:  # noqa: N802
@@ -192,7 +271,7 @@ class _AsrTableModel(QAbstractTableModel):
 
     # ---- 数据供给与播放状态 -------------------------------------------------
 
-    def set_records(self, records: list[tuple[int, int, str]]) -> None:
+    def set_records(self, records: list[tuple[int, int, str, str]]) -> None:
         """整体重建行缓存（打开窗口 refresh / 删除后调用）。"""
         self.beginResetModel()
         self._rows = list(records)
@@ -224,9 +303,9 @@ class _AsrTableModel(QAbstractTableModel):
             bottom_right = self.index(len(self._rows) - 1, len(HEADERS) - 1)
             self.dataChanged.emit(top_left, bottom_right, [Qt.ItemDataRole.BackgroundRole])
 
-    def row_texts(self) -> list[tuple[str, str]]:
-        """全部行的数据列展示文本（时长/语音文本，供查找纯函数消费）。"""
-        return [(format_duration(row[1]), row[2]) for row in self._rows]
+    def row_texts(self) -> list[tuple[str, str, str]]:
+        """全部行的数据列展示文本（时长/语音文本/译文，供查找纯函数消费）。"""
+        return [(format_duration(row[1]), row[2], row[3]) for row in self._rows]
 
     @property
     def playing_row(self) -> int | None:
@@ -248,6 +327,12 @@ class _AsrTableModel(QAbstractTableModel):
         """第 ``row`` 行的语音文本（Ctrl+C 复制用）；越界返回空串。"""
         if 0 <= row < len(self._rows):
             return self._rows[row][2]
+        return ""
+
+    def translation_at(self, row: int) -> str:
+        """第 ``row`` 行的译文；越界返回空串。"""
+        if 0 <= row < len(self._rows):
+            return self._rows[row][3]
         return ""
 
 
@@ -350,18 +435,26 @@ class AsrHistoryWindow(QWidget):
         self._next_btn = QPushButton("下一个")
         self._delete_btn = QPushButton("删除")
         self._delete_btn.setEnabled(False)  # 无选中行时不可用
+        self._export_btn = QPushButton("导出")
+        self._export_btn.setEnabled(False)  # 无选中记录时不可用（与删除同规则）
+        self._export_all_btn = QPushButton("全部导出")
+        self._export_all_btn.setEnabled(False)  # 空库时不可用（refresh 同步）
         self._search_edit.returnPressed.connect(lambda: self._find(forward=True))
         self._prev_btn.clicked.connect(lambda: self._find(forward=False))
         self._next_btn.clicked.connect(lambda: self._find(forward=True))
         self._delete_btn.clicked.connect(self._delete_selected)
+        self._export_btn.clicked.connect(self._export_selected)
+        self._export_all_btn.clicked.connect(self._export_all)
         top_row = QHBoxLayout()
         top_row.addWidget(QLabel("查找"))
         top_row.addWidget(self._search_edit, stretch=1)
         top_row.addWidget(self._prev_btn)
         top_row.addWidget(self._next_btn)
         top_row.addWidget(self._delete_btn)
+        top_row.addWidget(self._export_btn)
+        top_row.addWidget(self._export_all_btn)
 
-        # 下部：三列表格（整行选择：删除/复制都以行为单位）
+        # 下部：四列表格（整行选择：删除/复制/导出都以行为单位）
         self._model = _AsrTableModel(store)
         self._table = _TextCopyTableView()
         self._table.setModel(self._model)
@@ -371,6 +464,7 @@ class AsrHistoryWindow(QWidget):
         header.setSectionResizeMode(0, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         header.setSectionResizeMode(2, QHeaderView.ResizeMode.Stretch)
+        header.setSectionResizeMode(3, QHeaderView.ResizeMode.Stretch)
         self._table.verticalHeader().setVisible(False)
         self._table.selectionModel().selectionChanged.connect(self._on_selection_changed)
 
@@ -391,6 +485,13 @@ class AsrHistoryWindow(QWidget):
         self._countdown_timer.timeout.connect(self._on_countdown_tick)
         #: 行播放按钮（row → QPushButton；refresh 时重建）
         self._buttons: dict[int, QPushButton] = {}
+        # 全部导出分片状态：待处理 id 队列 + [成功, 跳过, 失败] 计数
+        self._export_ids: list[int] = []
+        self._export_stats = [0, 0, 0]
+        self._export_timer = QTimer(self)
+        self._export_timer.setSingleShot(True)
+        self._export_timer.setInterval(0)  # 每轮让出事件循环，大库导出 UI 不冻结
+        self._export_timer.timeout.connect(self._export_all_step)
 
     @staticmethod
     def _dark_palette() -> QPalette:
@@ -416,6 +517,10 @@ class AsrHistoryWindow(QWidget):
         records = self._store.entries() if self._store is not None else []
         self._model.set_records(records)
         self._delete_btn.setEnabled(False)  # 重建后无选中行
+        self._export_btn.setEnabled(False)  # 与删除同规则：无选中不可用
+        self._export_all_btn.setEnabled(
+            bool(records) and not self._export_ids
+        )  # 空库不可用；全部导出进行中保持禁用（防重入）
         self._rebuild_play_buttons()
         self._model.set_query(self._search_edit.text())  # 重建后保留查找高亮
         if playing_id is not None and self._playing_row == -1:
@@ -532,7 +637,9 @@ class AsrHistoryWindow(QWidget):
     # ---- 选择与删除 -----------------------------------------------------------
 
     def _on_selection_changed(self, *_args) -> None:
-        self._delete_btn.setEnabled(self._table.currentIndex().row() >= 0)
+        has_selection = self._table.currentIndex().row() >= 0
+        self._delete_btn.setEnabled(has_selection)
+        self._export_btn.setEnabled(has_selection and not self._export_ids)
 
     def _select_row(self, row: int) -> None:
         """选中整行并滚动到可视区中央（删除回位共用）。"""
@@ -561,6 +668,87 @@ class AsrHistoryWindow(QWidget):
         new_index = _index_after_delete(row, self._model.rowCount())
         if new_index != -1:
             self._select_row(new_index)
+
+    # ---- 音频导出（不触碰选中/播放/查找高亮，前台静默） -------------------------------
+
+    def _selected_record_id(self) -> int | None:
+        """当前选中的 asr_id；无选中返回 None。"""
+        return self._model.row_id_at(self._table.currentIndex().row())
+
+    def _export_selected(self) -> None:
+        """导出当前选中记录的音频（主线程同步：一次读 BLOB + 一次写盘）。"""
+        asr_id = self._selected_record_id()
+        if asr_id is None:
+            logger.info("没有选中的语音识别记录，忽略导出请求")
+            return
+        if self._store is None:
+            logger.warning("语音识别数据库不可用，无法导出（asr_id=%s）", asr_id)
+            return
+        blob = self._store.audio(asr_id)
+        if blob is None:
+            logger.warning("导出失败：读取音频失败（asr_id=%s）", asr_id)
+            return
+        result = export_audio_bytes(blob, export_target_dir(self._store.path), asr_id)
+        if result == EXPORT_EXPORTED:
+            logger.info("已导出语音识别音频（asr_id=%s）", asr_id)
+
+    def _export_all(self) -> None:
+        """全部导出（主线程分片）：导出全部记录，不受选中/查找/可视范围影响。
+
+        导出目录创建失败立即中止；进行中禁用按钮防重入；单条失败/跳过
+        不中断后续记录（前台静默，汇总见完成日志）。
+        """
+        if self._store is None or self._model.rowCount() == 0:
+            logger.info("语音识别数据库不可用或暂无记录，忽略全部导出请求")
+            return
+        if self._export_ids:
+            logger.info("全部导出已在进行中，忽略重复请求")
+            return
+        target_dir = export_target_dir(self._store.path)
+        try:
+            target_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            logger.warning("全部导出中止：导出目录创建失败（%s）：%s", target_dir, exc)
+            return
+        self._export_ids = [
+            asr_id
+            for row in range(self._model.rowCount())
+            if (asr_id := self._model.row_id_at(row))
+        ]
+        self._export_stats = [0, 0, 0]
+        self._export_btn.setEnabled(False)
+        self._export_all_btn.setEnabled(False)
+        logger.info("开始全部导出（共 %d 条）→ %s", len(self._export_ids), target_dir)
+        self._export_timer.start()
+
+    def _export_all_step(self) -> None:
+        """全部导出分片步进（主线程）：每轮处理一批后让出事件循环保持 UI 响应。
+
+        SQLite 连接全程只在主线程读取（线程约定）；导出中条目被删除时
+        ``audio()`` 返回 None，按失败计数跳过，不影响其余记录。
+        """
+        for _ in range(EXPORT_BATCH_SIZE):
+            if not self._export_ids:
+                exported, skipped, failed = self._export_stats
+                logger.info("全部导出完成：成功 %d / 跳过 %d / 失败 %d", exported, skipped, failed)
+                self._export_ids = []
+                self._export_all_btn.setEnabled(self._model.rowCount() > 0)  # 完成后恢复
+                self._export_btn.setEnabled(self._selected_record_id() is not None)
+                return
+            asr_id = self._export_ids.pop(0)
+            blob = self._store.audio(asr_id) if self._store is not None else None
+            if blob is None:
+                logger.warning("全部导出：读取音频失败（asr_id=%s），计入失败", asr_id)
+                self._export_stats[2] += 1
+                continue
+            result = export_audio_bytes(blob, export_target_dir(self._store.path), asr_id)
+            if result == EXPORT_EXPORTED:
+                self._export_stats[0] += 1
+            elif result == EXPORT_SKIPPED:
+                self._export_stats[1] += 1
+            else:
+                self._export_stats[2] += 1
+        self._export_timer.start()
 
     # ---- 生命周期 -----------------------------------------------------------
 
