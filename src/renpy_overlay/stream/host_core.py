@@ -243,16 +243,20 @@ class StreamOverlayCore:
         )
         self._quick_menu.attach_hotkey_mode(self._hotkey_mode)
         # 遥控截图：快捷键模式期间存在的 A/B 触发/瞄准小圆窗（与主开关相互
-        # 独立）；A 单击经 B 的装填状态复用截图翻译入口（含在途互斥与提示）；
-        # remote_screenshot_hide 注入为「隐藏遥控器」用户级显隐初值（true 时
-        # 生成后保持隐藏，自动化与快捷菜单文案经 user_hidden 回调同步感知）
+        # 独立）；A 单击经装填状态批量复用截图翻译入口（含在途互斥与提示，
+        # len==1 与原单窗口入口逐行为一致）；remote_screenshot_hide 注入为
+        # 「隐藏遥控器」用户级显隐初值（true 时生成后保持隐藏，自动化与
+        # 快捷菜单文案经 user_hidden 回调同步感知）
         self._remote_screenshot = RemoteScreenshotController(
             enable=self._config.remote_screenshot_enable,
             diameter_a=self._config.remote_screenshot_diameter_a,
             diameter_b=self._config.remote_screenshot_diameter_b,
             locked_windows_provider=self._quick_menu.locked_windows,
-            trigger=self.request_screenshot_translation,
+            trigger=self.request_screenshot_translation_batch,
             user_hidden=self._config.remote_screenshot_hide,
+            # 瞄准器数量(remote_screenshot_aimer_count,默认 1):构造期注入,
+            # 每个瞄准器须装填不同截图区域(同区域先到先得);修改需重启生效
+            aimer_count=self._config.remote_screenshot_aimer_count,
         )
         self._hotkey_mode.attach_remote_screenshot(self._remote_screenshot)
         # 遥控器自动化：周期截图 + 感知哈希变化检测 + 缓存命中（装填状态复用
@@ -282,6 +286,9 @@ class StreamOverlayCore:
             hide_arm_before_capture=self._remote_screenshot.hide_arm_window,
             settle_frames=self._config.remote_settle_frames,
             settle_callback=self._remote_screenshot.set_trigger_settle,
+            # 多瞄准器 wave 汇总上屏（首个结果清屏、后续追加带色块新行）；
+            # 单装填不触发本回调（控制器单值机制路径零变化）
+            display_batch=self._display_remote_auto_batch,
         )
         self._remote_screenshot.attach_automation(self._remote_automation)
         self._quick_menu.attach_remote_automation(self._remote_automation)
@@ -1111,6 +1118,8 @@ class StreamOverlayCore:
                     self._handle_screenshot_done(payload)
                 elif kind == "screenshot_fail":
                     self._handle_screenshot_fail(payload)
+                elif kind == "screenshot_batch_done":
+                    self._handle_screenshot_batch_done(payload)
                 elif kind == "remote_auto_done":
                     self._handle_remote_auto_done(payload)
                 elif kind == "song_recognizing":
@@ -1207,6 +1216,20 @@ class StreamOverlayCore:
         self._stream_seq = 0
         self._body_window.begin_stream()
         self._body_window.feed_text(text)
+
+    def _display_segmented(self, segments) -> None:
+        """按（色块, 文本）段落整段替换正文内容（多瞄准器汇总上屏出口）。
+
+        ASR 抑制守卫与 :meth:`_display_text` 一致（实时识别开启期间不改写，
+        同时避免色块 token 与 ``replace_stream`` 差分基准冲突）；清屏后经
+        ``feed_segments`` 逐段入队（打字机节拍消费 token，区域各占新行）。
+        """
+        if self._asr_rt.enabled:
+            logger.debug("实时语音识别开启期间抑制正文改写")
+            return
+        self._stream_seq = 0
+        self._body_window.begin_stream()
+        self._body_window.feed_segments(segments)
 
     def _handle_choice(self, payload: dict) -> None:
         """分支选项出现：标题显示选项预览，翻译目标切换为选项文本本身。

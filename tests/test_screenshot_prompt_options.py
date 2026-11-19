@@ -1,7 +1,7 @@
-"""截图提示词配置的传导验证：配置值经共享 helper 进入两条截图链路。
+"""截图提示词配置的传导验证：配置值经共享 helper 进入三条截图链路。
 
 离线约定：不构造 Qt 窗口，仅以最小宿主桩实例化 Mixin，直接校验
-``_vision_prompt_options`` 的取值与两处调用点的结构性约束。
+``_vision_prompt_options`` 的取值与调用点的结构性约束。
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ def test_vision_prompt_options_follow_config():
 
 
 def test_both_screenshot_chains_use_shared_prompt_options():
-    """手动抓屏与遥控自动化两条 api_options 必须共用同一 helper（防只改一处）。"""
+    """手动抓屏/遥控自动化/批量三条 api_options 必须共用同一 helper（防只改一处）。"""
     source = inspect.getsource(ScreenshotFlowMixin)
-    assert source.count("**self._vision_prompt_options()") == 2
+    # 三条链路：单区域手动入口、遥控自动化提交、批量串行 worker 入口
+    assert source.count("**self._vision_prompt_options()") == 3

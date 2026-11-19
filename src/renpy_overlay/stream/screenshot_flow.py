@@ -32,6 +32,12 @@ from .constants import SCREENSHOT_DWM_SETTLE_SECONDS
 
 logger = logging.getLogger("renpy_overlay.stream_window")
 
+#: 多区域批量上屏：单区域未识别到文本时的占位文案（需求：错误/空文本作为
+#: 对应区域的返回内容，不中断批量、不丢弃已成功结果）
+BATCH_EMPTY_TEXT_PLACEHOLDER = "（无文本）"
+#: 批量错误文案前缀（沿用链路错误原文 str(exc)，仅加统一前缀）
+BATCH_ERROR_PREFIX = "翻译失败："
+
 
 class ScreenshotFlowMixin:
     """截图翻译、AI 对话 OCR 抓屏共用时序、遥控器自动化提交与收尾。"""
@@ -171,19 +177,28 @@ class ScreenshotFlowMixin:
         except Exception as exc:
             logger.warning("屏幕截图失败：%s", exc)
         finally:
-            self._screenshot_suppress = False
-            self._quick_menu.show_all()
-            self._remote_screenshot.show_windows()  # A/B 无条件恢复（不受布局锁定分支影响）
-            if was_visible:
-                self._set_visible(True)
-                if saved_rects is not None:
-                    # 用 hide 前的物理几何原样恢复（锁定态无人矫正几何，必须显式还原）
-                    try:
-                        win32api.move_window(self._body_hwnd, *saved_rects[0], topmost=True)
-                        win32api.move_window(self._title_hwnd, *saved_rects[1], topmost=True)
-                    except Exception:  # pragma: no cover - 窗口销毁竞态
-                        pass
+            self._restore_windows_after_capture(saved_rects, was_visible)
         on_done(image)
+
+    def _restore_windows_after_capture(self, saved_rects, was_visible) -> None:
+        """抓屏后的统一恢复（单区域/批量/OCR 共用，与隐藏侧一一对应）：
+
+        截图窗 show_all、A/B 无条件恢复（不受布局锁定分支影响）、流式窗
+        按 hide 前物理几何原样还原（show() 可能重应用 Qt 逻辑几何，锁定态
+        无人矫正，必须显式还原）。
+        """
+        self._screenshot_suppress = False
+        self._quick_menu.show_all()
+        self._remote_screenshot.show_windows()  # A/B 无条件恢复（不受布局锁定分支影响）
+        if was_visible:
+            self._set_visible(True)
+            if saved_rects is not None:
+                # 用 hide 前的物理几何原样恢复（锁定态无人矫正几何，必须显式还原）
+                try:
+                    win32api.move_window(self._body_hwnd, *saved_rects[0], topmost=True)
+                    win32api.move_window(self._title_hwnd, *saved_rects[1], topmost=True)
+                except Exception:  # pragma: no cover - 窗口销毁竞态
+                    pass
 
     def _vision_prompt_options(self) -> dict:
         """截图提示词与校验开关（手动/遥控两条链路共用，避免只改一处漂移）。
@@ -274,6 +289,237 @@ class ScreenshotFlowMixin:
         logger.warning("截图翻译失败：%s", item.get("error"))
         self._update_title("翻译失败")
 
+    # -- 遥控截图批量链路（多瞄准器：一次隐藏周期抓全部区域 + 严格串行 API） ----
+
+    def request_screenshot_translation_batch(self, targets) -> None:
+        """遥控截图批量入口：单装填零变化委托；多装填严格串行批量编排。
+
+        len==1 直接走既有单窗口入口（需求：装填数为 1 时行为与当前完全
+        一致，含纯文本格式与空白/换行差异）。len>1 时：互斥检查同现有 →
+        ``_translating`` 全程占用（整批一个互斥槽位）→ ``_translation_seq``
+        仅自增一次 → 同一套隐藏时序内逐目标抓取（单目标 bbox 失败记该槽
+        错误占位，不影响其余）→ 恢复显示 → 单个后台线程按创建序串行调
+        vision API（严格单请求，不占用多路在途）→ "screenshot_batch_done"
+        入队汇总收尾（行首色块上屏 + 逐区域落库）。
+        """
+        if len(targets) <= 1:
+            if targets:
+                self.request_screenshot_translation(targets[0])
+            return
+        if self._closed:
+            return
+        if self._translating or self._recognizing or self._chat_busy:
+            logger.info("已有请求在途（翻译/识曲/对话），忽略本次批量截图翻译")
+            return
+        bboxes: list = []
+        for window in targets:
+            try:
+                bboxes.append(win32api.window_rect(window.hwnd))
+            except Exception:  # pragma: no cover - 窗口销毁竞态
+                logger.warning("无法定位截图窗口区域，该区域按错误占位处理")
+                bboxes.append(None)
+        colors = [getattr(window, "border_color", None) for window in targets]  # 边框色快照
+        self._translating = True
+        self._translation_seq += 1
+        seq = self._translation_seq
+        stop = threading.Event()
+        self._current_stop = stop
+        self._update_title("截图翻译中，翻译速度会更慢...")
+        # 隐藏时序与单区域入口一致（需求）：一次隐藏周期覆盖全部区域抓屏，
+        # 避免 n 次隐藏/恢复的闪屏；saved_rects 记录 hide 前物理几何（同注释）
+        self._screenshot_suppress = True
+        self._quick_menu.hide_all()
+        self._remote_screenshot.hide_windows()
+        was_visible = self._visible
+        saved_rects = None
+        if was_visible:
+            try:
+                saved_rects = (
+                    win32api.window_xywh(self._body_hwnd),
+                    win32api.window_xywh(self._title_hwnd),
+                )
+            except Exception:  # pragma: no cover - 窗口销毁竞态
+                saved_rects = None
+            self._set_visible(False)
+        QTimer.singleShot(
+            int(SCREENSHOT_DWM_SETTLE_SECONDS * 1000),
+            lambda: self._capture_batch_after_hide(
+                seq, bboxes, colors, stop, saved_rects, was_visible
+            ),
+        )
+
+    def _capture_batch_after_hide(
+        self,
+        seq: int,
+        bboxes: list,
+        colors: list,
+        stop: threading.Event,
+        saved_rects,
+        was_visible: bool,
+    ) -> None:
+        """延迟批量抓屏终点（主线程）：同一隐藏周期抓全部区域 → 恢复 → 串行翻译线程。
+
+        抓屏失败收敛为该槽错误占位（与单区域入口把抓屏失败收敛为整单失败
+        不同：批量按区域容错，需求：不得中断批量、不丢弃已成功结果）。
+        """
+        if self._closed:
+            return
+        images: list = []
+        for bbox in bboxes:
+            image = None
+            if bbox is not None:
+                try:
+                    image = capture_region(bbox)
+                except Exception as exc:
+                    logger.warning("屏幕截图失败：%s", exc)
+            images.append(image)
+        self._restore_windows_after_capture(saved_rects, was_visible)
+        self._start_batch_worker(seq, images, colors, stop)
+
+    def _start_batch_worker(
+        self, seq: int, images: list, colors: list, stop: threading.Event
+    ) -> None:
+        """批量抓屏回调（主线程）：起单个后台线程按创建序串行翻译。"""
+        logger.info("发起批量截图翻译（seq=%d，%d 区域）", seq, len(images))
+        api_options = {  # 视觉链路基址/模型/密钥独立于文本链路（与单区域同源）
+            "base_url": self._config.api_base_url_vision or self._config.api_base_url,
+            "timeout": self._config.api_timeout,
+            "model": self._config.model_vision,
+            "api_key": self._config.api_key_vision,
+            "enable_thinking": self._config.enable_thinking,
+            "reasoning_effort": self._config.reasoning_effort,
+            **self._vision_prompt_options(),
+        }
+        thread = threading.Thread(
+            target=self._screenshot_batch_worker,
+            args=(seq, images, colors, stop, api_options),
+            name=f"screenshot-batch-{seq}",
+            daemon=True,
+        )
+        thread.start()
+
+    def _screenshot_batch_worker(
+        self, seq: int, images: list, colors: list, stop: threading.Event, api_options: dict
+    ) -> None:
+        """后台线程：按创建序逐区域串行调 vision API（严格单请求）。
+
+        区域失败收敛为该槽错误占位（不中断批量、不丢弃已成功结果）；任一
+        区域中止（stop 置位）→ 放弃剩余并丢弃整批（与单区域中止语义一致：
+        中途作废的请求不再上屏）。
+        """
+        results: list[dict] = []
+        for image in images:
+            if stop.is_set():
+                return  # 已作废：放弃剩余区域，整批丢弃
+            results.append(self._translate_batch_region(image, stop, api_options))
+        if stop.is_set():
+            return
+        self._queue.put(
+            ("screenshot_batch_done", {"seq": seq, "results": results, "colors": colors})
+        )
+
+    def _translate_batch_region(self, image, stop: threading.Event, api_options: dict) -> dict:
+        """单区域串行翻译（后台线程）：失败/无图收敛为该槽错误占位。
+
+        原始抓屏与副本随 return 自然释放；成功时生成 ≤10w 像素缩略图随
+        结果回传（主线程统一逐区域落库）。
+        """
+        if image is None:
+            return {
+                "text": None,
+                "error": "无法获取区域画面",
+                "original_jpeg": None,
+                "thumb_jpeg": None,
+            }
+        try:
+            ratio_image = constrain_aspect_ratio(image)
+            api_image = scale_to_percent(ratio_image, self._config.screenshot_compress_percent)
+            jpeg_base64 = encode_jpeg_base64(api_image)
+            # 带结果校验（与单区域同源）：偶发「只识别不翻译」时强化指令重试一次
+            text = translate_image_verified(jpeg_base64, abort_check=stop.is_set, **api_options)
+            if stop.is_set():
+                return {"text": None, "error": None, "original_jpeg": None, "thumb_jpeg": None}
+            thumbnail = make_thumbnail(image)
+            return {
+                "text": text,
+                "error": None,
+                "original_jpeg": encode_jpeg_bytes(image),
+                "thumb_jpeg": encode_jpeg_bytes(thumbnail),
+            }
+        except Exception as exc:  # 网络/协议/图像错误收敛为该槽错误占位
+            logger.debug("批量截图翻译单区域失败：%s", exc)
+            return {
+                "text": None,
+                "error": str(exc),
+                "original_jpeg": None,
+                "thumb_jpeg": None,
+            }
+
+    def _handle_screenshot_batch_done(self, item: dict) -> None:
+        """主线程：批量结果收尾（seq 过期整批丢弃；汇总上屏 + 逐区域落库）。
+
+        上屏格式（需求，装填数 > 1）：行首为对应截图窗口边框色的色块，
+        色块后空格衔接该区域识别文本，各区域按创建序各占新行；错误/空
+        文本作为对应区域的返回内容占位显示，不中断汇总。标题：全部成功
+        「翻译完成」/ 含失败「翻译失败」。落库：成功区域逐条按创建序写入
+        screenshot.db（单条失败记日志继续，不影响其余区域）。
+        """
+        seq = item.get("seq")
+        if seq != self._translation_seq:
+            logger.info(
+                "批量截图翻译结果已过期（seq=%s，当前=%s），丢弃", seq, self._translation_seq
+            )
+            return
+        self._translating = False
+        results = item.get("results") or []
+        colors = item.get("colors") or []
+        segments: list[tuple[object, str]] = []
+        ok_count = 0
+        for index, result in enumerate(results):
+            color = colors[index] if index < len(colors) else None
+            error = result.get("error")
+            text = str(result.get("text") or "").strip()
+            if error:
+                segments.append((color, f"{BATCH_ERROR_PREFIX}{error}"))
+            elif not text:
+                segments.append((color, BATCH_EMPTY_TEXT_PLACEHOLDER))
+            else:
+                segments.append((color, text))
+                ok_count += 1
+        self._display_segmented(segments)
+        failed = len(results) - ok_count
+        self._update_title("翻译失败" if failed else "翻译完成")
+        logger.info(
+            "批量截图翻译完成（seq=%d，%d 区域，成功 %d，失败 %d），已显示在正文窗",
+            seq,
+            len(results),
+            ok_count,
+            failed,
+        )
+        self._store_batch_records(results)
+
+    def _store_batch_records(self, results: list[dict]) -> None:
+        """批量成功结果逐区域落库（创建序；单条失败记日志继续，不影响其余）。"""
+        if self._screenshot_store is None:
+            logger.warning("数据库不可用：批量截图翻译仅显示不入库")
+            return
+        for result in results:
+            text = str(result.get("text") or "").strip()
+            if result.get("error") or not text:
+                continue  # 失败/空文本不入库（与单区域「成功才落库」同规则）
+            try:
+                record_id = self._screenshot_store.insert(
+                    ts=int(time.time() * 1000),  # 13 位毫秒时间戳（与单区域一致）
+                    ocr_text=text,
+                    img_original=bytes(result.get("original_jpeg") or b""),
+                    img_thumbnail=bytes(result.get("thumb_jpeg") or b""),
+                )
+            except Exception as exc:  # 防御：单条入库异常不影响其余区域
+                logger.warning("批量截图记录入库异常（跳过该区域）：%s", exc)
+                continue
+            if record_id is None:
+                logger.warning("批量截图记录入库失败，仅保留正文显示")
+
     # -- 遥控器自动化（快捷菜单开关；提交走视觉链路不隐藏窗口；成功即落库） ------
 
     def _is_translation_busy(self) -> bool:
@@ -285,19 +531,39 @@ class ScreenshotFlowMixin:
         self._display_text(text + "\n")
         self._update_title("翻译完成")
 
+    def _display_remote_auto_batch(self, segments, first: bool) -> None:
+        """自动化多瞄准器 wave 汇总上屏（主线程，控制器回调；不发 API）。
+
+        ``first=True`` 清屏开启新汇总窗口（回合首个结果）；后续结果追加
+        为带色块新行（区域各占新行，控制器保证创建序）。ASR-RT 抑制守卫
+        与 :meth:`_display_text` 一致；标题在 wave 收拢时由控制器经 notify
+        统一置「翻译完成」。
+        """
+        if self._asr_rt.enabled:
+            logger.debug("实时语音识别开启期间抑制正文改写")
+            return
+        if first:
+            self._stream_seq = 0
+            self._body_window.begin_stream()
+        self._body_window.feed_segments(segments)
+
     def _submit_remote_auto_translation(self, window, image, signature: tuple[int, ...]) -> bool:
         """自动化截图翻译提交（主线程，控制器回调）。
 
         与手动截图翻译共用 ``_translating`` 互斥槽（同时只允许一个在途），
         不隐藏任何窗口（需求：防爆闪）；成功结果与手动同规则落库
         screenshot.db；受理返回 True，宿主忙碌被拒返回 False（控制器保持
-        变化状态等待恢复）。
+        变化状态等待恢复）。多瞄准器批量轮时队列消息附带 region_index
+        （收尾据此走 multi 分流：仅落库 + 回执，显示由控制器 wave 编排）。
         """
         if self._closed:
             return False
         if self._is_translation_busy():
             logger.info("自动化截图翻译提交时发现在途请求，拒绝（控制器稍后重试）")
             return False
+        region_index = None
+        if self._remote_automation.multi_active:
+            region_index = self._remote_automation.region_index_for(window)
         self._translating = True
         self._translation_seq += 1
         seq = self._translation_seq
@@ -315,7 +581,7 @@ class ScreenshotFlowMixin:
         }
         thread = threading.Thread(
             target=self._remote_auto_worker,
-            args=(seq, image, signature, stop, api_options),
+            args=(seq, image, signature, stop, api_options, region_index),
             name=f"remote-auto-translate-{seq}",
             daemon=True,
         )
@@ -329,6 +595,7 @@ class ScreenshotFlowMixin:
         signature: tuple[int, ...],
         stop: threading.Event,
         api_options: dict,
+        region_index: int | None = None,
     ) -> None:
         """后台线程：自动化截图的视觉链路（宽高比约束副本 → 压缩 → 识图翻译）。
 
@@ -377,6 +644,7 @@ class ScreenshotFlowMixin:
                     "error": error,
                     "original_jpeg": original_jpeg,
                     "thumb_jpeg": thumb_jpeg,
+                    "region_index": region_index,
                 },
             )
         )
@@ -388,20 +656,37 @@ class ScreenshotFlowMixin:
         「在途」态不再比较变化）；中止/失败不回填缓存、不入库——仅成功
         （有效译文 + 未中止 + 无异常）写 screenshot.db，与手动截图翻译同
         一落库规则（先上屏后入库；落库失败只记日志，不影响上屏与回执）。
+
+        多瞄准器批量轮（消息携带 region_index）：显示由控制器 wave 编排，
+        宿主仅按区域落库并带 region_index 回执；单瞄准器消息走原路径零变化。
         """
         seq = item.get("seq")
         current = seq == self._translation_seq
-        record_id: int | None = None  # 成功落库的记录 id（持久化缓存溯源用）
-        if current:
-            self._translating = False
-        else:
-            logger.info(
-                "自动化截图翻译结果已过期（seq=%s，当前=%s），仅回传控制器",
-                seq,
-                self._translation_seq,
-            )
+        region_index = item.get("region_index")
         aborted = bool(item.get("aborted"))
         text = str(item.get("text") or "").strip()
+        record_id: int | None = None  # 成功落库的记录 id（持久化缓存溯源用）
+        if region_index is not None:
+            if current:
+                self._translating = False
+            elif not aborted:
+                logger.info(
+                    "自动化批量区域结果已过期（seq=%s，当前=%s），仅回传控制器",
+                    seq,
+                    self._translation_seq,
+                )
+            if not aborted and current and text:
+                record_id = self._store_remote_auto_record(item, text)
+            elif not aborted and current:
+                logger.warning("自动化批量区域翻译失败：%s", item.get("error") or "返回空文本")
+            # 在途回执无条件回传（含过期，清控制器在途标记）；显示由 wave 编排
+            self._remote_automation.on_translation_result(
+                item.get("signature"),
+                text if not aborted and text else None,
+                screenshot_id=record_id,
+                region_index=region_index,
+            )
+            return
         if not aborted and current and text:
             self._display_text(text + "\n")
             self._update_title("翻译完成")

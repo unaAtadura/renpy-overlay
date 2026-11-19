@@ -8,8 +8,16 @@
 - 窗口 B 拖入"已双击锁定的截图区域"变为正方形（边框色 = 该区域窗口的
   边框色）即装填完成；拖入未锁定区域不变换；与多个区域相交时第一个进入
   的驻留生效、不响应后续进入的区域，离开后恢复圆形；
-- 窗口 A 左键单击 → B 已装填则以装填的目标截图窗口触发截图翻译（走宿主
-  入口：在途互斥、既有提示、隐藏/抓屏/恢复时序全部复用）；未装填忽略。
+- 窗口 A 左键单击 → 存在已装填瞄准器则按截图区域创建序批量触发截图
+  翻译（走宿主入口：在途互斥、既有提示、隐藏/抓屏/恢复时序全部复用；
+  多装填为批量串行编排，单装填与原有单窗口入口逐行为一致）；未装填忽略。
+
+多瞄准器（remote_screenshot_aimer_count，默认 1）：瞄准器数量可配置，
+每个瞄准器各自装填**不同**截图区域——互斥规则"同区域先到先得"
+（:func:`plan_arm_assignments` 纯函数：驻留保持 → B 创建序抢占 →
+区域创建序破平），命中已被其他瞄准器占用的区域时保持圆形并记日志。
+单装填（数量 1）与改造前行为逐行为一致（同一条代码路径，仅数据结构
+从单值换为长度 1 的列表）。
 
 遥控器自动化（future_截图翻译功能补充_遥控截图自动化）：宿主经
 attach_automation 注入自动化控制器后，本控制器把 A 单击与 B 装填变化
@@ -33,8 +41,8 @@ close_all 均不触及本功能窗口。
 坐标系：相交检测在 Qt 全局逻辑坐标（B 的 geometry() vs 截图窗口
 geometry()，快捷键模式下窗口隐藏但几何保留）。
 
-可测逻辑（相交判定、装填决策）抽为模块级纯函数；控制器测试经构造注入
-stub 窗口工厂与屏幕中心源，不构造真实 QWidget（见
+可测逻辑（相交判定、多瞄准器装填仲裁）抽为模块级纯函数；控制器测试经
+构造注入 stub 窗口工厂与屏幕中心源，不构造真实 QWidget（见
 tests/test_remote_screenshot.py）。
 """
 
@@ -42,6 +50,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Callable, Sequence
+from functools import partial
 
 logger = logging.getLogger("renpy_overlay.screenshot.remote_screenshot")
 
@@ -64,28 +73,50 @@ def rects_intersect(a: Rect, b: Rect) -> bool:
     return ax < bx + bw and bx < ax + aw and ay < by + bh and by < ay + ah
 
 
-def resolve_armed(
-    b_rect: Rect,
+def plan_arm_assignments(
+    armed_rects: Sequence[Rect],
     candidates: Sequence[tuple[Rect, object]],
-    current: object | None,
-) -> object | None:
-    """窗口 B 的装填决策（纯函数，需求"只选择第一个进入的截图区域"）。
+    current_targets: Sequence[object | None],
+) -> list[object | None]:
+    """多瞄准器装填仲裁（纯函数）：同区域互斥"先到先得"。
 
-    - ``current``（当前装填目标）仍在候选中且与 B 相交 → 驻留返回
-      ``current``（不响应后续进入的区域）；
-    - 否则返回第一个与 B 相交的候选（按锁定序，即截图窗口创建序）；
-    - 无命中返回 None（恢复圆形；离开后允许进入下一个区域）。
+    ``armed_rects`` / ``current_targets`` 按瞄准器（B）创建序对齐；
+    ``candidates`` 按截图区域窗口创建序（锁定序）。仲裁规则：
+
+    ① 驻留保持：当前装填目标仍在候选中且与该 B 相交 → 驻留不响应后续
+       进入的区域（先到先得；单瞄准器下与原 :func:`resolve_armed` 决策
+       逐一等价）；
+    ② 未驻留 B 按 B 创建序抢占第一个相交且未被其他瞄准器占用的候选；
+    ③ 其余返回 None（恢复圆形）。
+
+    返回与 ``armed_rects`` 等长的装填结果列表。释放联动：任一 B 解除
+    驻留后，重估全量时其他悬停在该区域上的 B 可抢占（由控制器在拖拽
+    回调中全量重估实现）。
     """
-    if current is not None:
+    assignments: list[object | None] = [None] * len(armed_rects)
+    occupied: set[int] = set()
+    # ① 驻留保持（先到先得）：current 不在候选（目标失效）→ 解除进入重选
+    for index, (b_rect, current) in enumerate(zip(armed_rects, current_targets, strict=True)):
+        if current is None:
+            continue
         for rect, window in candidates:
             if window is current:
                 if rects_intersect(b_rect, rect):
-                    return current
-                break  # 已离开驻留区域：解除，进入下方重新选择
-    for rect, window in candidates:
-        if rects_intersect(b_rect, rect):
-            return window
-    return None
+                    assignments[index] = current
+                    occupied.add(id(current))
+                break  # 已离开驻留区域或目标失效：进入下方重新选择
+    # ② 未驻留 B 按 B 创建序抢占：跳过已被占用的候选（同区域互斥）
+    for index, b_rect in enumerate(armed_rects):
+        if assignments[index] is not None:
+            continue
+        for rect, window in candidates:
+            if id(window) in occupied:
+                continue
+            if rects_intersect(b_rect, rect):
+                assignments[index] = window
+                occupied.add(id(window))
+                break
+    return assignments
 
 
 def resolve_window_visibility(
@@ -132,13 +163,16 @@ class RemoteScreenshotController:
     构造注入（同 QuickMenu/HotkeyMode 的宿主能力注入约定，不依赖宿主类型）：
 
     - ``locked_windows_provider``：返回全部双击锁定截图窗口
-      （QuickMenu.locked_windows，含边框色可作目标标识）；
-    - ``trigger``：截图翻译入口（宿主 request_screenshot_translation，含
-      在途互斥与既有提示规则——本控制器不重复实现互斥）；
+      （QuickMenu.locked_windows，栈序 = 创建序，含边框色可作目标标识）；
+    - ``trigger``：批量截图翻译入口（宿主 request_screenshot_translation_batch，
+      len==1 时与原单窗口入口逐行为一致；含在途互斥与既有提示规则——本
+      控制器不重复实现互斥）；
     - ``window_factory`` / ``screen_center_provider``：窗口工厂与屏幕中心
       源（离线测试注入 stub，缺省为真实实现）；
     - ``user_hidden``：「隐藏遥控器」用户级显隐初值（config.
-      remote_screenshot_hide；true 时 A/B 生成后保持隐藏，此后以用户操作为准）。
+      remote_screenshot_hide；true 时 A/B 生成后保持隐藏，此后以用户操作为准）；
+    - ``aimer_count``：瞄准器数量（config.remote_screenshot_aimer_count，
+      构造期注入改后需重启；防御性钳制下限 1）。
 
     仅 Qt 主线程使用。
     """
@@ -149,10 +183,11 @@ class RemoteScreenshotController:
         diameter_a: int,
         diameter_b: int,
         locked_windows_provider: Callable[[], list],
-        trigger: Callable[[object], None] | None = None,
+        trigger: Callable[[list], None] | None = None,
         window_factory: Callable[[str, int, object], object] | None = None,
         screen_center_provider: Callable[[], tuple[int, int]] | None = None,
         user_hidden: bool = False,
+        aimer_count: int = 1,
     ) -> None:
         self._enable = bool(enable)
         self._diameter_a = int(diameter_a)
@@ -162,8 +197,13 @@ class RemoteScreenshotController:
         self._window_factory = window_factory or _default_window_factory
         self._screen_center = screen_center_provider or _default_screen_center
         self._window_a: object | None = None
-        self._window_b: object | None = None
-        self._armed: object | None = None  # B 当前装填的截图窗口（None = 圆形）
+        # 瞄准器窗口组（创建序；数量 = aimer_count，单装填时长度 1）
+        self._windows_b: list[object] = []
+        # 每 B 当前装填的截图窗口（下标对齐 _windows_b；None = 圆形未装填）。
+        # 同区域互斥由 plan_arm_assignments 保证：任一区域至多被一个 B 装填
+        self._armed_targets: list[object | None] = []
+        # 每 B 上次「命中但被占用」的区域（占用拒绝 INFO 日志的去抖基准）
+        self._rejected_regions: list[object | None] = []
         # 遥控器自动化控制器（宿主经 attach_automation 注入；未注入时全部旁路）
         self._automation = None
         # 「隐藏遥控器」的用户级显隐态：抓屏恢复 show_windows 时尊重（不放出）；
@@ -173,6 +213,7 @@ class RemoteScreenshotController:
         # 清除）：只影响 B 的显示，不改装填状态/命中区域/自动化周期；隐藏
         # 后不自动恢复（防反复隐藏/显示的爆闪，须用户手动恢复）
         self._arm_hidden = False
+        self._aimer_count = max(1, int(aimer_count))
 
     def attach_automation(self, automation) -> None:
         """注入遥控器自动化控制器（A 单击接管与 B 装填变化转发；同宿主附着约定）。"""
@@ -181,7 +222,7 @@ class RemoteScreenshotController:
     @property
     def windows_created(self) -> bool:
         """A/B 是否已生成（自动化开启前提：快捷键模式开启中）。"""
-        return self._window_a is not None or self._window_b is not None
+        return self._window_a is not None or bool(self._windows_b)
 
     @property
     def user_hidden(self) -> bool:
@@ -216,8 +257,8 @@ class RemoteScreenshotController:
         if self._arm_hidden:
             return
         self._arm_hidden = True
-        if self._window_b is not None:
-            self._window_b.hide()
+        for window_b in self._windows_b:
+            window_b.hide()
         logger.info("遥控截图：已隐藏瞄准器 B（触发器 A 保持可见；「显示遥控器」可恢复）")
 
     def set_trigger_settle(self, active: bool) -> None:
@@ -241,7 +282,7 @@ class RemoteScreenshotController:
             if not self._enable:
                 logger.info("遥控截图开关已关闭，进入快捷键模式不生成窗口 A/B")
                 return
-            if self._window_a is not None or self._window_b is not None:
+            if self._window_a is not None or self._windows_b:
                 return  # 幂等：已生成
             self._create_windows()
         else:
@@ -255,92 +296,179 @@ class RemoteScreenshotController:
 
     def _create_windows(self) -> None:
         self._window_a = self._window_factory("A", self._diameter_a, self.on_trigger_requested)
-        self._window_b = self._window_factory("B", self._diameter_b, self.update_arm_state)
+        # 瞄准器逐个创建：拖拽回调携带 B 下标（全量仲裁用），单装填下与原
+        # 无参回调行为一致
+        self._windows_b = [
+            self._window_factory("B", self._diameter_b, partial(self.update_arm_state, index))
+            for index in range(self._aimer_count)
+        ]
+        self._armed_targets = [None] * len(self._windows_b)
+        self._rejected_regions = [None] * len(self._windows_b)
         show_a, show_b = resolve_window_visibility(self._user_hidden, self._arm_hidden)
         if show_a:
             self._window_a.show()  # 先 show 再定位（Qt 渲染管线要求，同 QuickMenu）
         if show_b:
-            self._window_b.show()
+            for window_b in self._windows_b:
+                window_b.show()
         self._place_windows()
+        label = "A/B" if len(self._windows_b) == 1 else f"A/B×{len(self._windows_b)}"
         logger.info(
-            "遥控截图窗口 A/B 已生成（直径 %d/%d，%s）",
+            "遥控截图窗口 %s 已生成（直径 %d/%d，%s）",
+            label,
             self._diameter_a,
             self._diameter_b,
             "保持隐藏（remote_screenshot_hide）" if self._user_hidden else "已显示",
         )
 
     def _destroy_windows(self) -> None:
-        self._armed = None
-        if self._window_a is None and self._window_b is None:
+        self._armed_targets = []
+        self._rejected_regions = []
+        if self._window_a is None and not self._windows_b:
             return
-        for window in (self._window_a, self._window_b):
+        for window in (self._window_a, *self._windows_b):
             if window is not None:
                 window.close()
                 window.deleteLater()
         self._window_a = None
-        self._window_b = None
+        self._windows_b = []
         logger.info("遥控截图窗口 A/B 已销毁")
 
     def _place_windows(self) -> None:
-        """A/B 以主屏可用区中心为基准左右并排（A 左 B 右，间隔 INITIAL_GAP）。"""
-        if self._window_a is None or self._window_b is None:
+        """A + 全部瞄准器以主屏可用区中心为基准水平一排（A 左 B 右，INITIAL_GAP 间隔）。"""
+        if self._window_a is None or not self._windows_b:
             return
+        windows = [self._window_a, *self._windows_b]
         cx, cy = self._screen_center()
-        a_rect = window_rect(self._window_a)
-        b_rect = window_rect(self._window_b)
-        total = a_rect[2] + INITIAL_GAP + b_rect[2]
-        a_x = cx - total // 2
-        self._window_a.move(a_x, cy - a_rect[3] // 2)
-        self._window_b.move(a_x + a_rect[2] + INITIAL_GAP, cy - b_rect[3] // 2)
+        rects = [window_rect(window) for window in windows]
+        total = sum(rect[2] for rect in rects) + INITIAL_GAP * (len(windows) - 1)
+        x = cx - total // 2
+        for window, rect in zip(windows, rects, strict=True):
+            window.move(x, cy - rect[3] // 2)
+            x += rect[2] + INITIAL_GAP
 
     # ---- B 的装填状态机（B 拖拽移动时回调） -----------------------------------
 
-    def update_arm_state(self) -> None:
-        """B 拖拽移动后重估装填状态：候选现取自锁定窗口列表（防御状态漂移）。"""
-        if self._window_b is None:
+    def update_arm_state(self, index: int = 0) -> None:
+        """瞄准器拖拽移动后重估装填状态（全量仲裁：驻留/抢占/释放联动）。
+
+        候选现取自锁定窗口列表（防御状态漂移）；仲裁由
+        :func:`plan_arm_assignments` 全量重估（任一 B 释放区域后，悬停在
+        该区域上的其他 B 可在本次重估中抢占）。未变化时无副作用（不刷
+        set_armed、不转发自动化、不刷日志）。
+        """
+        if not self._windows_b:
             return
         candidates = [(window_rect(window), window) for window in self._locked_windows_provider()]
-        armed = resolve_armed(window_rect(self._window_b), candidates, self._armed)
-        if armed is self._armed:
-            return
-        self._armed = armed
-        color = armed.border_color if armed is not None else None
-        self._window_b.set_armed(color)
+        armed_rects = [window_rect(window_b) for window_b in self._windows_b]
+        assignments = plan_arm_assignments(armed_rects, candidates, self._armed_targets)
+        self._apply_arm_assignments(assignments, candidates)
+
+    def _apply_arm_assignments(
+        self,
+        assignments: list[object | None],
+        candidates: list[tuple[Rect, object]],
+    ) -> None:
+        """应用仲裁结果：逐 B 差分更新装填态并转发自动化；附带占用拒绝日志。
+
+        占用拒绝：B 未装填但与某候选相交，而该候选已被其他 B 装填
+        （先到先得）——以「该 B 被拒区域变化」为界记一次 INFO（拖拽
+        过程中不刷屏）。
+        """
+        for index, target in enumerate(assignments):
+            if target is self._armed_targets[index]:
+                continue
+            self._armed_targets[index] = target
+            color = target.border_color if target is not None else None
+            self._windows_b[index].set_armed(color)
+            if self._automation is not None:
+                # 装填变化转发：自动化控制器据此停止/恢复周期并压制提示框
+                self._automation.on_armed_changed(target)
+            if target is not None:
+                logger.debug(
+                    "遥控截图瞄准器 B%d 已装填截图窗口（边框色 %s）", index + 1, color.name()
+                )
+            else:
+                logger.debug("遥控截图瞄准器 B%d 已解除装填，恢复圆形", index + 1)
+        self._log_rejected_regions(assignments, candidates)
+
+    def _log_rejected_regions(
+        self,
+        assignments: list[object | None],
+        candidates: list[tuple[Rect, object]],
+    ) -> None:
+        """命中区域被其他瞄准器占用时记一次 INFO（以被拒区域变化为界防刷屏）。"""
+        occupied_ids = {id(target) for target in assignments if target is not None}
+        for index, window_b in enumerate(self._windows_b):
+            if assignments[index] is not None:
+                self._rejected_regions[index] = None
+                continue
+            rejected = None
+            for rect, window in candidates:
+                if id(window) in occupied_ids and rects_intersect(window_rect(window_b), rect):
+                    rejected = window
+                    break
+            if rejected is not self._rejected_regions[index]:
+                self._rejected_regions[index] = rejected
+                if rejected is not None:
+                    logger.info(
+                        "遥控截图瞄准器 B%d 命中的截图区域已被其他瞄准器占用，"
+                        "保持未装填（同区域先到先得）",
+                        index + 1,
+                    )
+
+    def _disarm(self, index: int) -> None:
+        """解除单个瞄准器装填（恢复圆形 + 转发自动化；目标失效回收用）。"""
+        self._armed_targets[index] = None
+        self._windows_b[index].set_armed(None)
         if self._automation is not None:
-            # 装填变化转发：自动化控制器据此停止/恢复周期并压制提示框
-            self._automation.on_armed_changed(armed)
-        if armed is not None:
-            logger.debug("遥控截图窗口 B 已装填截图窗口（边框色 %s）", color.name())
-        else:
-            logger.debug("遥控截图窗口 B 已解除装填，恢复圆形")
+            self._automation.on_armed_changed(None)
+
+    def collect_armed_regions(self) -> list[object]:
+        """当前全部装填目标（按截图区域窗口创建序排序；就地回收失效目标）。
+
+        锁定列表栈序 = 创建序，故过滤结果的顺序即区域创建序（宿主批量
+        翻译的处理顺序）。装填目标已不在锁定列表（窗口销毁）时就地解除
+        装填恢复圆形并记日志——避免触发后宿主才因销毁竞态失败的滞后报错。
+        """
+        locked = self._locked_windows_provider()
+        locked_ids = {id(window) for window in locked}
+        for index, target in enumerate(self._armed_targets):
+            if target is not None and id(target) not in locked_ids:
+                logger.info("遥控截图瞄准器 B%d 的装填目标已销毁，解除装填恢复圆形", index + 1)
+                self._disarm(index)
+        armed_ids = {id(target) for target in self._armed_targets if target is not None}
+        return [window for window in locked if id(window) in armed_ids]
 
     # ---- A 的触发分发（A 左键单击回调） ---------------------------------------
 
     def on_trigger_requested(self) -> None:
-        """窗口 A 左键单击：已装填 → 触发宿主截图翻译；未装填 → 忽略。
+        """窗口 A 左键单击：全部已装填瞄准器按区域创建序批量触发截图翻译。
 
-        自动化开启时单击交给自动化控制器（首轮/重启一轮语义，用户决议 A5）；
-        关闭时保留原有单击遥控截图（走宿主入口：在途互斥、既有提示、隐藏/
-        抓屏/恢复时序全部复用）。在途互斥由宿主 request_screenshot_translation
-        负责（同一时刻只允许一个在途 API），本控制器不重复实现。
+        目标清单经 :meth:`collect_armed_regions` 取得（创建序 + 失效回收）；
+        未装填忽略。自动化开启时单击交给自动化控制器（首轮/重启一轮语义，
+        用户决议 A5，多瞄准器为批量轮）；关闭时走宿主批量入口（len==1 与
+        既有单窗口入口逐行为一致：在途互斥、既有提示、隐藏/抓屏/恢复时序
+        全部复用）。在途互斥由宿主负责（同一时刻只允许一个在途 API），
+        本控制器不重复实现。
         """
-        if self._armed is None:
-            logger.info("遥控截图：窗口 B 未装填任何已锁定的截图区域，忽略截图翻译请求")
+        targets = self.collect_armed_regions()
+        if not targets:
+            logger.info("遥控截图：没有已装填的瞄准器，忽略截图翻译请求")
             return
         if self._automation is not None and self._automation.enabled:
-            self._automation.on_trigger_clicked(self._armed)
+            self._automation.on_trigger_clicked(targets)
             return
         if callable(self._trigger):
-            self._trigger(self._armed)
+            self._trigger(targets)
 
     # ---- 截图期间隐藏/恢复与置顶/退出清理（宿主时序调用） -----------------------
 
     def hide_windows(self) -> None:
-        """抓屏前隐藏 A/B（需求：截图时 A 和 B 都隐藏）；未生成时 no-op。"""
+        """抓屏前隐藏 A 与全部瞄准器（需求：截图时 A 和 B 都隐藏）；未生成时 no-op。"""
         if self._window_a is not None:
             self._window_a.hide()
-        if self._window_b is not None:
-            self._window_b.hide()
+        for window_b in self._windows_b:
+            window_b.hide()
 
     def show_windows(self) -> None:
         """抓屏后恢复显示（不受布局锁定分支影响）；未生成时 no-op。
@@ -353,24 +481,30 @@ class RemoteScreenshotController:
         show_a, show_b = resolve_window_visibility(self._user_hidden, self._arm_hidden)
         if show_a and self._window_a is not None:
             self._window_a.show()
-        if show_b and self._window_b is not None:
-            self._window_b.show()
+        if show_b:
+            for window_b in self._windows_b:
+                window_b.show()
 
     def managed_windows(self) -> list[object]:
-        """A/B 窗口对象清单（已创建者，A 先 B 后；托盘显隐快照与恢复用）。
+        """A/B 窗口对象清单（已创建者，A 先全部 B 后；托盘显隐快照与恢复用）。
 
         返回真实窗口对象（鸭子协议 isVisible/hide/show），调用方逐窗
         处理显隐——尊重/修改 user_hidden 的语义不经由此处（托盘快照以
         isVisible 实测为准，user_hidden 的 A/B 本就不可见、不会被恢复）。
         未生成时返回空列表。
         """
-        return [window for window in (self._window_a, self._window_b) if window is not None]
+        windows = (
+            [self._window_a, *self._windows_b]
+            if self._window_a is not None
+            else list(self._windows_b)
+        )
+        return [window for window in windows if window is not None]
 
     def reassert_topmost(self) -> None:
         """把 A/B 重新压回最顶层（对抗独占全屏被激活时的覆盖）。"""
         from .. import win32api  # 局部导入：仅 Windows 存在
 
-        for window in (self._window_a, self._window_b):
+        for window in (self._window_a, *self._windows_b):
             if window is None:
                 continue
             try:

@@ -1,13 +1,14 @@
 """遥控截图控制器的离线验证：纯函数 + stub 注入，不构造真实 QWidget。
 
-覆盖：矩形相交判定、装填决策（首个进入驻留、离开恢复圆形、多区域忽略、
-目标失效重选）、快捷键模式开/关的窗口生成与销毁（配置开关、幂等、未创建
-安全）、A 单击分发（已装填 → 宿主 trigger 调用一次；未装填 → 忽略）、
-截图期间隐藏/恢复与 shutdown 的 no-op 安全、初始摆放（左右并排），
+覆盖：矩形相交判定、多瞄准器装填仲裁（驻留保持、创建序抢占、同区域
+互斥、全空/候选失效）、快捷键模式开/关的窗口生成与销毁（配置开关、
+幂等、未创建安全）、A 单击分发（已装填 → 宿主 trigger 收到按区域创建
+序排序的目标列表；未装填 → 忽略）、同区域互斥与占用拒绝日志、失效
+目标回收、截图期间隐藏/恢复与 shutdown 的 no-op 安全、初始摆放，
 配置初值 remote_screenshot_hide 的生成不自动显示与用户操作优先。
 
-在途 API 互斥由宿主 request_screenshot_translation 负责（同一时刻只允许
-一个在途），控制器不重复实现——故此处无互斥相关用例。
+在途 API 互斥由宿主 request_screenshot_translation_batch 负责（同一时刻
+只允许一个在途），控制器不重复实现——故此处无互斥相关用例。
 """
 
 from __future__ import annotations
@@ -19,8 +20,8 @@ from PyQt6.QtGui import QColor
 from renpy_overlay.screenshot.remote_screenshot import (
     INITIAL_GAP,
     RemoteScreenshotController,
+    plan_arm_assignments,
     rects_intersect,
-    resolve_armed,
     resolve_window_visibility,
 )
 
@@ -110,7 +111,9 @@ class _Factory:
         return window
 
 
-def _make_controller(enable=True, locked=None, factory=None, trigger=None, user_hidden=False):
+def _make_controller(
+    enable=True, locked=None, factory=None, trigger=None, user_hidden=False, aimer_count=1
+):
     locked_windows = list(locked or [])
     controller = RemoteScreenshotController(
         enable=enable,
@@ -121,6 +124,7 @@ def _make_controller(enable=True, locked=None, factory=None, trigger=None, user_
         window_factory=factory,
         screen_center_provider=lambda: _CENTER,
         user_hidden=user_hidden,
+        aimer_count=aimer_count,
     )
     return controller, locked_windows
 
@@ -140,40 +144,78 @@ def test_rects_intersect_edge_touch_or_apart_not_intersect():
     assert not rects_intersect((0, 0, 10, 10), (20, 20, 5, 5))  # 相离
 
 
-# ---- resolve_armed：装填决策（纯函数） ------------------------------------------
+# ---- plan_arm_assignments：多瞄准器装填仲裁（纯函数） --------------------------
 
 
-def test_resolve_armed_empty_or_no_hit_returns_none():
-    assert resolve_armed((0, 0, 10, 10), [], None) is None
+def _assign_one(b_rect, candidates, current):
+    """单瞄准器便捷包装（与原 resolve_armed 调用形态等价）。"""
+    return plan_arm_assignments([b_rect], candidates, [current])[0]
+
+
+def test_arm_assignment_empty_or_no_hit_returns_none():
+    assert _assign_one((0, 0, 10, 10), [], None) is None
     window = object()
-    assert resolve_armed((0, 0, 10, 10), [((50, 50, 10, 10), window)], None) is None
+    assert _assign_one((0, 0, 10, 10), [((50, 50, 10, 10), window)], None) is None
 
 
-def test_resolve_armed_first_candidate_wins():
+def test_arm_assignment_first_candidate_wins():
     first, second = object(), object()
     candidates = [((0, 0, 10, 10), first), ((5, 5, 10, 10), second)]
-    assert resolve_armed((0, 0, 10, 10), candidates, None) is first
+    assert _assign_one((0, 0, 10, 10), candidates, None) is first
 
 
-def test_resolve_armed_current_stays_ignoring_others():
+def test_arm_assignment_current_stays_ignoring_others():
     """驻留语义（需求）：current 仍相交时不响应后续进入的区域。"""
     current, other = object(), object()
     candidates = [((0, 0, 10, 10), current), ((0, 0, 10, 10), other)]
-    assert resolve_armed((0, 0, 10, 10), candidates, current) is current
+    assert _assign_one((0, 0, 10, 10), candidates, current) is current
 
 
-def test_resolve_armed_leave_then_enter_next_or_none():
+def test_arm_assignment_leave_then_enter_next_or_none():
     """离开驻留区域后允许进入下一个；全部离开恢复 None（圆形）。"""
     current, other = object(), object()
     candidates = [((0, 0, 10, 10), current), ((100, 100, 10, 10), other)]
-    assert resolve_armed((100, 100, 10, 10), candidates, current) is other
-    assert resolve_armed((200, 200, 10, 10), candidates, current) is None
+    assert _assign_one((100, 100, 10, 10), candidates, current) is other
+    assert _assign_one((200, 200, 10, 10), candidates, current) is None
 
 
-def test_resolve_armed_stale_current_reselects():
+def test_arm_assignment_stale_current_reselects():
     """current 不在候选（目标失效）→ 直接按锁定序重新选择。"""
     stale, active = object(), object()
-    assert resolve_armed((0, 0, 10, 10), [((0, 0, 10, 10), active)], stale) is active
+    assert _assign_one((0, 0, 10, 10), [((0, 0, 10, 10), active)], stale) is active
+
+
+def test_arm_assignment_multi_mutex_second_b_rejected():
+    """同区域互斥：B1 已驻留区域 R，B2 悬停同一 R → B2 保持 None（先到先得）。"""
+    region = object()
+    candidates = [((0, 0, 10, 10), region)]
+    result = plan_arm_assignments([(0, 0, 10, 10), (0, 0, 10, 10)], candidates, [region, None])
+    assert result == [region, None]
+
+
+def test_arm_assignment_multi_distinct_regions_both_armed():
+    """两个 B 各自命中不同区域 → 各自装填（互不干扰）。"""
+    red, blue = object(), object()
+    candidates = [((0, 0, 10, 10), red), ((100, 100, 10, 10), blue)]
+    result = plan_arm_assignments([(0, 0, 10, 10), (100, 100, 10, 10)], candidates, [None, None])
+    assert result == [red, blue]
+
+
+def test_arm_assignment_multi_release_frees_region_for_hovering_b():
+    """释放联动：B1 离开区域后，悬停在该区域上的 B2 可抢占。"""
+    region = object()
+    candidates = [((0, 0, 10, 10), region)]
+    # B1 已离开（不相交），B2 仍悬停 → 全量重估后 B2 装填
+    result = plan_arm_assignments([(200, 200, 10, 10), (0, 0, 10, 10)], candidates, [region, None])
+    assert result == [None, region]
+
+
+def test_arm_assignment_multi_b_creation_order_breaks_tie():
+    """两个 B 同时抢占同一空闲区域：按 B 创建序，B1 先得。"""
+    region_a = object()
+    candidates = [((0, 0, 10, 10), region_a)]
+    result = plan_arm_assignments([(0, 0, 10, 10), (0, 0, 10, 10)], candidates, [None, None])
+    assert result == [region_a, None]
 
 
 # ---- 控制器：快捷键模式生命周期 --------------------------------------------------
@@ -245,8 +287,8 @@ def test_arm_flow_and_trigger():
     b.move(150, 150)  # B 拖进红色锁定区域
     b.on_event()
     assert b.armed == red  # 正方形形态，边框色 = 目标区域色
-    a.on_event()  # A 单击 → trigger 收到装填的目标截图窗口
-    assert triggered == [locked_window]
+    a.on_event()  # A 单击 → trigger 收到按区域创建序的目标列表（len==1 由宿主委托单入口）
+    assert triggered == [[locked_window]]
 
 
 def test_trigger_without_arm_ignored():
@@ -344,8 +386,8 @@ def test_trigger_forwarded_to_enabled_automation():
     b.move(150, 150)
     b.on_event()  # 装填 → on_armed_changed 转发
     assert automation.armed_events == [locked_window]
-    a.on_event()  # A 单击 → 自动化接管
-    assert automation.clicks == [locked_window]
+    a.on_event()  # A 单击 → 自动化接管（多瞄准器契约：目标列表，按区域创建序）
+    assert automation.clicks == [[locked_window]]
     assert triggered == []
 
 
@@ -364,7 +406,7 @@ def test_trigger_stays_manual_when_automation_disabled():
     b.move(150, 150)
     b.on_event()
     a.on_event()
-    assert triggered == [locked_window]
+    assert triggered == [[locked_window]]
     assert automation.clicks == []
 
 
@@ -576,11 +618,11 @@ def test_arm_state_and_click_survive_arm_hidden():
     b.on_event()  # 装填
     assert b.armed == red
     controller.hide_arm_window()  # 自动化隐藏 B
-    assert controller._armed is locked_window  # 装填状态不变
+    assert controller._armed_targets[0] is locked_window  # 装填状态不变
     b.on_event()  # B 隐藏期间状态重估（Qt 隐藏不破坏 geometry，驻留照常）
     assert b.armed == red
     a.on_event()  # A 单击兜底路径照常触发截图翻译
-    assert triggered == [locked_window]
+    assert triggered == [[locked_window]]
 
 
 def test_mode_off_clears_arm_hidden_for_recreate():
