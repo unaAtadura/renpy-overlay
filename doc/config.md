@@ -84,6 +84,7 @@
 | `remote_screenshot_enable` | `true` | — | 遥控截图 A/B 小圆窗开关 |
 | `remote_screenshot_hide` | `true` | — | A/B 初始隐藏（true = 生成后保持隐藏，快捷菜单初始「显示遥控器」；此后以用户操作为准） |
 | `remote_screenshot_diameterA` / `diameterB` | `50` | 20 | 触发器 / 瞄准器直径（像素） |
+| `remote_screenshot_aimer_count` | `1` | 1..8 | 瞄准器（B）数量：各自装填不同截图区域（同区域先到先得），A 单击按区域创建序批量截图翻译并以色块汇总上屏；上限 = 可创建的截图区域窗口数（`MAX_SCREENSHOT_WINDOWS`）；构造期注入，改后需重启 |
 | `remote_screenshot_interval` | `0.5` | 0.1 | 遥控器自动化周期截图间隔秒 |
 | `remote_cache_size_count` | `50` | 1 | 自动化内存循环队列缓存条数 |
 | `remote_cache_persist_enable` | `false` | — | 持久化缓存开关（默认关；开启后命中顺序内存 → 数据库 → API） |

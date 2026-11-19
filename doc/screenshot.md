@@ -1,6 +1,6 @@
 # 截图翻译与视觉识别
 
-对应源码：`src/renpy_overlay/screenshot/` 功能包 + 宿主侧 `stream/screenshot_flow.py`。测试：`test_screenshot_processing.py`、`test_screenshot_store.py`、`test_screenshot_vision.py`、`test_screen_capture.py`、`test_screenshot_hotkeys.py`、`test_mouse_lock.py`、`test_remote_screenshot.py`、`test_remote_automation.py`、`test_screenshot_window_visual.py`、`test_screenshot_history.py`。
+对应源码：`src/renpy_overlay/screenshot/` 功能包 + 宿主侧 `stream/screenshot_flow.py`。测试：`test_screenshot_processing.py`、`test_screenshot_store.py`、`test_screenshot_vision.py`、`test_screen_capture.py`、`test_screenshot_hotkeys.py`、`test_mouse_lock.py`、`test_remote_screenshot.py`、`test_remote_screenshot_multi.py`、`test_remote_automation.py`、`test_remote_automation_multi.py`、`test_screenshot_batch.py`、`test_screenshot_window_visual.py`、`test_screenshot_history.py`。
 
 ## 1. 截图窗口（window.py / window_visual.py）
 
@@ -62,11 +62,14 @@ AI 对话 OCR 复用同一套隐藏-截屏-恢复时序（见 [ai-chat.md](ai-ch
 
 ## 8. 遥控截图（remote_screenshot.py / remote_screenshot_window.py）
 
-- 配置 `remote_screenshot_enable`（默认开）——**快捷键模式的附属功能**：进入快捷键模式时生成两个可独立拖动的小圆形悬浮窗：
+- 配置 `remote_screenshot_enable`（默认开）——**快捷键模式的附属功能**：进入快捷键模式时生成一个触发器 A + N 个瞄准器 B（N = `remote_screenshot_aimer_count`，默认 1，上限 8 = 可创建的截图区域窗口数，构造期注入改后需重启）：
   - 窗口 A（触发器）：无边框纯色半透明粉圆 `#F7A8B8`，直径 `remote_screenshot_diameterA`（默认 50，最小 20）；
-  - 窗口 B（瞄准器）：同色边框 + 黑色半透明蒙版的圆形，直径 `remote_screenshot_diameterB`；
+  - 窗口 B（瞄准器）：同色边框 + 黑色半透明蒙版的圆形，直径 `remote_screenshot_diameterB`；多实例外观不区分（装填态 = 正方形 + 区域边框色即为标识）；
 - **装填**：把 B 拖到已双击锁定的截图区域上——B 变正方形（边长 = 直径、中心点重合，几何尺寸不变）且边框色变为该区域窗口颜色；拖到未锁定区域不变形并忽略触发；与多个锁定区域相交时**第一个进入的驻留生效**，离开后恢复圆形；
-- 单击窗口 A = 对装填区域发起截图翻译（复用 §5 流程：互斥、隐藏时序、提示规则一致）；退出快捷键模式即销毁 A/B；
+- **同区域互斥（多瞄准器）**：任一截图区域至多被一个瞄准器装填——驻留优先，未驻留瞄准器按 B 创建序抢占第一个相交且未被占用的区域；命中已被其他瞄准器占用的区域时保持圆形并记一次 INFO 日志（拖拽中不刷屏）；某瞄准器释放区域后，全量重估使悬停中的其他瞄准器可立即抢占；
+- 单击窗口 A = 对**全部已装填瞄准器**按截图区域创建序批量发起截图翻译（复用 §5 时序：一次隐藏周期内抓全区域 → 恢复 → 后台单线程严格串行调 API）；装填目标已销毁的在触发时就地回收（恢复圆形 + 日志）；退出快捷键模式即销毁 A/B；
+- **批量上屏格式**：装填数 = 1 与改造前完全一致（纯文本、空白/换行零差异）；装填数 > 1 时行首为对应区域边框色的圆角色块（边长 = 字形盒高 ×0.6、圆角同蒙版），色块后以空格间隔衔接该区域译文，各区域按创建序各占新行；单区域失败（余额不足/网络错误/空文本等）以错误文案/「无文本」占位显示，不中断批量、不丢弃已成功结果；译文内嵌换行在显示层压平为空格（落盘仍存原始文本）；「捕获」按钮取到的为压平纯文本（区域间换行，不含色块）；
+- 落盘粒度不变：`screenshot.db` 按区域逐条插入（创建序；单条失败记日志继续）；
 - 该功能与快捷键模式**主开关相互独立**——主开关关闭时遥控截图照常工作。
 
 ## 9. 遥控器自动化（remote_automation.py）
@@ -80,6 +83,7 @@ AI 对话 OCR 复用同一套隐藏-截屏-恢复时序（见 [ai-chat.md](ai-ch
 - 自动化截图翻译**成功即写 screenshot.db**（与手动同一落库规则；缓存命中不发 API、不重复写库）；
 - **持久化缓存（可选，默认关）**：`remote_cache_persist_enable`（默认 false）开启后命中顺序升级为「内存 → 数据库（`screenshot.db` 的 `screenshot_signature_cache` 表）→ API」，跨会话复用同一画面的译文。命中判据为**零超阈格**（32x16 网格逐格灰度差全部 ≤8，宁漏命中不误命中）；空白/纯色画面（签名极差 < 16，如黑场转场）拒写；命中直接上屏、不发 API、不入历史库，仅刷新条目活跃时间戳。写入时相似条目覆盖不新增；超上限（`remote_cache_db_size_count`，默认 40000，满库约 40MB）按**冷端随机水位淘汰**——仅在按活跃时间戳最旧的一半候选内等距随机采样删至 95% 水位（新条目结构性免疫、重玩旧章节不被整段挤出）。手动单击截图翻译与快捷键截图翻译**始终走 API 不查缓存**，不受本开关影响。
 - **稳定窗口（打字机过滤）**：`remote_settle_frames`（默认 3）——判变通过后不立即翻译，连续 N 帧画面与候选相似才提交（interval=0.5s 下确认窗 (N-1)×0.5=1.0s，覆盖 Ren'Py 标点停顿防半句误触发）；打字机逐字输出期间候选持续刷新，**中间态零提交、零写缓存**；N=1 退化为判变即提交的现状行为。稳定观察期间触发器 A 叠加显示主题色刷新图标并循环旋转（30fps，1 秒/圈），停顿结束（提交/取消/停止周期/退出快捷键模式）立即停转并复位角度；图标缺失或 QtSvg 不可用时自动降级为无图标。已知局限：零超阈格判据对「同版式、字数相近的不同台词」存在误命中可能（32x16 均值量化的分辨率极限），此时再次单击 A 强制 API 翻译即可纠正。
+- **多瞄准器（装填数 > 1）**：A 单击携带按区域创建序排序的装填目标列表进入批量轮——统一轮询（每 tick 一次抓取全部区域，抓屏前仅隐藏一次瞄准器组）+ 各瞄准器**独立判变**（自有基准/稳定观察/变化状态；任一观察中 A 的旋转图标亮，全部退出才停转）+ **严格串行提交**（同一时刻仅一个在途，按创建序投递，回执后立即续投）+ **wave 渐进汇总**：首个结果清屏上屏（行首色块），同一波内后续结果追加为带色块新行；无在途/无就绪/无待判变/无观察中时收拢（标题置「翻译完成」），下一变化重新清屏。缓存命中与 API 结果同入 wave（命中不占在途槽，可在同一 pass 连续多个）；重启轮跳过两级缓存强制逐区域串行提交；任一瞄准器装填变化或目标销毁 → 停止周期并复位批量轮（roster 由下一次 A 单击重建）。单装填（len==1）走既有单值机制，行为逐行不变。
 
 ## 10. 截图历史窗口（history_window.py）与原图查看（viewer_window.py）
 

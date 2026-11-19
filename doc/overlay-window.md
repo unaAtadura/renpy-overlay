@@ -13,7 +13,7 @@
 | `icons.py` | 入口条自绘图标（预构建 / 定位 / 模式切换） |
 | `geometry.py` | 停靠几何纯函数（`compute_geometry` / `pair_layout` / `pair_offset_from_body`） |
 | `scroll_logic.py` | 滚动目标计算与正文蒙版条带纯函数 |
-| `text_logic.py` | 实时文本纯函数（实时 ASR 拼接 / 句末换行 / 锚点，见 [asr.md](asr.md)） |
+| `text_logic.py` | 实时文本纯函数（实时 ASR 拼接 / 句末换行 / 锚点，见 [asr.md](asr.md)）；多瞄准器汇总的 `flatten_region_text` / `plan_batch_tokens` |
 | `windows.py` | Qt 渲染层：`_StreamWindowBase` / `TitleWindow` / `BodyWindow`（样式 1） |
 | `windows_style2.py` | 样式 2（半透明黑色窗） |
 | `choice_log.py` | 选项副作用日志纯逻辑（条目模型 / 去重 / 状态翻转 / 摘要 / 定位钳制，无 Qt 可离线单测） |
@@ -55,6 +55,7 @@
 | `BODY_FILL_COLOR` | `#FFFFFF` | 标题与正文统一白色（`config.body_fill_color` 的默认值来源，运行时以配置为准） |
 | `MASK_COLOR` / `MASK_ALPHA` | `#000000` / 110 | 行蒙版（约 43% 不透明度，仅覆盖有文字的行，行距留空隙） |
 | `MASK_PAD_X/Y` / `MASK_RADIUS` | 6.0 / 1.0 / 4.0 | 条带内边距与圆角 |
+| `BLOCK_SIDE_RATIO` | 0.6 | 行首色块边长/字形盒高比（多瞄准器汇总上屏；圆角复用 `MASK_RADIUS`） |
 | `TITLE_MARGIN_X` / `TITLE_GLOW_FACTOR` | 16.0 / 1.7 | 标题左起点 / 标题窗高度余量字号倍数 |
 
 ## 3. 双窗口与定位（geometry.py / follow.py）
@@ -68,6 +69,7 @@
 ## 4. 正文窗渲染（windows.py，样式 1）
 
 - 文字以常规 QFont（Black 字重）、统一淡蓝色直接绘制；背后逐行绘制半透明黑色蒙版条带（`scroll_logic.body_mask_bands` 聚合，行距区域留空隙）提升对比度；
+- **行首色块（多瞄准器汇总）**：`feed_segments([(色块颜色, 文本), ...])` 把 pending 队列升级为 token 流（字符 / 换行 / `("block", 颜色)`）；块 token 上屏时若当前行非空自动换行（区域各占新行），登记 `_row_blocks[行号]` 并预留「块宽 + 空格 advance」版式宽度（文本从块后起排，不生成真实空格字形）；绘制时圆角方块（边长 = `fm.height() * BLOCK_SIDE_RATIO`、垂直在字形盒内居中）画在蒙版之上、文字之下；色块以伪 span 并入蒙版聚合（条带覆盖块区）；`_stream_text` 重建为压平纯文本（区域间换行，不含色块，供「捕获」按钮）；单区域纯文本路径（`feed_text`）零变化；
 - **打字机**：`_Glyph` 序列按 `TYPE_INTERVAL_MS` 节拍逐字上屏，字符在轮到显示的那一帧直接以最终位置与颜色绘制（无位移/渐显过渡，出现动画已移除）；输出过程**始终固定显示第一行**（大段文字不因自动滚屏滚出可视区，1-2 行短文本观感不变）；
 - **滚轮回看**：`body_wheel_target` 计算滚动目标，可回看当前对话全文；滚回顶部恢复固定首行。窗口只显示最新一条对话（单条显示策略，不累积历史）；
 - **拖拽滚动**（锁定态）：按住正文文字上下滑动即滚动文本，`scroll_logic.body_drag_scroll_rate`：偏离按下点 12px 内防抖不滚，慢速每秒 1 格滚轮，超过 120px 提速 5 倍；未锁定时按住拖动为移动窗口。
@@ -80,7 +82,7 @@
 
 ## 6. 样式 2（windows_style2.py）
 
-`translate_window_style: 2` 切换：整窗半透明黑圆角背景 + 白色文字，无发音按钮 / 蓝色外边框，不支持拖拽改变大小；**无打字机特效**，译文整段汇总后一次性上屏并固定显示在第一行（实时语音识别仍跟随末尾）；鼠标交互与样式 1 完全一致。非法值回退 1。样式 2 下翻译完成走"整段替换"路径（`translate_flow._handle_translation` 中 `style == 2` 分支）。
+`translate_window_style: 2` 切换：整窗半透明黑圆角背景 + 白色文字，无发音按钮 / 蓝色外边框，不支持拖拽改变大小；**无打字机特效**，译文整段汇总后一次性上屏并固定显示在第一行（实时语音识别仍跟随末尾）；鼠标交互与样式 1 完全一致。非法值回退 1。样式 2 下翻译完成走"整段替换"路径（`translate_flow._handle_translation` 中 `style == 2` 分支）；多瞄准器行首色块同步支持（整窗底已提供对比度，无色块蒙版；`feed_segments` 整段冲刷上屏）。
 
 ## 7. 鼠标交互（interaction.py）
 
