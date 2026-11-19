@@ -4,7 +4,8 @@
 居中时，右键快捷菜单容易误入截图区域干扰识别，故把快捷菜单从流式双窗上
 拆出 —— 标题/正文窗不再响应右键，改由本锚点承载：锁定态左键单击松开即
 打开/关闭快捷菜单，双击在锁定/解锁两态间切换，解锁态可左键按住拖动位置
-（单击不动作）。
+（单击不动作）。锚点启动初始为解锁态（可直接拖到顺手的位置摆放，单击不
+动作）；双击切为锁定态后即以单击开合菜单。
 
 视觉与交互惯例：
 
@@ -209,8 +210,15 @@ class AnchorAutoHidePolicy:
         """是否处于暂停期（右键快捷菜单打开等模态场景）。"""
         return self._suspended
 
-    def reset(self) -> None:
-        """全量重置（apply_layout 等外部入口）：恢复显示、清计时、解除暂停。"""
+    def reset(self, locked: bool | None = None) -> None:
+        """全量重置（apply_layout 等外部入口）：恢复显示、清计时、解除暂停。
+
+        ``locked`` 给出时同步状态机锁定态：layout 恢复的锁定态必须写回状态
+        机，否则自动隐藏仍按构造期的旧默认值计时（锁定态不隐藏 / 解锁态
+        误隐藏）；``None`` 表示沿用当前锁定态。
+        """
+        if locked is not None:
+            self._locked = bool(locked)
         self._visible = True
         self._leave_since = None
         self._suspended = False
@@ -325,9 +333,10 @@ class AnchorContextMenu(QMenu):
 class QuickMenuAnchorWindow(QWidget):
     """快捷菜单锚点：圆形半透明悬浮钮 + 双击锁定/解锁 + 拖动/单击开合菜单。
 
-    默认锁定态（单击即开菜单，核心用途）；``apply_layout`` 为 layout 启动
-    恢复入口（直径/位置/锁定态一次应用）。窗口不含业务逻辑，开合菜单经
-    ``on_toggle_menu`` 回调交宿主处理（菜单构建在 QuickMenu，定位经
+    默认解锁态（可左键按住拖动摆放，单击不动作）；双击切换为锁定态后单击
+    才开合快捷菜单。``apply_layout`` 为 layout 启动恢复入口（直径/位置/锁定态
+    一次应用；layout 记录中的锁定态优先于本默认）。窗口不含业务逻辑，开合
+    菜单经 ``on_toggle_menu`` 回调交宿主处理（菜单构建在 QuickMenu，定位经
     ``menu_popup_position``）。
     """
 
@@ -351,7 +360,9 @@ class QuickMenuAnchorWindow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating)
         self.setWindowTitle("renpy-overlay · quick menu anchor")
         self._on_toggle_menu = on_toggle_menu
-        self._locked = True  # 默认锁定态：单击即开快捷菜单（拖动需先双击解锁）
+        # 默认解锁态：可左键按住拖动摆放，单击不动作；双击切为锁定态后单击
+        # 才开合快捷菜单（layout 记录存在时由 apply_layout 覆盖为上次状态）
+        self._locked = False
         self._diameter = max(1, int(diameter))
         self.setFixedSize(self._diameter, self._diameter)
         self._icon_pixmap: QPixmap | None = None
@@ -368,6 +379,8 @@ class QuickMenuAnchorWindow(QWidget):
         self._last_click_press_global: QPoint | None = None
         self._last_click_press_monotonic: float | None = None
         # ---- 锁定态自动隐藏（判定见 AnchorAutoHidePolicy，窗口层只执行动作）----
+        # 状态机初始锁定态必须与窗口初始态同源：解锁态恒显示、不计时，启动
+        # 后不会因自动隐藏逻辑而闪烁或误隐藏
         self._auto_hide = AnchorAutoHidePolicy(auto_hide_after, locked=self._locked)
         # 光标读数可注入（offscreen 测试无真实光标；默认读 Qt 全局逻辑坐标）
         self._cursor_pos = cursor_pos or (lambda: QCursor.pos())
@@ -423,9 +436,13 @@ class QuickMenuAnchorWindow(QWidget):
         self,
         diameter: int,
         pos: tuple[int, int] | None = None,
-        locked: bool = True,
+        locked: bool = False,
     ) -> None:
-        """layout 启动恢复入口：直径/位置/锁定态一次应用（直径恢复优先于 config）。"""
+        """layout 启动恢复入口：直径/位置/锁定态一次应用（直径恢复优先于 config）。
+
+        ``locked`` 缺省为新初始解锁态；layout 记录中的锁定态由宿主显式传入
+        并优先覆盖本默认（保留用户上次状态）。
+        """
         self._locked = bool(locked)
         self._diameter = max(1, int(diameter))
         self.setFixedSize(self._diameter, self._diameter)
@@ -438,8 +455,10 @@ class QuickMenuAnchorWindow(QWidget):
         self._suppress_click_until = 0.0
         self._last_click_press_global = None
         self._last_click_press_monotonic = None
-        # 自动隐藏状态全量重置（需求：外部入口停止/重算计时，不遗留误隐藏）
-        self._auto_hide.reset()
+        # 自动隐藏状态全量重置并同步锁定态（需求：外部入口停止/重算计时，
+        # 不遗留误隐藏；layout 恢复的 locked 必须写入状态机，否则后续自动
+        # 隐藏仍按构造期初值判定）
+        self._auto_hide.reset(locked=self._locked)
         # setFixedSize 尺寸不变时不触发 resizeEvent，显式重渲染保证图标随直径
         self._render_icon()
         self.update()

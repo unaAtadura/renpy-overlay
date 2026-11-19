@@ -1,10 +1,10 @@
 """快捷菜单锚点窗口的离线验证（offscreen）：侧向定位纯函数 + 交互状态机。
 
-需求（.raw_plans/future_右键快捷菜单_分离）：锁定态锚点单击松开即开合快捷
-菜单（无双击延迟等待）、解锁态单击不动作、双击切换锁定/解锁、解锁态左键
-按住拖动；菜单按锚点与屏幕边缘的距离自适应选边（紧贴锚点边缘、不可覆盖
-锚点）。定位/图标尺寸为纯函数直接离线验证；窗口交互经合成 QMouseEvent 驱动
-真实 QWidget（QT_QPA_PLATFORM=offscreen）。
+需求（.raw_plans/future_右键快捷菜单_分离）：锚点初始为解锁态（可左键按住
+拖动摆放，单击不动作）；双击切为锁定态后单击松开即开合快捷菜单（无双击
+延迟等待）、再双击切回解锁；菜单按锚点与屏幕边缘的距离自适应选边（紧贴
+锚点边缘、不可覆盖锚点）。定位/图标尺寸为纯函数直接离线验证；窗口交互经
+合成 QMouseEvent 驱动真实 QWidget（QT_QPA_PLATFORM=offscreen）。
 """
 
 from __future__ import annotations
@@ -189,6 +189,14 @@ def test_apply_layout_applies_diameter_pos_locked(qapp):
     assert window.locked is False
 
 
+def test_apply_layout_omitted_locked_falls_back_to_unlocked(qapp):
+    """apply_layout 的 locked 缺省值与新初始态一致（解锁）。"""
+    window = QuickMenuAnchorWindow(50)
+    window.apply_layout(diameter=50, locked=True)
+    window.apply_layout(diameter=50)  # 省略 locked：回到缺省解锁态
+    assert window.locked is False
+
+
 def test_apply_layout_keeps_pos_when_none(qapp):
     window = QuickMenuAnchorWindow(50)
     window.move(QPoint(66, 88))
@@ -205,30 +213,31 @@ def test_default_anchor_position_centers_screen():
 # ---- 交互状态机（合成事件驱动真实 QWidget；单击松开即响应，无双击延迟） -----------
 
 
-def test_default_locked_and_click_fires_immediately(qapp):
-    """锁定态单击（位移在容差内）：松开立即触发菜单回调，无延迟定时器。"""
+def test_default_unlocked_click_does_not_open_menu(qapp):
+    """初始解锁态（新默认）：单击不动作（仅用于拖动摆放，与流式/截图窗惯例一致）。"""
     calls: list[int] = []
     window = QuickMenuAnchorWindow(50, on_toggle_menu=lambda: calls.append(1))
-    assert window.locked is True  # 默认锁定态
-    _press(window, 25, 25)
-    _release(window, 27, 23)  # 位移 2 ≤ 容差
-    assert calls == [1]  # 松开即响应（release 调用栈内同步触发）
-
-
-def test_unlocked_click_does_not_open_menu(qapp):
-    """解锁态单击不动作（仅用于拖动摆放；与流式/截图窗惯例一致）。"""
-    calls: list[int] = []
-    window = QuickMenuAnchorWindow(50, on_toggle_menu=lambda: calls.append(1))
-    window.toggle_lock()  # 解锁
-    assert window.locked is False
+    assert window.locked is False  # 默认解锁态
     _press(window, 25, 25)
     _release(window, 25, 25)
     assert calls == []
 
 
+def test_locked_click_fires_immediately(qapp):
+    """锁定态单击（位移在容差内）：松开立即触发菜单回调，无延迟定时器。"""
+    calls: list[int] = []
+    window = QuickMenuAnchorWindow(50, on_toggle_menu=lambda: calls.append(1))
+    window.apply_layout(diameter=50, locked=True)  # 显式进入锁定态
+    assert window.locked is True
+    _press(window, 25, 25)
+    _release(window, 27, 23)  # 位移 2 ≤ 容差
+    assert calls == [1]  # 松开即响应（release 调用栈内同步触发）
+
+
 def test_locked_move_over_tolerance_is_not_click(qapp):
     calls: list[int] = []
     window = QuickMenuAnchorWindow(50, on_toggle_menu=lambda: calls.append(1))
+    window.apply_layout(diameter=50, locked=True)
     _press(window, 25, 25)
     _release(window, 25 + CLICK_MOVE_TOLERANCE + 1, 25)
     assert calls == []  # 位移超容差：按住晃动不判定为单击
@@ -236,6 +245,7 @@ def test_locked_move_over_tolerance_is_not_click(qapp):
 
 def test_locked_drag_does_not_move_window(qapp):
     window = QuickMenuAnchorWindow(50)
+    window.apply_layout(diameter=50, locked=True)
     origin = window.geometry().topLeft()
     _press(window, 25, 25)
     _move(window, 200, 200)
@@ -252,20 +262,20 @@ def test_double_click_toggles_lock_without_menu_callback(qapp):
     """
     calls: list[int] = []
     window = QuickMenuAnchorWindow(50, on_toggle_menu=lambda: calls.append(1))
-    assert window.locked is True
+    assert window.locked is False  # 初始解锁态
     _double_click(window, 25, 25)
-    assert window.locked is False  # 双击切换为解锁
+    assert window.locked is True  # 双击切换为锁定
     assert calls == []  # DClick 不触发菜单回调
-    _double_click(window, 25, 25)  # 再双击切回锁定
-    assert window.locked is True
+    _double_click(window, 25, 25)  # 再双击切回解锁
+    assert window.locked is False
     assert calls == []
 
 
 def test_unlocked_drag_moves_window_without_menu(qapp):
-    """解锁态按住拖动（位移超容差）：只移动锚点，不触发菜单开合。"""
+    """解锁态（初始态）按住拖动（位移超容差）：只移动锚点，不触发菜单开合。"""
     calls: list[int] = []
     window = QuickMenuAnchorWindow(50, on_toggle_menu=lambda: calls.append(1))
-    window.toggle_lock()  # 解锁
+    assert window.locked is False  # 初始即解锁
     origin = window.geometry().topLeft()
     _press(window, 25, 25)
     _move(window, 65, 45)
@@ -279,7 +289,7 @@ def test_click_jitter_under_tolerance_does_not_move_anchor(qapp):
     """解锁态单击手抖（≤容差）：死区内不移动锚点，也不弹菜单。"""
     calls: list[int] = []
     window = QuickMenuAnchorWindow(50, on_toggle_menu=lambda: calls.append(1))
-    window.toggle_lock()
+    assert window.locked is False  # 初始即解锁
     origin = window.geometry().topLeft()
     _press(window, 25, 25)
     _move(window, 25 + CLICK_MOVE_TOLERANCE, 25 - CLICK_MOVE_TOLERANCE)
@@ -291,7 +301,7 @@ def test_click_jitter_under_tolerance_does_not_move_anchor(qapp):
 def test_drag_crossing_threshold_moves_by_accumulated_delta(qapp):
     """越过死区那一帧按累计位移移动（抓取点与按下时一致，无额外偏移）。"""
     window = QuickMenuAnchorWindow(50)
-    window.toggle_lock()
+    assert window.locked is False  # 初始即解锁（可拖动）
     origin = window.geometry().topLeft()
     _press(window, 25, 25)
     _move(window, 27, 27)  # 死区内：不移动
@@ -305,6 +315,7 @@ def test_locked_click_records_press_for_reclick_detection(qapp):
     """锁定态单击记录按下位置/时刻，供宿主判定菜单外第二击。"""
     calls: list[int] = []
     window = QuickMenuAnchorWindow(50, on_toggle_menu=lambda: calls.append(1))
+    window.apply_layout(diameter=50, locked=True)
     _press(window, 25, 25)
     _release(window, 25, 25)
     assert calls == [1]
@@ -315,6 +326,7 @@ def test_locked_click_records_press_for_reclick_detection(qapp):
 def test_double_click_clears_last_click_record(qapp):
     """双击（切锁）后清空单击记录，避免宿主复用陈旧判定起点。"""
     window = QuickMenuAnchorWindow(50)
+    window.apply_layout(diameter=50, locked=True)
     _press(window, 25, 25)
     _release(window, 25, 25)
     assert window.last_click_press_global is not None
@@ -329,6 +341,7 @@ def test_double_click_suppresses_click_within_window(qapp, monkeypatch):
     monkeypatch.setattr(anchor_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     calls: list[int] = []
     window = QuickMenuAnchorWindow(50, on_toggle_menu=lambda: calls.append(1))
+    window.apply_layout(diameter=50, locked=True)  # 起始锁定
     _double_click(window, 25, 25)  # 解锁（置抑制窗）
     _double_click(window, 25, 25)  # 重新锁定（置抑制窗）
     assert window.locked is True
@@ -420,6 +433,7 @@ def test_host_open_menu_toggles_lock_on_anchor_reclick(qapp, monkeypatch):
 
     monkeypatch.setattr(host_core_module.win32api, "double_click_time_ms", lambda: 10_000)
     anchor = QuickMenuAnchorWindow(50)
+    anchor.apply_layout(diameter=50, locked=True)  # 锁定态单击才会记录（双击判定起点）
     _press(anchor, 25, 25)
     _release(anchor, 25, 25)  # 锁定态单击：记录按下位置/时刻
     host = _MenuHost(anchor)
@@ -437,6 +451,7 @@ def test_host_open_menu_ignores_outside_and_escape_dismiss(qapp, monkeypatch):
     monkeypatch.setattr(host_core_module.win32api, "double_click_time_ms", lambda: 10_000)
     for offset, record in (((100, 0), True), ((0, 0), False)):
         anchor = QuickMenuAnchorWindow(50)
+        anchor.apply_layout(diameter=50, locked=True)
         _press(anchor, 25, 25)
         _release(anchor, 25, 25)
         host = _MenuHost(anchor, dismiss_offset=offset, record_dismiss=record)
@@ -451,6 +466,7 @@ def test_host_open_menu_pauses_anchor_auto_hide(qapp, monkeypatch):
 
     monkeypatch.setattr(host_core_module.win32api, "double_click_time_ms", lambda: 10_000)
     anchor = QuickMenuAnchorWindow(50)
+    anchor.apply_layout(diameter=50, locked=True)
     _press(anchor, 25, 25)
     _release(anchor, 25, 25)
     host = _MenuHost(anchor)
@@ -580,8 +596,12 @@ class _StubAutoHideTimer:
         self.running = False
 
 
-def _make_auto_hide_anchor():
+def _make_auto_hide_anchor(locked: bool = True):
     """带注入定时器/光标的锚点：返回 (window, timer, cursor_box)。
+
+    ``locked`` 缺省 True：自动隐藏只在锁定态生效，故需锁定态用例在此显式
+    进入锁定（新窗口初始为解锁态）；经 apply_layout 同步状态机且不启动计时
+    （计时由各用例冻结的注入时钟起算）。
 
     cursor_box 单元素列表：改 cursor_box[0] 模拟光标移动；默认在窗外
     （offscreen 无真实光标，QCursor.pos 读数不可控）。
@@ -596,6 +616,8 @@ def _make_auto_hide_anchor():
     cursor_box = [QPoint(-9999, -9999)]
     window = QuickMenuAnchorWindow(50, timer_factory=factory, cursor_pos=lambda: cursor_box[0])
     window.move(QPoint(1000, 1000))  # 固定几何：进出判定不依赖默认位置
+    if locked:
+        window.apply_layout(diameter=50, pos=None, locked=True)
     return window, timer, cursor_box
 
 
@@ -610,6 +632,43 @@ def _freeze_clock(monkeypatch, start: float = 1000.0) -> list:
     clock = [start]
     monkeypatch.setattr(anchor_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
     return clock
+
+
+def test_auto_hide_window_default_unlocked_syncs_policy(qapp, monkeypatch):
+    """构造默认态（解锁）必须同步自动隐藏状态机：恒显示、不计时。"""
+    window, timer, cursor_box = _make_auto_hide_anchor(locked=False)
+    clock = _freeze_clock(monkeypatch)
+    window.show()
+    assert window.locked is False
+    assert window._auto_hide._locked is False  # 构造期传入值与初始锁定态一致
+    _set_cursor(window, cursor_box, False)
+    clock[0] += 100.0
+    timer.on_tick()
+    assert window.isVisible()  # 解锁态不计时隐藏（不闪烁/不误隐藏）
+
+
+def test_apply_layout_syncs_auto_hide_lock_state(qapp, monkeypatch):
+    """apply_layout 恢复的锁定态必须写回状态机，否则自动隐藏按构造初值失效。"""
+    window, timer, cursor_box = _make_auto_hide_anchor(locked=False)
+    clock = _freeze_clock(monkeypatch)
+    window.show()
+    _set_cursor(window, cursor_box, False)
+    clock[0] += 100.0
+    timer.on_tick()
+    assert window.isVisible()  # 初始解锁：不隐藏
+    window.apply_layout(diameter=50, pos=None, locked=True)
+    assert window._auto_hide._locked is True  # 状态机同步为锁定
+    clock[0] += AUTO_HIDE_AFTER_SECONDS
+    timer.on_tick()  # 首次发现离开：仅起算
+    assert window.isVisible()
+    clock[0] += AUTO_HIDE_AFTER_SECONDS
+    timer.on_tick()
+    assert not window.isVisible()  # 锁定态自动隐藏已生效
+    window.apply_layout(diameter=50, pos=None, locked=False)
+    window.show()  # apply_layout 不负责显示（宿主路径窗口本就可见）
+    clock[0] += 100.0
+    timer.on_tick()
+    assert window.isVisible()  # 切回解锁：恒显示
 
 
 def test_auto_hide_window_hides_after_full_leave(qapp, monkeypatch):

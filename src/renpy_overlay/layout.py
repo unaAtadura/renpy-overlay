@@ -111,7 +111,9 @@ class QuickMenuAnchorLayout:
     x: int = 0
     y: int = 0
     diameter: int = DEFAULT_QUICK_MENU_ANCHOR_DIAMETER
-    locked: bool = True
+    #: 缺省解锁态（与 QuickMenuAnchorWindow 初始态一致）；layout 记录中
+    #: 已有的 locked 仍然优先，用于恢复用户上次状态
+    locked: bool = False
 
 
 @dataclass(frozen=True)
@@ -287,7 +289,9 @@ def _read_quick_menu_anchor(raw: dict) -> QuickMenuAnchorLayout | None:
             DEFAULT_QUICK_MENU_ANCHOR_DIAMETER,
             MIN_QUICK_MENU_ANCHOR_DIAMETER,
         ),
-        locked=_read_bool(section, "locked", True),
+        # 缺字段（旧版/手写 layout）回退解锁态：与新初始态一致，避免旧文件
+        # 静默把锚点恢复成锁定；节内显式记录的值仍原样保留（优先覆盖）
+        locked=_read_bool(section, "locked", False),
     )
 
 

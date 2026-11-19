@@ -171,7 +171,8 @@ class _StubAnchor:
         self.x = 0
         self.y = 0
         self._diameter = 50
-        self._locked = True
+        # 与锚点新初始态一致：解锁态；layout 记录存在时由 apply_layout 覆盖
+        self._locked = False
 
     def apply_layout(self, diameter, pos=None, locked=False) -> None:
         self.applied.append({"diameter": diameter, "pos": pos, "locked": bool(locked)})
@@ -524,6 +525,7 @@ def test_apply_layout_anchor_no_record_keeps_initial_pos():
     state = dataclasses.replace(_layout_state(), quick_menu_anchor=None)
     StreamOverlayCore._apply_layout(host, state)
     assert host._menu_anchor.applied == []  # 未触碰锚点：初始位置保持
+    assert host._menu_anchor.locked is False  # 初始解锁态也保持（无记录即默认）
 
 
 def test_apply_layout_drops_offset_when_saved_rect_offscreen(monkeypatch):
