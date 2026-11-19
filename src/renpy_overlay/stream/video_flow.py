@@ -3,7 +3,7 @@
 宿主依赖（经 ``self`` 访问，由 :class:`StreamOverlayCore.__init__` 初始化）：
 ``_closed`` / ``_video_recorder`` / ``_video_clip_window`` / ``_game_dir`` /
 ``_config`` / ``_asr_rt`` / ``_asr_rt_finals`` / ``_asr_rt_current`` /
-``_body_window``，以及 ``_update_title`` / ``hint`` /
+``_body_window`` / ``_asr_store``，以及 ``_update_title`` / ``hint`` /
 ``_acquire_chat_slot`` / ``_release_chat_slot``。
 """
 
@@ -24,7 +24,8 @@ class VideoFlowMixin:
 
         集成约定：配置注入宿主 Config（config.json 单一来源）；制作字幕
         的 ASR/翻译请求经 api_acquire/api_release 占用「同时仅一个 API
-        请求」互斥槽；资源面板默认目录与录制视频输出目录同源。
+        请求」互斥槽；资源面板默认目录与录制视频输出目录同源；asr.db
+        实例注入剪辑窗口供「语音识别」按钮落库（None 时仅日志输出）。
         """
         if self._closed:
             return
@@ -41,6 +42,7 @@ class VideoFlowMixin:
                 api_acquire=self._acquire_chat_slot,
                 api_release=self._release_chat_slot,
                 video_dir=default_video_dir(self._game_dir or None),
+                asr_store=self._asr_store,
             )
             # 关闭即销毁（WA_DeleteOnClose）：渲染线程已停的旧实例不可
             # 复用，destroyed 后清空单例引用，下次打开重建全新实例

@@ -28,12 +28,13 @@ class _StubEditorWindow:
 
     instances: list[_StubEditorWindow] = []
 
-    def __init__(self, *, config, api_acquire, api_release, video_dir, parent=None):
+    def __init__(self, *, config, api_acquire, api_release, video_dir, asr_store, parent=None):
         self.init_kwargs = {
             "config": config,
             "api_acquire": api_acquire,
             "api_release": api_release,
             "video_dir": video_dir,
+            "asr_store": asr_store,
         }
         self.destroyed = _StubSignal()
         self.show_calls = 0
@@ -59,6 +60,7 @@ def _make_host(**overrides):
             self._video_clip_window = None
             self._config = object()  # 任意配置对象（身份断言用）
             self._game_dir = None
+            self._asr_store = object()  # 任意 asr.db 实例（身份断言用）
             self.acquire_calls = 0
             self.release_calls = 0
             self.hints: list[str] = []
@@ -99,6 +101,7 @@ def test_open_creates_window_with_host_injections():
     assert window.init_kwargs["api_acquire"] == host._acquire_chat_slot
     assert window.init_kwargs["api_release"] == host._release_chat_slot
     assert window.init_kwargs["video_dir"] == "video-dir-for-None"
+    assert window.init_kwargs["asr_store"] is host._asr_store
     assert window.show_calls == 1
     assert window.raise_calls == 1
     assert host._video_clip_window is window

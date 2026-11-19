@@ -4,7 +4,7 @@
 
     上部：左 资源窗口 | 中 视频播放器 | 右 日志窗口
     下部：快捷按钮行（分割/删除/合并/退回/标记切片/上一帧/下一帧/
-          制作字幕/一键字幕/加载字幕/应用）→ 时间轴 → 声波图
+          制作字幕/一键字幕/加载字幕/语音识别/应用）→ 时间轴 → 声波图
 
 渲染管理（决策 2 演进）：单引擎双视图——渲染线程常驻，SDL 窗口/
 渲染器/纹理全部在渲染线程内经 rebind 命令创建切换（创建线程=
@@ -20,6 +20,10 @@
 
 字幕（制作/加载）与「应用」导出均经二次弹窗确认，后台线程执行，
 进度与结果同步输出到日志区域。窗口不强制置顶。
+
+「语音识别」按钮（需求：加载字幕之后）：播放指针所在切片 → 截取音频 →
+ASR → 翻译 → 写入 asr.db（单片结果，不动画面上其它切片）；无切片标记
+时按钮置灰，指针不在任何切片内时仅在日志区域提示，不发起请求。
 """
 
 from __future__ import annotations
@@ -55,6 +59,12 @@ from ..one_click_subtitle import (
     match_cache_meta,
     read_cache_state,
     read_resume_point,
+)
+from .clip_asr import (
+    ClipAsrResult,
+    ClipAsrWorker,
+    clip_asr_button_enabled,
+    segment_at_position,
 )
 from .editing.clip_marker import ClipMarkerModel
 from .editing.commands import (
@@ -384,9 +394,10 @@ class EditorWindow(QMainWindow):
     「确定」后宿主经 :meth:`update_config` 替换引用，无需重开窗口）；
     ``api_acquire``/``api_release`` 注入「同时仅一个 API 请求」互斥槽
     （制作字幕期间占用，与实时语音识别同模式）；``video_dir`` 为资源
-    面板文件对话框的默认目录；WA_DeleteOnClose——关闭即销毁（渲染
-    线程已在 closeEvent 停止，不可复用旧实例），宿主经 ``destroyed``
-    回调清空单例引用。
+    面板文件对话框的默认目录；``asr_store`` 为宿主已打开的 asr.db 实例
+    （「语音识别」按钮落库用，None 时仅日志输出不入库）；WA_DeleteOnClose
+    ——关闭即销毁（渲染线程已在 closeEvent 停止，不可复用旧实例），宿主
+    经 ``destroyed`` 回调清空单例引用。
     """
 
     _sdl_event = pyqtSignal(str)  # SDL 全屏键盘事件（渲染线程 → 主线程队列化）
@@ -399,6 +410,7 @@ class EditorWindow(QMainWindow):
         api_acquire=None,
         api_release=None,
         video_dir: str | None = None,
+        asr_store=None,
         parent=None,
     ) -> None:
         super().__init__(parent)
@@ -409,6 +421,10 @@ class EditorWindow(QMainWindow):
         self._config = config
         self._api_acquire = api_acquire
         self._api_release = api_release
+        #: 宿主 asr.db 实例（仅 Qt 主线程使用；None = 识别结果只上屏不入库）
+        self._asr_store = asr_store
+        #: 语音识别任务进行中（按钮禁用防重入）
+        self._clip_asr_busy = False
         # 文件对话框 directory 参数要求 str（default_video_dir 返回 Path）
         self._video_dir = str(video_dir) if video_dir else ""
         # 音轨实际时长（声波图就绪时回填）：probe 的容器时长可能是视频流
@@ -510,6 +526,7 @@ class EditorWindow(QMainWindow):
             ("make_subtitles", "制作字幕", self._make_subtitles),
             ("one_click_subtitles", "一键字幕", self._one_click_subtitles),
             ("load_subtitles", "加载字幕", self._load_subtitles),
+            ("clip_asr", "语音识别", self._recognize_clip),
             ("apply", "应用", self._apply_export),
         ):
             button = QPushButton(text)
@@ -537,6 +554,7 @@ class EditorWindow(QMainWindow):
         self._log_panel.set_text_focus_policy(Qt.FocusPolicy.ClickFocus)
 
         self.statusBar().showMessage("就绪")
+        self._refresh_clip_asr_button()  # 初始无切片标记：语音识别置灰
 
     def _connect_signals(self) -> None:
         # 资源 → 播放
@@ -551,6 +569,8 @@ class EditorWindow(QMainWindow):
         self._waveform.clip_play_requested.connect(self._play_clip_range)
         self._waveform.clip_move_committed.connect(self._on_clip_moved)
         self._waveform.selection_made.connect(lambda _: None)  # 门控状态即模型选中
+        # 切片标记变化 → 「语音识别」按钮可用态（无标记置灰）
+        self._markers.changed.connect(self._refresh_clip_asr_button)
         # 引擎 → 视图
         self._player.position_changed.connect(self._on_position_changed)
         self._player.media_opened.connect(self._on_media_opened)
@@ -1270,6 +1290,114 @@ class EditorWindow(QMainWindow):
         self._markers.replace_all(entries_to_segments(entries))
         logger.info("已加载字幕 %d 条 → 切片标记（%s）", len(entries), subtitle_path)
 
+    # ---- 语音识别（播放指针所在切片：ASR + 翻译 + asr.db） -----------------------------
+
+    def _refresh_clip_asr_button(self) -> None:
+        """按钮可用态：无切片标记或任务进行中置灰（纯函数判定）。"""
+        button = self._buttons.get("clip_asr")
+        if button is not None:
+            button.setEnabled(
+                clip_asr_button_enabled(self._markers.segments(), self._clip_asr_busy)
+            )
+
+    def _recognize_clip(self) -> None:
+        """识别播放指针所在切片的语音 → 翻译 → 写入 asr.db（后台线程）。
+
+        无切片标记时按钮已置灰（入口仍防御）；有切片但指针不在任何切片
+        范围内时仅在日志区域提示，不发起请求、不落库、不弹窗。
+        """
+        if self._clip_asr_busy:
+            self._log_panel.append_info("语音识别已在进行中，忽略重复请求", category="语音识别")
+            return
+        segments = self._markers.segments()
+        if not segments:
+            self._log_panel.append_info(
+                "语音识别无效：尚无切片标记（按 f 标记）", category="语音识别"
+            )
+            return
+        segment = segment_at_position(segments, self._player.position())
+        if segment is None:
+            self._log_panel.append_info(
+                "语音识别无效：播放指针不在任何切片范围内，请先选中音频切片",
+                category="语音识别",
+            )
+            return
+        video_path = self._pane.current_video_path()
+        if video_path is None:
+            self._log_panel.append_info("语音识别无效：未打开视频", category="语音识别")
+            return
+        cfg = self._config
+        # ASR 三键经回退链解析（空值跟随主链路）后与翻译主链路一并校验
+        asr_base_url, asr_model, _asr_key = resolve_asr_options(cfg)
+        if not (asr_base_url and asr_model and cfg.api_base_url and cfg.model):
+            self._log_panel.append_warning(
+                "ASR/翻译配置缺失（config.json 三键），无法执行语音识别",
+                category="语音识别",
+            )
+            return
+        # 生命周期同字幕 worker：不设 parent（窗口销毁不连带销毁线程），
+        # finished → deleteLater 自回收；信号接窗口绑定方法
+        worker = ClipAsrWorker(
+            segment,
+            video_path,
+            cfg,
+            api_acquire=self._api_acquire,
+            api_release=self._api_release,
+        )
+        worker.progress.connect(self._on_clip_asr_progress)
+        worker.finished_ok.connect(self._on_clip_asr_ok)
+        worker.failed.connect(self._on_clip_asr_failed)
+        worker.finished.connect(worker.deleteLater)
+        worker.finished.connect(self._on_clip_asr_finished)
+        self._clip_asr_worker = worker
+        self._clip_asr_busy = True
+        self._refresh_clip_asr_button()
+        worker.start()
+        self._log_panel.append_info(
+            f"语音识别已启动：切片 [{segment.start_ms}-{segment.end_ms}ms] → ASR + 翻译 + asr.db",
+            category="语音识别",
+        )
+
+    def _on_clip_asr_progress(self, line: str) -> None:
+        self._log_panel.append_progress(line, category="语音识别")
+
+    def _on_clip_asr_ok(self, result: ClipAsrResult) -> None:
+        """识别+翻译成功（主线程）：输出结果并写入 asr.db（库仅在主线程使用）。"""
+        self._log_panel.append_success(
+            f"语音识别完成 [{result.start_ms}-{result.end_ms}ms]：原文「{result.text}」"
+            f"→ 译文「{result.translation}」",
+            category="语音识别",
+        )
+        if self._asr_store is None:
+            self._log_panel.append_warning(
+                "asr.db 不可用（未定位到游戏目录或数据库初始化失败），本次结果未入库",
+                category="语音识别",
+            )
+            return
+        record_id = self._asr_store.insert(
+            result.wav, result.text, result.duration_s, result.translation
+        )
+        if record_id is None:
+            self._log_panel.append_warning(
+                f"写入 asr.db 失败（{result.duration_s}s），详见日志",
+                category="语音识别",
+            )
+            return
+        self._log_panel.append_success(
+            f"已写入 asr.db：asr_id={record_id}（{result.duration_s}s，"
+            f"文件 {self._asr_store.path}）",
+            category="语音识别",
+        )
+
+    def _on_clip_asr_failed(self, msg: str) -> None:
+        self._log_panel.append_error(f"语音识别失败：{msg}", category="语音识别")
+
+    def _on_clip_asr_finished(self) -> None:
+        """任务结束（成功/失败/停止）：复位忙碌态与按钮可用态。"""
+        self._clip_asr_worker = None
+        self._clip_asr_busy = False
+        self._refresh_clip_asr_button()
+
     # ---- 应用导出 ---------------------------------------------------------------
 
     def _apply_export(self) -> None:
@@ -1377,6 +1505,7 @@ class EditorWindow(QMainWindow):
         for worker in (
             getattr(self, "_subtitle_worker", None),
             getattr(self, "_oneclick_worker", None),
+            getattr(self, "_clip_asr_worker", None),
             getattr(self, "_export_worker", None),
         ):
             if worker is not None and worker.isRunning():
