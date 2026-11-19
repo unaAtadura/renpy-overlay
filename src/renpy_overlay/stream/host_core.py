@@ -461,10 +461,15 @@ class StreamOverlayCore:
         :func:`is_anchor_reclick` 按“系统双击时间 + 位移容差”判定 —— 与
         Qt/系统原生双击同判据；Esc 或点屏幕别处关闭不会误判为第二击。
         菜单开合闪烁仍为已接受的取舍（换取锁定态单击零延迟）。
+
+        exec 期间同时暂停锚点锁定态自动隐藏（``suspend_auto_hide``）：模态
+        grab 下锚点收不到 leave/enter，且鼠标常停在菜单上（＝锚点外），
+        不暂停会被判定为持续离开而误隐藏；关闭时按当前位置重算。
         """
         self._context_menu_open = True
         menu: AnchorContextMenu | None = None
         try:
+            self._menu_anchor.suspend_auto_hide()
             anchor_rect = self._menu_anchor.geometry()
 
             def make_menu() -> AnchorContextMenu:
@@ -496,6 +501,7 @@ class StreamOverlayCore:
                 self._menu_anchor.suppress_clicks(CLICK_SUPPRESS_SECONDS)
         finally:
             self._context_menu_open = False
+            self._menu_anchor.resume_auto_hide()  # 菜单关闭：按当前位置重算自动隐藏计时
             self._reassert_topmost()  # 菜单关闭后立即恢复各窗的置顶层级
 
     def _anchor_screen_rect(self) -> QRect:

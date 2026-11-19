@@ -28,6 +28,13 @@
   截图窗“未锁定单击无动作”的惯例一致。
 - 解锁态拖动带死区：按下后位移超过容差才真正移动，避免单击手抖挪动锚点；
   双击后 0.5s 内的单击被抑制（``CLICK_SUPPRESS_SECONDS``）。
+- 锁定态自动隐藏（离开满 3 秒隐藏、进入立即显示）：仅锁定态生效，解锁态
+  （可拖动）恒显示；判定与计时抽为 :class:`AnchorAutoHidePolicy` 纯状态机
+  （时钟/光标位置全部由调用方注入，离线测试无需真实窗口与真实 3 秒等待），
+  窗口层经周期 QTimer 轮询全局光标位置执行显隐 —— 隐藏后窗口不再收鼠标
+  事件，进入检测只能靠轮询；右键快捷菜单打开期间宿主经
+  ``suspend_auto_hide`` 暂停（模态 grab 下锚点收不到 leave/enter，且鼠标
+  常停在菜单上＝锚点外），菜单关闭时 ``resume_auto_hide`` 按当前位置重算。
 
 菜单弹出位置的侧向自适应（贴边、不覆盖锚点）见 :func:`menu_popup_position`。
 """
@@ -36,10 +43,11 @@ from __future__ import annotations
 
 import logging
 import time
+from collections.abc import Callable
 from pathlib import Path
 
-from PyQt6.QtCore import QPoint, QRect, QSize, Qt
-from PyQt6.QtGui import QColor, QPainter, QPen, QPixmap
+from PyQt6.QtCore import QPoint, QRect, QSize, Qt, QTimer
+from PyQt6.QtGui import QColor, QCursor, QPainter, QPen, QPixmap
 from PyQt6.QtWidgets import QMenu, QWidget
 
 try:
@@ -66,6 +74,13 @@ ICON_RELATIVE_SIZE = 0.8
 CLICK_MOVE_TOLERANCE = 4
 #: 双击后的单击抑制窗（秒）：吞掉双击余波/三击（与流式窗同名常量同值）
 CLICK_SUPPRESS_SECONDS = 0.5
+#: 锁定态光标持续离开多少秒后自动隐藏锚点（需求：满 3 秒才隐藏，非离开瞬间）
+AUTO_HIDE_AFTER_SECONDS = 3.0
+#: 自动隐藏判定轮询周期（毫秒）：隐藏后窗口收不到鼠标事件，进入唤醒全靠轮询
+AUTO_HIDE_POLL_INTERVAL_MS = 100
+#: 自动隐藏状态机动作：恢复显示 / 隐藏（窗口层据此执行 show()/hide()）
+ACTION_SHOW = "show"
+ACTION_HIDE = "hide"
 #: 图标资产（素材描边 #333 原样保留；路径基准同 stream/icons.py）
 ANCHOR_ICON_PATH = Path(__file__).parent / "assets" / "icons" / "设置_setting.svg"
 
@@ -153,6 +168,112 @@ def menu_popup_position(anchor: QRect, menu_size: QSize, screen: QRect) -> QPoin
     return QPoint(x, y)
 
 
+class AnchorAutoHidePolicy:
+    """锁定态锚点自动隐藏判定（纯状态机；时钟与光标位置由调用方注入）。
+
+    只回答「此刻应显示还是隐藏」：``poll`` / ``set_locked`` / ``suspend`` /
+    ``resume`` 均返回 :data:`ACTION_SHOW` / :data:`ACTION_HIDE` / ``None``
+    动作由窗口层执行，本类不触碰任何 Qt 对象；全部输入（光标是否在窗口内、
+    当前 monotonic 时刻）由调用方给出，离线测试无需真实 QWidget 与真实
+    3 秒等待。
+
+    规则（需求）：
+
+    - 仅锁定态计时：解锁态恒显示、清计时（锁定切换时重置，不遗留旧计时）；
+    - 离开满 ``hide_after_seconds`` 秒才隐藏；期间进入立即取消（不闪烁、
+      不先隐藏再显示）；反复离开/进入以最近一次离开为计时起点 —— 计时
+      单值 ``_leave_since``，天然保证同一时刻至多一个待触发隐藏计时；
+    - 隐藏后光标进入立即 ``ACTION_SHOW``；
+    - ``suspend``（右键快捷菜单打开）取消计时并强制显示，``resume`` 按
+      当前位置重算起点，菜单打开期间鼠标停在菜单上不会触发误隐藏。
+    """
+
+    def __init__(
+        self,
+        hide_after_seconds: float = AUTO_HIDE_AFTER_SECONDS,
+        locked: bool = True,
+    ) -> None:
+        self._hide_after = max(0.0, float(hide_after_seconds))
+        self._locked = bool(locked)
+        self._visible = True
+        self._leave_since: float | None = None
+        self._suspended = False
+
+    @property
+    def visible(self) -> bool:
+        """状态机当前的期望可见性（与窗口实际显隐解耦，窗口层负责执行）。"""
+        return self._visible
+
+    @property
+    def suspended(self) -> bool:
+        """是否处于暂停期（右键快捷菜单打开等模态场景）。"""
+        return self._suspended
+
+    def reset(self) -> None:
+        """全量重置（apply_layout 等外部入口）：恢复显示、清计时、解除暂停。"""
+        self._visible = True
+        self._leave_since = None
+        self._suspended = False
+
+    def set_locked(self, locked: bool, inside: bool, now: float) -> str | None:
+        """锁定态切换（需求：切换时重置计时与显示状态，不遗留旧计时）。
+
+        解锁：恒显示并清计时；锁定：按当前光标位置重算起点（在窗外则从
+        切换时刻起算，满 ``hide_after_seconds`` 才隐藏）。
+        """
+        self._locked = bool(locked)
+        if not self._locked:
+            self._leave_since = None
+            return self._show_once()
+        if self._suspended:
+            return None  # 暂停期不启动计时（resume 时统一重算）
+        return self._poll_locked(inside, now)
+
+    def suspend(self) -> str | None:
+        """暂停（宿主：快捷菜单打开）：取消计时并强制显示。"""
+        self._suspended = True
+        self._leave_since = None
+        return self._show_once()
+
+    def resume(self, inside: bool, now: float) -> str | None:
+        """解除暂停（宿主：菜单关闭）：按当前光标位置重算计时起点。"""
+        self._suspended = False
+        if not self._locked:
+            self._leave_since = None
+            return self._show_once()
+        return self._poll_locked(inside, now)
+
+    def poll(self, inside: bool, now: float) -> str | None:
+        """周期轮询 / enter-leave 事件共用的判定入口。"""
+        if not self._locked or self._suspended:
+            self._leave_since = None
+            return self._show_once()
+        return self._poll_locked(inside, now)
+
+    def _poll_locked(self, inside: bool, now: float) -> str | None:
+        """锁定态且未暂停的判定：进入取消计时并显示；离开满限时隐藏。"""
+        if inside:
+            self._leave_since = None
+            return self._show_once()
+        if not self._visible:
+            return None  # 已隐藏且光标仍在外：等待进入唤醒
+        if self._leave_since is None:
+            self._leave_since = float(now)  # 首次发现离开：从现在起算
+            return None
+        if float(now) - self._leave_since >= self._hide_after:
+            self._visible = False
+            self._leave_since = None
+            return ACTION_HIDE
+        return None
+
+    def _show_once(self) -> str | None:
+        """已在显示则不动（避免闪烁），隐藏中才给出 ACTION_SHOW。"""
+        if self._visible:
+            return None
+        self._visible = True
+        return ACTION_SHOW
+
+
 class AnchorContextMenu(QMenu):
     """快捷菜单：记录“菜单外左键按下”的位置与时刻（锚点双击判定用）。
 
@@ -215,6 +336,9 @@ class QuickMenuAnchorWindow(QWidget):
         diameter: int,
         on_toggle_menu=None,
         initial_pos: tuple[int, int] | None = None,
+        auto_hide_after: float = AUTO_HIDE_AFTER_SECONDS,
+        cursor_pos: Callable[[], QPoint] | None = None,
+        timer_factory: Callable[[int, Callable[[], None]], QTimer] | None = None,
     ) -> None:
         super().__init__(None)
         # 标志必须在 show 之前一次固定（与遥控截图小圆窗同惯例）
@@ -243,6 +367,15 @@ class QuickMenuAnchorWindow(QWidget):
         # 最近一次“被认定为单击”的按下位置/时刻：宿主判定菜单外第二击用
         self._last_click_press_global: QPoint | None = None
         self._last_click_press_monotonic: float | None = None
+        # ---- 锁定态自动隐藏（判定见 AnchorAutoHidePolicy，窗口层只执行动作）----
+        self._auto_hide = AnchorAutoHidePolicy(auto_hide_after, locked=self._locked)
+        # 光标读数可注入（offscreen 测试无真实光标；默认读 Qt 全局逻辑坐标）
+        self._cursor_pos = cursor_pos or (lambda: QCursor.pos())
+        # QTimer 挂在窗口下：窗口销毁时定时器随之销毁（closeEvent 另行停止双保险）
+        self._auto_hide_timer = (timer_factory or self._make_auto_hide_timer)(
+            AUTO_HIDE_POLL_INTERVAL_MS, self._auto_hide_tick
+        )
+        self._auto_hide_polling = False
 
     # ---- 对外接口 -----------------------------------------------------------
 
@@ -272,6 +405,20 @@ class QuickMenuAnchorWindow(QWidget):
             self._suppress_click_until, time.monotonic() + max(0.0, float(seconds))
         )
 
+    def suspend_auto_hide(self) -> None:
+        """暂停自动隐藏（宿主：右键快捷菜单打开）：取消计时并保持显示。
+
+        模态菜单持有鼠标 grab，锚点收不到 leave/enter，且鼠标常停在菜单
+        上（＝锚点外）；不暂停会把“用户在菜单上停留”误判为持续离开。
+        """
+        self._apply_auto_hide_action(self._auto_hide.suspend())
+
+    def resume_auto_hide(self) -> None:
+        """恢复自动隐藏（宿主：菜单关闭）：按当前光标位置重算计时起点。"""
+        self._apply_auto_hide_action(
+            self._auto_hide.resume(self._cursor_inside(), time.monotonic())
+        )
+
     def apply_layout(
         self,
         diameter: int,
@@ -291,6 +438,8 @@ class QuickMenuAnchorWindow(QWidget):
         self._suppress_click_until = 0.0
         self._last_click_press_global = None
         self._last_click_press_monotonic = None
+        # 自动隐藏状态全量重置（需求：外部入口停止/重算计时，不遗留误隐藏）
+        self._auto_hide.reset()
         # setFixedSize 尺寸不变时不触发 resizeEvent，显式重渲染保证图标随直径
         self._render_icon()
         self.update()
@@ -301,6 +450,10 @@ class QuickMenuAnchorWindow(QWidget):
         # 第二击判定已消费本次单击记录，清掉避免下次误用
         self._last_click_press_global = None
         self._last_click_press_monotonic = None
+        # 锁定切换重置自动隐藏状态（解锁恒显示；锁定按当前位置重算起点）
+        self._apply_auto_hide_action(
+            self._auto_hide.set_locked(self._locked, self._cursor_inside(), time.monotonic())
+        )
         logger.info("快捷菜单锚点位置已%s", "锁定" if self._locked else "解锁")
         self.update()
 
@@ -380,6 +533,63 @@ class QuickMenuAnchorWindow(QWidget):
         self._suppress_click_until = time.monotonic() + CLICK_SUPPRESS_SECONDS
         self.toggle_lock()
         event.accept()
+
+    # ---- 锁定态自动隐藏（轮询 + enter/leave 双通道，状态机见 AnchorAutoHidePolicy） ----
+
+    def _make_auto_hide_timer(self, interval_ms: int, on_tick) -> QTimer:
+        """默认 Qt 定时器工厂（可经构造参数 timer_factory 注入替身离线测试）。"""
+        timer = QTimer(self)
+        timer.setInterval(interval_ms)
+        timer.timeout.connect(on_tick)
+        return timer
+
+    def showEvent(self, event) -> None:  # noqa: N802
+        super().showEvent(event)
+        # 轮询随首次显示启动后不再停（自动隐藏期间靠它检测进入唤醒）
+        if not self._auto_hide_polling:
+            self._auto_hide_polling = True
+            self._auto_hide_timer.start()
+            logger.debug("快捷菜单锚点自动隐藏轮询已启动（%dms）", AUTO_HIDE_POLL_INTERVAL_MS)
+
+    def closeEvent(self, event) -> None:  # noqa: N802
+        super().closeEvent(event)
+        # 销毁路径：彻底停止轮询（杜绝「窗口已销毁但定时器仍触发」；
+        # QTimer 挂在窗口下随销毁级联，双保险）
+        if self._auto_hide_polling:
+            self._auto_hide_polling = False
+            self._auto_hide_timer.stop()
+            logger.debug("快捷菜单锚点关闭：自动隐藏轮询已停止")
+
+    def enterEvent(self, event) -> None:  # noqa: N802
+        super().enterEvent(event)
+        self._apply_auto_hide(True)
+
+    def leaveEvent(self, event) -> None:  # noqa: N802
+        super().leaveEvent(event)
+        self._apply_auto_hide(False)
+
+    def _auto_hide_tick(self) -> None:
+        """轮询判定：隐藏后窗口收不到鼠标事件，进入唤醒只经此处。"""
+        if not self._auto_hide_polling:
+            return  # close 后替身手动触发 on_tick 也不得再改状态
+        self._apply_auto_hide(self._cursor_inside())
+
+    def _cursor_inside(self) -> bool:
+        """光标是否在锚点几何内（Qt 全局逻辑坐标，与 geometry() 同口径）。"""
+        return self.geometry().contains(self._cursor_pos())
+
+    def _apply_auto_hide(self, inside: bool) -> None:
+        """按当前“光标是否在窗口内”执行状态机给出的显隐动作。"""
+        self._apply_auto_hide_action(self._auto_hide.poll(inside, time.monotonic()))
+
+    def _apply_auto_hide_action(self, action: str | None) -> None:
+        """把状态机动作落为 show()/hide()（仅状态变化时打日志，不刷屏）。"""
+        if action == ACTION_SHOW:
+            logger.info("快捷菜单锚点自动显示（锁定态，光标进入范围）")
+            self.show()
+        elif action == ACTION_HIDE:
+            logger.info("快捷菜单锚点自动隐藏（锁定态，光标离开满 %gs）", AUTO_HIDE_AFTER_SECONDS)
+            self.hide()
 
     # ---- 渲染 ---------------------------------------------------------------
 

@@ -16,13 +16,18 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 import pytest
 from PyQt6.QtCore import QEvent, QPoint, QPointF, QRect, QSize, Qt
-from PyQt6.QtGui import QMouseEvent
+from PyQt6.QtGui import QEnterEvent, QMouseEvent
 
 from renpy_overlay import quick_menu_anchor as anchor_module
 from renpy_overlay.quick_menu_anchor import (
+    ACTION_HIDE,
+    ACTION_SHOW,
+    AUTO_HIDE_AFTER_SECONDS,
+    AUTO_HIDE_POLL_INTERVAL_MS,
     CLICK_MOVE_TOLERANCE,
     CLICK_SUPPRESS_SECONDS,
     CORNER_UNDERLAY_ALPHA,
+    AnchorAutoHidePolicy,
     AnchorContextMenu,
     QuickMenuAnchorWindow,
     default_anchor_position,
@@ -440,6 +445,22 @@ def test_host_open_menu_ignores_outside_and_escape_dismiss(qapp, monkeypatch):
         assert host.reasserted == 1
 
 
+def test_host_open_menu_pauses_anchor_auto_hide(qapp, monkeypatch):
+    """宿主菜单打开期间暂停锚点自动隐藏，关闭（finally）后恢复重算。"""
+    from renpy_overlay.stream import host_core as host_core_module
+
+    monkeypatch.setattr(host_core_module.win32api, "double_click_time_ms", lambda: 10_000)
+    anchor = QuickMenuAnchorWindow(50)
+    _press(anchor, 25, 25)
+    _release(anchor, 25, 25)
+    host = _MenuHost(anchor)
+    calls: list[str] = []
+    monkeypatch.setattr(anchor, "suspend_auto_hide", lambda: calls.append("suspend"))
+    monkeypatch.setattr(anchor, "resume_auto_hide", lambda: calls.append("resume"))
+    host_core_module.StreamOverlayCore._open_menu_from_anchor(host)
+    assert calls == ["suspend", "resume"]  # exec 前暂停，finally 恢复（与是否切锁无关）
+
+
 # ---- 命中测试不穿透（需求：窗口内不可出现完全透明的区域） ------------------------
 
 
@@ -447,3 +468,313 @@ def test_corner_underlay_alpha_is_positive():
     # alpha=0 像素在 layered window 上命中穿透（mouse_lock_window 实测结论），
     # 全窗垫底层必须至少 1，保证圆形四角也可点击
     assert CORNER_UNDERLAY_ALPHA >= 1
+
+
+# ---- 锁定态自动隐藏：纯状态机（时钟/位置注入，无 Qt） -------------------------
+
+
+def test_auto_hide_policy_hides_after_full_leave():
+    """持续离开满 3 秒才隐藏：刚离开仅起算，未满限时不动。"""
+    policy = AnchorAutoHidePolicy()
+    assert policy.poll(inside=True, now=0.0) is None  # 在窗内：无动作
+    assert policy.poll(inside=False, now=1.0) is None  # 刚离开：仅起算计时
+    assert policy.poll(inside=False, now=1.0 + AUTO_HIDE_AFTER_SECONDS - 0.1) is None
+    assert policy.poll(inside=False, now=1.0 + AUTO_HIDE_AFTER_SECONDS) == ACTION_HIDE
+    assert policy.visible is False
+
+
+def test_auto_hide_policy_enter_within_window_cancels_and_resets():
+    """3 秒内返回取消计时；再离开从新时刻起算（不累加提前隐藏）。"""
+    policy = AnchorAutoHidePolicy()
+    policy.poll(inside=False, now=0.0)  # 起算
+    assert policy.poll(inside=True, now=2.0) is None  # 3 秒内进入：取消
+    assert policy.poll(inside=False, now=5.0) is None  # 再离开：重新起算
+    assert policy.poll(inside=False, now=7.9) is None  # 距新起点未满 3 秒
+    assert policy.poll(inside=False, now=8.0) == ACTION_HIDE  # 新起点 + 3.0
+
+
+def test_auto_hide_policy_show_immediately_after_hidden():
+    """隐藏后光标进入范围：立即恢复显示（无需点击）；仍在外则继续等待。"""
+    policy = AnchorAutoHidePolicy()
+    policy.poll(inside=False, now=0.0)
+    assert policy.poll(inside=False, now=AUTO_HIDE_AFTER_SECONDS) == ACTION_HIDE
+    assert policy.poll(inside=False, now=100.0) is None  # 隐藏且仍在外：等待进入
+    assert policy.poll(inside=True, now=100.1) == ACTION_SHOW  # 进入：立即显示
+    assert policy.visible is True
+
+
+def test_auto_hide_policy_unlocked_never_hides():
+    """解锁态（可拖动）恒显示：光标在外多久都不隐藏；隐藏态切解锁立即显示。"""
+    policy = AnchorAutoHidePolicy()
+    policy.set_locked(False, inside=False, now=0.0)
+    for now in (1.0, 5.0, 100.0):
+        assert policy.poll(inside=False, now=now) is None
+        assert policy.visible is True
+    policy = AnchorAutoHidePolicy()
+    policy.poll(inside=False, now=0.0)
+    assert policy.poll(inside=False, now=AUTO_HIDE_AFTER_SECONDS) == ACTION_HIDE
+    assert policy.set_locked(False, inside=False, now=3.0) == ACTION_SHOW  # 切解锁：显示
+    assert policy.visible is True
+
+
+def test_auto_hide_policy_lock_switch_resets():
+    """锁定/解锁切换重置计时：旧计时清空，锁定后从切换时刻重算。"""
+    policy = AnchorAutoHidePolicy()
+    policy.poll(inside=False, now=0.0)  # 锁定态计时中
+    policy.set_locked(False, inside=False, now=1.0)  # 解锁：清计时
+    policy.set_locked(True, inside=False, now=10.0)  # 重新锁定：从 10.0 起算
+    assert policy.poll(inside=False, now=12.9) is None
+    assert policy.poll(inside=False, now=13.0) == ACTION_HIDE
+
+
+def test_auto_hide_policy_suspend_resume():
+    """暂停期（右键菜单打开）光标在外也不隐藏；恢复按当前位置重算起点。"""
+    policy = AnchorAutoHidePolicy()
+    policy.poll(inside=False, now=0.0)
+    assert policy.suspend() is None  # 本来就显示：仅取消计时
+    assert policy.suspended is True
+    for now in (1.0, 10.0):  # 模拟鼠标停在菜单上（＝锚点外）
+        assert policy.poll(inside=False, now=now) is None
+        assert policy.visible is True
+    assert policy.resume(inside=False, now=20.0) is None  # 恢复：重新起算
+    assert policy.suspended is False
+    assert policy.poll(inside=False, now=22.9) is None
+    assert policy.poll(inside=False, now=23.0) == ACTION_HIDE
+    # 暂停时已处隐藏态（异常时序）：强制显示（菜单必须配得上锚点可见）
+    policy = AnchorAutoHidePolicy()
+    policy.poll(inside=False, now=0.0)
+    assert policy.poll(inside=False, now=AUTO_HIDE_AFTER_SECONDS) == ACTION_HIDE
+    assert policy.suspend() == ACTION_SHOW
+
+
+def test_auto_hide_policy_reset_clears_everything():
+    """全量重置（apply_layout 等外部入口）：显示/计时/暂停全部归零。"""
+    policy = AnchorAutoHidePolicy()
+    policy.poll(inside=False, now=0.0)
+    assert policy.poll(inside=False, now=AUTO_HIDE_AFTER_SECONDS) == ACTION_HIDE
+    policy.suspend()
+    policy.reset()
+    assert policy.visible is True
+    assert policy.suspended is False
+    assert policy.poll(inside=False, now=3.0) is None  # 重置后重新起算（无遗留）
+    assert policy.poll(inside=False, now=6.0) == ACTION_HIDE
+
+
+# ---- 锁定态自动隐藏：窗口级（offscreen + 注入定时器/光标/时钟） ------------------
+
+
+class _StubAutoHideTimer:
+    """QTimer 替身（timer_factory 注入）：记录启停与间隔，on_tick 手动触发。"""
+
+    def __init__(self) -> None:
+        self.interval_ms: int | None = None
+        self.on_tick = None
+        self.started = 0
+        self.running = False
+
+    def start(self) -> None:
+        self.started += 1
+        self.running = True
+
+    def stop(self) -> None:
+        self.running = False
+
+
+def _make_auto_hide_anchor():
+    """带注入定时器/光标的锚点：返回 (window, timer, cursor_box)。
+
+    cursor_box 单元素列表：改 cursor_box[0] 模拟光标移动；默认在窗外
+    （offscreen 无真实光标，QCursor.pos 读数不可控）。
+    """
+    timer = _StubAutoHideTimer()
+
+    def factory(interval_ms: int, on_tick) -> _StubAutoHideTimer:
+        timer.interval_ms = interval_ms
+        timer.on_tick = on_tick
+        return timer
+
+    cursor_box = [QPoint(-9999, -9999)]
+    window = QuickMenuAnchorWindow(50, timer_factory=factory, cursor_pos=lambda: cursor_box[0])
+    window.move(QPoint(1000, 1000))  # 固定几何：进出判定不依赖默认位置
+    return window, timer, cursor_box
+
+
+def _set_cursor(window: QuickMenuAnchorWindow, cursor_box: list, inside: bool) -> None:
+    """把注入光标置于窗口几何中心 / 窗外。"""
+    center = window.geometry().center()
+    cursor_box[0] = center if inside else QPoint(center.x() + 9999, center.y())
+
+
+def _freeze_clock(monkeypatch, start: float = 1000.0) -> list:
+    """替换 anchor_module.time 为可控时钟（窗口层 tick 读 monotonic）。"""
+    clock = [start]
+    monkeypatch.setattr(anchor_module, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    return clock
+
+
+def test_auto_hide_window_hides_after_full_leave(qapp, monkeypatch):
+    """锁定态：持续离开满 3 秒才隐藏；隐藏后轮询不停（进入唤醒依赖它）。"""
+    window, timer, cursor_box = _make_auto_hide_anchor()
+    clock = _freeze_clock(monkeypatch)
+    window.show()
+    assert timer.running and timer.interval_ms == AUTO_HIDE_POLL_INTERVAL_MS
+    _set_cursor(window, cursor_box, True)
+    timer.on_tick()
+    assert window.isVisible()
+    _set_cursor(window, cursor_box, False)
+    timer.on_tick()  # 刚离开：仅起算，不立即隐藏
+    assert window.isVisible()
+    clock[0] += AUTO_HIDE_AFTER_SECONDS - 0.1
+    timer.on_tick()  # 未满 3 秒
+    assert window.isVisible()
+    clock[0] += 0.1
+    timer.on_tick()  # 满 3 秒：隐藏
+    assert not window.isVisible()
+    assert timer.running  # 隐藏不停轮询：靠它检测进入唤醒
+
+
+def test_auto_hide_window_return_within_window_keeps_visible(qapp, monkeypatch):
+    """3 秒内返回窗内：不隐藏；此后一直在窗内无论多久都不隐藏。"""
+    window, timer, cursor_box = _make_auto_hide_anchor()
+    clock = _freeze_clock(monkeypatch)
+    window.show()
+    _set_cursor(window, cursor_box, False)
+    timer.on_tick()  # 离开起算
+    clock[0] += 2.0
+    _set_cursor(window, cursor_box, True)
+    timer.on_tick()  # 3 秒内返回：取消
+    clock[0] += 10.0
+    timer.on_tick()
+    assert window.isVisible()
+
+
+def test_auto_hide_window_enter_after_hidden_shows_immediately(qapp, monkeypatch):
+    """隐藏后光标进入范围：单次轮询即恢复显示（无需点击/等待）。"""
+    window, timer, cursor_box = _make_auto_hide_anchor()
+    clock = _freeze_clock(monkeypatch)
+    window.show()
+    _set_cursor(window, cursor_box, False)
+    timer.on_tick()
+    clock[0] += AUTO_HIDE_AFTER_SECONDS
+    timer.on_tick()
+    assert not window.isVisible()
+    _set_cursor(window, cursor_box, True)
+    timer.on_tick()
+    assert window.isVisible()
+    clock[0] += 10.0
+    timer.on_tick()
+    assert window.isVisible()  # 显示后在窗内：不计时
+
+
+def test_auto_hide_window_repeated_leave_enter_resets(qapp, monkeypatch):
+    """反复离开/进入：计时以最近一次离开起算，不累加导致提前隐藏。"""
+    window, timer, cursor_box = _make_auto_hide_anchor()
+    clock = _freeze_clock(monkeypatch)
+    window.show()
+    for _ in range(3):  # 每轮离开 2.5s（<3s）后返回，总 7.5s > 3s 仍未隐藏
+        _set_cursor(window, cursor_box, False)
+        clock[0] += 2.5
+        timer.on_tick()
+        assert window.isVisible()
+        _set_cursor(window, cursor_box, True)
+        clock[0] += 0.1
+        timer.on_tick()
+    _set_cursor(window, cursor_box, False)
+    timer.on_tick()  # 最后一次离开：重新起算
+    clock[0] += AUTO_HIDE_AFTER_SECONDS
+    timer.on_tick()  # 连续离开满 3 秒才隐藏
+    assert not window.isVisible()
+
+
+def test_auto_hide_window_unlocked_never_hides(qapp, monkeypatch):
+    """解锁态（可拖动）：光标在外多久都不隐藏（仅锁定态生效）。"""
+    window, timer, cursor_box = _make_auto_hide_anchor()
+    clock = _freeze_clock(monkeypatch)
+    window.show()
+    window.toggle_lock()  # 解锁
+    assert window.locked is False
+    _set_cursor(window, cursor_box, False)
+    clock[0] += 100.0
+    timer.on_tick()
+    assert window.isVisible()
+
+
+def test_auto_hide_window_lock_toggle_resets(qapp, monkeypatch):
+    """锁定/解锁切换重置：解锁立即显示，重新锁定后从切换时刻起算。"""
+    window, timer, cursor_box = _make_auto_hide_anchor()
+    clock = _freeze_clock(monkeypatch)
+    window.show()
+    _set_cursor(window, cursor_box, False)
+    timer.on_tick()  # 锁定态计时中
+    clock[0] += 1.0
+    _double_click(window, 25, 25)  # 解锁（光标在窗外也立即显示并清计时）
+    assert window.locked is False
+    assert window.isVisible()
+    clock[0] += 10.0
+    timer.on_tick()  # 解锁态在外不隐藏
+    assert window.isVisible()
+    _double_click(window, 25, 25)  # 重新锁定：从此刻起算
+    assert window.locked is True
+    clock[0] += AUTO_HIDE_AFTER_SECONDS - 0.1
+    timer.on_tick()
+    assert window.isVisible()
+    clock[0] += 0.1
+    timer.on_tick()
+    assert not window.isVisible()
+
+
+def test_auto_hide_window_apply_layout_resets(qapp, monkeypatch):
+    """apply_layout（布局恢复）重算计时：不遗留旧计时导致误隐藏。"""
+    window, timer, cursor_box = _make_auto_hide_anchor()
+    clock = _freeze_clock(monkeypatch)
+    window.show()
+    _set_cursor(window, cursor_box, False)
+    timer.on_tick()  # 计时中
+    clock[0] += 1.0
+    window.apply_layout(diameter=50, pos=None, locked=True)
+    clock[0] += AUTO_HIDE_AFTER_SECONDS
+    timer.on_tick()  # 重置后重新起算：此刻刚发现离开
+    assert window.isVisible()
+    clock[0] += AUTO_HIDE_AFTER_SECONDS
+    timer.on_tick()  # 重算后再满 3 秒才隐藏
+    assert not window.isVisible()
+
+
+def test_auto_hide_window_close_stops_polling(qapp, monkeypatch):
+    """close（退出/close_all 路径）停止轮询：销毁后不再改状态。"""
+    window, timer, cursor_box = _make_auto_hide_anchor()
+    clock = _freeze_clock(monkeypatch)
+    window.show()
+    assert timer.running
+    window.close()
+    assert not timer.running  # 轮询已停止
+    clock[0] += 10.0
+    _set_cursor(window, cursor_box, False)
+    timer.on_tick()  # close 后替身手动触发：守卫挡住，不再起算
+    assert window._auto_hide._leave_since is None
+
+
+def test_auto_hide_window_show_starts_polling_once(qapp):
+    """轮询随首次显示启动；hide/show（自动隐藏路径）不重复启动。"""
+    window, timer, _ = _make_auto_hide_anchor()
+    window.show()
+    assert timer.started == 1
+    window.hide()
+    window.show()  # 自动显示回窗：不重启轮询
+    assert timer.started == 1
+
+
+def test_auto_hide_window_enter_event_shows_after_hidden(qapp, monkeypatch):
+    """隐藏态直接 enterEvent（Qt 合成进入事件）：立即显示，不依赖轮询。"""
+    window, timer, cursor_box = _make_auto_hide_anchor()
+    clock = _freeze_clock(monkeypatch)
+    window.show()
+    _set_cursor(window, cursor_box, False)
+    timer.on_tick()
+    clock[0] += AUTO_HIDE_AFTER_SECONDS
+    timer.on_tick()
+    assert not window.isVisible()
+    # PyQt6 的 enterEvent 签名为 QEnterEvent（Qt 合成进入事件也走同一路径）
+    enter = QEnterEvent(QPointF(25, 25), QPointF(25, 25), QPointF(25, 25))
+    window.enterEvent(enter)
+    assert window.isVisible()
