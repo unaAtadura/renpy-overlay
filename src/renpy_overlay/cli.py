@@ -148,8 +148,12 @@ EPILOG = """\
   ASR 配置    config.json 的 api_base_url_asr / model_asr / api_key_asr（三键排在
               视觉三键之后）：空值分别回退主链路 api_base_url / model / api_key；
               无备选模型。转写请求为 chat/completions + input_audio（qwen-omni
-              等全模态模型形态）。实时识别三键 api_base_url_asr_rt / model_asr_rt /
-              api_key_asr_rt 紧随其后，不回退其它链路（留空即不可用）
+              等全模态模型形态）。model_asr 必须支持 HTTP 同步转写（推荐
+              qwen3-asr-flash）；*-streaming / *-realtime / *-message 仅支持
+              WebSocket，*-filetrans 仅异步，误填会在请求前被预检拦截并在
+              日志区域提示（HTTP 400 url error 的常见原因）。实时识别三键
+              api_base_url_asr_rt / model_asr_rt / api_key_asr_rt 紧随其后，
+              不回退其它链路（留空即不可用），一键字幕同样复用这三键
   语音识别历史 快捷菜单「查看语音识别历史」：自上而下为查找行（部分文字
               匹配、不区分大小写，时长/语音文本/译文三列参与，上一个/下一个
               循环跳转并整行高亮）、音量控制条（拖拽/滚轮调节，所有条目共用

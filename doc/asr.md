@@ -10,6 +10,7 @@ OpenAI 兼容 `chat/completions` + `input_audio`（**qwen-omni 等全模态 chat
 - **音频载荷** `audio_content`：wav 字节 → `input_audio` 段，`data` 必须用 **Data URL**（`data:audio/wav;base64,...`）而非纯 base64——DashScope compatible-mode 把 data 当音频 URL 解析，纯 base64 会被判 "The provided URL does not appear to be valid"（HTTP 400 实测）；
 - **专用 ASR 模型形态** `is_dedicated_asr_model`：模型名含 "asr"（不区分大小写，如 qwen3-asr-flash / qwen-audio-3.x-asr-flash）时，只发**单条 user 消息且 content 仅含 input_audio 段**——text 指令段与思考方言字段会被其判 "The dedicated task `asr` does not support this input"（HTTP 400 实测）；通用全模态模型则按标准多模态形态附指令文本（`DEFAULT_INSTRUCTION`："请把这段音频中的语音内容逐字转写为文本……"）与 `temperature: 0`；
 - **提示词固定**：转写指令为模块常量 `DEFAULT_INSTRUCTION`，**无配置键**（转写不锁定目标语言；专用 ASR 模型根本不发文本段）；可配置的是 ASR 三键（链路/模型/密钥）；
+- **配置形态预检** `asr_http_config_hint`（纯函数）：请求前拦截 WebSocket 端点（`ws://`/`wss://`、`/api-ws/`）、DashScope 原生接口地址（`/api/v1/services/`）与仅支持实时/异步链路的模型名（`*-streaming`/`*-realtime`/`*-message`/`*-filetrans`），抛出可操作错误，不发起注定 HTTP 400 的请求；
 - 音频来源：`av_media.extract_wav` 截取视频音轨为 **16k 单声道 s16le** wav（约 32KB/s，见 [video.md](video.md) §4）；
 - 成功结果写入 asr.db（字幕制作场景**不落库**——落库的是剪辑窗口「语音识别」按钮的单片识别条目，见 [video.md](video.md) §4）。
 
@@ -74,8 +75,10 @@ CREATE TABLE IF NOT EXISTS asr (
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `api_base_url_asr` / `model_asr` / `api_key_asr` | `""` | 非实时三键；空值回退主链路（模型空 = 跟随主链路 model，需全模态 audio 能力如 qwen-omni 系列） |
-| `api_base_url_asr_rt` / `model_asr_rt` / `api_key_asr_rt` | `""` | 实时三键；**不回退其它链路，任一为空即实时识别不可用**（模型需支持 DashScope 实时流式识别，如 qwen3-asr-flash 系列） |
+| `api_base_url_asr` / `model_asr` / `api_key_asr` | `""` | 非实时三键；空值回退主链路（模型空 = 跟随主链路 model，需全模态 audio 能力如 qwen-omni 系列）。`model_asr` **必须是 HTTP `chat/completions` 同步可用模型**（推荐 `qwen3-asr-flash`）；`*-streaming` / `*-realtime` / `*-message` 仅支持 WebSocket/AOQ，`*-filetrans` 仅异步，误填会触发 `url error`（见下方排障） |
+| `api_base_url_asr_rt` / `model_asr_rt` / `api_key_asr_rt` | `""` | 实时三键；**不回退其它链路，任一为空即实时识别不可用**（模型需支持 DashScope 实时流式识别，如 qwen-audio-3.0-asr-flash-streaming）；一键字幕同样复用这三键 |
+
+**排障：HTTP 400「url error, please check url！」** 官方定义为模型与 API 端点不匹配。典型误配是把实时流式模型（如 `qwen-audio-3.0-asr-flash-streaming`）填入 `model_asr`，再由非实时 HTTP `chat/completions` 发出（实测 logs/renpy_overlay_20261119_224834.log）。修正：`model_asr` 改为 `qwen3-asr-flash`；`model_asr_rt` 保持实时流式模型不变；`api_base_url_asr` 保持 `.../compatible-mode/v1`（工作空间专属域名 `ws-{...}.maas.aliyuncs.com` 中的 `ws-` 是 WorkspaceId，不是 WebSocket）。剪辑「语音识别」与「制作字幕」入口均会在发请求前预检并在日志区域给出同一可操作提示。
 
 ## 交叉链接
 
