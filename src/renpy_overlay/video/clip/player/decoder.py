@@ -142,6 +142,16 @@ class DecodeContext:
         self.video_stream = None
         self.audio_stream = None
         self.index: KeyframeIndex | None = None
+        # 索引解析完成信号：缓存命中（同步就绪）/后台构建成功/后台构建失败
+        # 三条路径均置位——调用方（测试/诊断）可确定性等待，而非轮询时间窗；
+        # open() 仍不阻塞（置位前调用方的 wait 由调用方自行决定）
+        self._index_ready = threading.Event()
+        # 后台索引构建线程句柄（None = 无后台构建；诊断用，可按需 join）
+        self._index_thread: threading.Thread | None = None
+        # 当前索引解析目标与构建代号：换片/释放令其失效，旧构建不误回填/
+        # 不误置位（代号而非仅 path 比较，同一路径重开也能作废旧构建）
+        self._index_path: str | None = None
+        self._index_build_gen = 0
         self.info: MediaInfo | None = None
         self.fps = 30.0
         self.duration_ms = -1
@@ -196,6 +206,12 @@ class DecodeContext:
         # 关键帧索引：sidecar 命中秒载；未命中后台构建（不阻塞开放）
         index = load_cached(path)
         index_source = "cache"
+        # 完成信号复位 + 在途构建作废（换片/重开场景；缓存命中与后台构
+        # 建共用）：旧构建的代号不再匹配，不会回填/置位到本轮
+        self._index_build_gen += 1
+        self._index_ready.clear()
+        self._index_path = path
+        self._index_thread = None
         if index is None:
             index_source = "pending"
             self._start_index_build(path)
@@ -222,6 +238,10 @@ class DecodeContext:
             index,
         )
         self.info = info
+        if index is not None:
+            # 缓存命中：attach 已在同步路径回填 self.index，置位完成信号
+            # （失败-无缓存情形由后台线程在回填/失败后置位）
+            self._index_ready.set()
         if index_source == "pending":
             logger.info(
                 "媒体已打开（索引后台构建中，seek 暂用容器定位）：%s "
@@ -246,6 +266,23 @@ class DecodeContext:
         if self.info is not None:
             self.info.audio_ring_head_ms = self._audio_ring_head_ms
         return True
+
+    # ---- 索引就绪等待（确定性同步点） ------------------------------------------
+
+    def wait_index_ready(self, timeout: float | None = None) -> bool:
+        """确定性等待关键帧索引解析完成（取代调用方的轮询时间窗）。
+
+        三条路径均会置位：sidecar 缓存命中（open 内同步就绪）、后台构建
+        成功（index 回填后置位，等待方醒来时 index 必已可见）、后台构建
+        失败（告警后置位，等待方不悬挂，index 保持 None，seek 走容器
+        兜底）。返回 True = 已就绪（含失败终结）；False = 超时。
+        """
+        return self._index_ready.wait(timeout)
+
+    @property
+    def index_thread(self) -> threading.Thread | None:
+        """后台索引构建线程句柄（None = 本轮无后台构建；诊断/可选 join）。"""
+        return self._index_thread
 
     def _prefill_open(self) -> None:
         """打开预填充（双流独立 demux）：视频队列填满 + 音频水位拉满。
@@ -304,26 +341,38 @@ class DecodeContext:
     def _start_index_build(self, path: str) -> None:
         """后台构建关键帧索引（独立容器句柄；完成原子回填 self.index）。
 
-        回填前校验当前媒体未切换（换片竞态：旧媒体的索引不能挂到新片）；
-        daemon 线程：应用退出不阻塞。
+        回填/置位前校验构建代号（换片、同一路径重开、release 均作废旧构建，
+        旧结果不误挂到新轮）；daemon 线程：应用退出不阻塞。成功与失败均在
+        最终置位 :meth:`wait_index_ready` 的完成信号（失败时 index 保持
+        None，seek 走容器兜底）。
         """
         import av  # 局部导入：与 open 同风格（模块可离线导入）
 
         open_fn = self._open_fn or av.open
+        self._index_build_gen += 1
+        gen = self._index_build_gen
+        self._index_path = path
+        self._index_ready.clear()
 
         def _build() -> None:
+            index = None
             try:
                 with open_fn(path) as container:
                     index = build_index(container, container.streams.video[0])
                 save(path, index)
             except Exception:
-                logger.warning("关键帧索引后台构建失败（seek 走容器兑底）", exc_info=True)
-                return
-            if self.info is not None and self.info.path == path:
+                logger.warning("关键帧索引后台构建失败（seek 走容器兜底）", exc_info=True)
+            # 先回填再置位：等待方醒来时 index 已可见（成功路径）；失败/
+            # 换片（代号不一致）同样置位或跳过，不悬挂、不误挂
+            if self._index_build_gen == gen and index is not None:
                 self.index = index  # 原子引用替换（GIL）；worker 后续 seek 即用
                 logger.info("关键帧索引后台构建完成并回填：%d 个关键帧", len(index))
+            if self._index_build_gen == gen:
+                self._index_ready.set()
 
-        threading.Thread(target=_build, name="keyframe-index-build", daemon=True).start()
+        thread = threading.Thread(target=_build, name="keyframe-index-build", daemon=True)
+        self._index_thread = thread
+        thread.start()
 
     def attach(
         self,
@@ -345,10 +394,19 @@ class DecodeContext:
         self.reset_streaming()
 
     def release(self) -> None:
-        """弃用当前媒体（换片）：引用置空交由 GC；worker 内执行安全。"""
+        """弃用当前媒体（换片）：引用置空交由 GC；worker 内执行安全。
+
+        同时作废在途索引构建（代号递增 + 目标置空）：旧构建完成后既不回填
+        self.index 也不置位完成信号；构建线程为 daemon，自行结束后无残留，
+        不阻塞弃用路径（如需保留旧索引可先 join :attr:`index_thread`）。
+        """
         self.source = self.container = self.video_stream = None
         self.audio_source = self.audio_container = None
         self.audio_stream = self.index = self.info = None
+        self._index_build_gen += 1  # 作废在途构建
+        self._index_path = None
+        self._index_thread = None
+        self._index_ready.clear()
         self._vpackets = self._apackets = None
         self._audio_eof = False
         self._resampler = None
@@ -394,7 +452,7 @@ class DecodeContext:
             # backward=True：floor 语义与索引一致，精确落在条目关键帧
             # （backward=False 实测会被 mov demuxer 跳到下一个关键帧）
             self.container.seek(entry.pts_units, stream=self.video_stream, backward=True)
-        else:  # 无索引兑底：容器级 backward 关键帧定位
+        else:  # 无索引兜底：容器级 backward 关键帧定位
             self.container.seek(int(target_ms) * 1000, backward=True, any_frame=False)
         # 音频容器独立定位（流时基 ticks：1/48000 下 ms×48）； Seek 后由
         # _decode_audio 的 drop_before 容差对齐，供给与视频解耦

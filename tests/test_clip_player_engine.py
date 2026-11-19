@@ -8,15 +8,19 @@
 - build_index 全量扫描真实容器 + sidecar 往返
 - DecodeContext.open/seek 真实链路：元数据、首帧信箱、预填充、
   索引 seek 落点、音频流入环形缓冲
+- 索引完成信号（wait_index_ready）的缓存命中/构建失败两条确定性路径
 """
-
-import time
 
 import av
 import pytest
 
 from renpy_overlay.video.clip.player.decoder import DecodeContext
-from renpy_overlay.video.clip.player.keyframe_index import build_index, load_cached, save
+from renpy_overlay.video.clip.player.keyframe_index import (
+    build_index,
+    load_cached,
+    save,
+    sidecar_path,
+)
 from renpy_overlay.video.clip.player.queues import AudioRingBuffer, BoundedFrameQueue
 from renpy_overlay.video.clip.player.source_filter import CachedSource
 
@@ -85,11 +89,12 @@ class RealHooks:
         self.flushed += 1
 
 
-def make_ctx():
+def make_ctx(open_fn=None):
     hooks = RealHooks()
     ctx = DecodeContext(
         vqueue=BoundedFrameQueue(8),
         ring=AudioRingBuffer(32 << 20),
+        open_fn=open_fn,
         convert_frame=lambda f: f,  # 直通：断言直接检查 av 帧
         on_display_frame=hooks.on_display_frame,
         on_audio_written=hooks.on_audio_written,
@@ -97,6 +102,20 @@ def make_ctx():
         clock_ms=lambda: 0.0,
     )
     return ctx, hooks
+
+
+def _index_wait_diagnostic(ctx, media_file) -> str:
+    """索引等待超时的可诊断信息：来源/线程存活/sidecar 状态/缓存命中。"""
+    sidecar = sidecar_path(media_file)
+    thread = ctx.index_thread
+    info = ctx.info
+    return (
+        "关键帧索引后台构建未在限时内完成："
+        f"index_source={getattr(info, 'index_source', None)!r}，"
+        f"index={ctx.index!r}，"
+        f"build_thread_alive={thread.is_alive() if thread is not None else None}，"
+        f"sidecar={sidecar}（exists={sidecar.is_file()}）"
+    )
 
 
 class TestRealMedia:
@@ -127,11 +146,9 @@ class TestRealMedia:
         info = ctx.info
         assert info.fps > 20 and info.duration_ms > 5_000  # ~8s 合成素材
         assert info.width == 64 and info.height == 64
-        # 索引由后台线程异步构建（open 返回时 index_source='pending'、
-        # index=None）：轮询等待回填完成（全量 demux 约 0.1s 量级）
-        deadline = time.monotonic() + 15.0
-        while (ctx.index is None or len(ctx.index) < SECONDS) and time.monotonic() < deadline:
-            time.sleep(0.05)
+        # 索引由后台线程异步构建：等待确定性完成信号（缓存命中同步就绪/
+        # 构建成功或失败均置位）——不再轮询时间窗碰运气
+        assert ctx.wait_index_ready(timeout=10.0), _index_wait_diagnostic(ctx, media_file)
         assert ctx.index is not None and len(ctx.index) >= SECONDS
         assert hooks.display and hooks.display[0].pts_ms >= 0  # 首帧信箱
         assert ctx._vqueue.depth() >= 2  # 预填充
@@ -153,3 +170,33 @@ class TestRealMedia:
         new_writes = hooks.audio_written[writes_before_seek:]
         assert new_writes, "seek 预填充应写入新时序音频"
         assert all(pts >= target - 50 for pts, _ in new_writes)
+
+    def test_open_with_cached_index_ready_immediately(self, media_file, monkeypatch):
+        """sidecar 缓存命中：open 同步就绪，完成信号立即置位、无后台线程。"""
+        source = CachedSource(media_file)
+        with av.open(source) as container:
+            save(media_file, build_index(container, container.streams.video[0]))
+        monkeypatch.setattr("renpy_overlay.video.clip.player.decoder.AUDIO_CAPACITY_MS", 100_000)
+        monkeypatch.setattr("renpy_overlay.video.clip.player.decoder.AUDIO_WATERMARK_MS", 100)
+        ctx, _hooks = make_ctx()
+        assert ctx.open(str(media_file))
+        assert ctx.info is not None and ctx.info.index_source == "cache"
+        assert ctx.wait_index_ready(0) is True  # 缓存命中：同步即就绪（非轮询）
+        assert ctx.index is not None and len(ctx.index) >= SECONDS
+        assert ctx.index_thread is None  # 缓存命中不启动后台构建线程
+
+    def test_index_build_failure_signals_ready(self, caplog):
+        """后台索引构建失败：完成信号仍置位（等待方不悬挂），index 保持 None。"""
+
+        def broken_open(_path):
+            raise RuntimeError("boom")
+
+        ctx, _hooks = make_ctx(open_fn=broken_open)
+        ctx._start_index_build("broken.mp4")  # 白盒：直接驱动构建失败路径
+        assert ctx.wait_index_ready(5.0) is True
+        assert ctx.index is None  # 失败：index 不污染，seek 走容器兜底
+        thread = ctx.index_thread
+        assert thread is not None
+        thread.join(2.0)
+        assert not thread.is_alive()  # 失败路径线程自身退出，无残留
+        assert "关键帧索引后台构建失败" in caplog.text  # 可观测：失败有告警日志
