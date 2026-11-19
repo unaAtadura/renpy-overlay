@@ -16,7 +16,9 @@
 - 实时语音识别（ASR-RT，:mod:`.asr_rt`）：DashScope 实时流式识别（开关式
   后台功能，AsrRtController 自持状态），开启时经宿主互斥槽阻塞其余 API
   请求；识别结果实时上屏、不入 asr.db（需求：防止数据库过度膨胀）；
-- 识别成功结果落 ``renpy_overlay_cache/asr.db``（:mod:`.asr_store`）；
+- 非实时识别结果落 ``renpy_overlay_cache/asr.db``（:mod:`.asr_store`）：
+  当前仅剪辑窗口「语音识别」按钮写入单片结果（音频/原文/译文/时长），
+  批量字幕制作不落库；
 - 视频剪辑（:mod:`.clip`，自独立实验项目 videocut 迁入）：SDL2 播放引擎 +
   时间轴/声波图/切片/撤销 + 双语字幕制作（逐切片 ASR+翻译）+ 导出；
   配置走宿主 config.json，制作字幕期间经宿主互斥槽阻塞其余 API 请求。

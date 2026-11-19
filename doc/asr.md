@@ -1,17 +1,17 @@
 # 语音识别（非实时 / 实时）
 
-对应源码：`src/renpy_overlay/video/asr.py`（非实时客户端）、`asr_rt.py`（实时客户端与开关控制器）、`asr_store.py`（asr.db）、`asr_history_window.py`（历史窗口）、`av_media.py`（音轨截取）、`stream/text_logic.py`（实时上屏纯函数）、`stream/video_flow.py`（宿主接线）。测试：`test_video_asr.py`、`test_video_asr_rt.py`、`test_video_asr_store.py`、`test_video_asr_history.py`、`test_video_av_media.py`、`test_stream_window.py`（text_logic 部分）。
+对应源码：`src/renpy_overlay/video/asr.py`（非实时客户端）、`asr_rt.py`（实时客户端与开关控制器）、`asr_store.py`（asr.db）、`asr_history_window.py`（历史窗口）、`av_media.py`（音轨截取）、`clip/clip_asr.py`（剪辑单片识别任务）、`stream/text_logic.py`（实时上屏纯函数）、`stream/video_flow.py`（宿主接线）。测试：`test_video_asr.py`、`test_video_asr_rt.py`、`test_video_asr_store.py`、`test_video_asr_history.py`、`test_video_av_media.py`、`test_clip_asr.py`、`test_stream_window.py`（text_logic 部分）。
 
 ## 1. 非实时链路（asr.py）
 
-OpenAI 兼容 `chat/completions` + `input_audio`（**qwen-omni 等全模态 chat 模型形态**，而非独立 `/audio/transcriptions` 端点）。主要使用场景：视频剪辑「制作字幕」（逐切片转写 + 翻译，见 [video.md](video.md)）。
+OpenAI 兼容 `chat/completions` + `input_audio`（**qwen-omni 等全模态 chat 模型形态**，而非独立 `/audio/transcriptions` 端点）。主要使用场景：视频剪辑「制作字幕」（逐切片转写 + 翻译，见 [video.md](video.md)）与「语音识别」按钮（播放指针所在单片的 ASR + 翻译 + 落库）。
 
 - **三键回退链** `resolve_asr_options`：`api_base_url_asr`/`model_asr`/`api_key_asr` 空值分别回退主链路 `api_base_url`/`model`/`api_key`（与 vision 同构）；**无备选模型自动发现**（留空即直接用主链路模型）；
 - **音频载荷** `audio_content`：wav 字节 → `input_audio` 段，`data` 必须用 **Data URL**（`data:audio/wav;base64,...`）而非纯 base64——DashScope compatible-mode 把 data 当音频 URL 解析，纯 base64 会被判 "The provided URL does not appear to be valid"（HTTP 400 实测）；
 - **专用 ASR 模型形态** `is_dedicated_asr_model`：模型名含 "asr"（不区分大小写，如 qwen3-asr-flash / qwen-audio-3.x-asr-flash）时，只发**单条 user 消息且 content 仅含 input_audio 段**——text 指令段与思考方言字段会被其判 "The dedicated task `asr` does not support this input"（HTTP 400 实测）；通用全模态模型则按标准多模态形态附指令文本（`DEFAULT_INSTRUCTION`："请把这段音频中的语音内容逐字转写为文本……"）与 `temperature: 0`；
 - **提示词固定**：转写指令为模块常量 `DEFAULT_INSTRUCTION`，**无配置键**（转写不锁定目标语言；专用 ASR 模型根本不发文本段）；可配置的是 ASR 三键（链路/模型/密钥）；
 - 音频来源：`av_media.extract_wav` 截取视频音轨为 **16k 单声道 s16le** wav（约 32KB/s，见 [video.md](video.md) §4）；
-- 成功结果写入 asr.db（字幕制作场景**不落库**——落库的是"语音识别历史"功能的独立识别条目）。
+- 成功结果写入 asr.db（字幕制作场景**不落库**——落库的是剪辑窗口「语音识别」按钮的单片识别条目，见 [video.md](video.md) §4）。
 
 ## 2. asr.db（asr_store.py）
 
@@ -20,22 +20,31 @@ CREATE TABLE IF NOT EXISTS asr (
     asr_id INTEGER PRIMARY KEY AUTOINCREMENT,
     audio BLOB NOT NULL,    -- 截取的 wav 音频片段（16k 单声道）
     text TEXT NOT NULL,     -- 语音识别文本
-    duration INTEGER NOT NULL  -- 音频时长（秒）
+    duration INTEGER NOT NULL,  -- 音频时长（秒）
+    translation TEXT NOT NULL DEFAULT ''  -- 译文（旧库升级后旧记录为空串）
 )
 ```
 
-- `entries()` 不拉取 audio blob（列表只需时长与文本，大字段按需经 `audio(asr_id)` 单条读取，避免全表搬运）；
+- **旧库兼容**：`CREATE TABLE IF NOT EXISTS` 不会补列；`open_store` 经
+  `PRAGMA table_info(asr)` 探测 `translation` 缺失时执行
+  `ALTER TABLE asr ADD COLUMN translation TEXT NOT NULL DEFAULT ''`，旧记录
+  译文留空串，旧库不会导致打开失败或整体降级；
+- `insert(audio, text, duration, translation="")`：译文可为空串；仍保持
+  “空音频/空文本拒绝、运行时写失败短路降级”；
+- `entries()` 不拉取 audio blob（列表只需时长/文本/译文，大字段按需经
+  `audio(asr_id)` 单条读取，避免全表搬运），返回
+  `(asr_id, duration, text, translation)`；
 - 降级 / 主线程约束同全局口径；**实时识别结果从不调用本 store**（落库规避在宿主侧实现，见 §4）。
 
 ## 3. 语音识别历史窗口（asr_history_window.py）
 
 自上而下：
 
-1. **查找行**：输入框与上一个/下一个/删除按钮；部分文字匹配、不区分大小写（时长与语音文本两列参与）并整行高亮，回车即向下查找；
+1. **查找行**：输入框与上一个/下一个/删除/导出/全部导出按钮；部分文字匹配、不区分大小写（时长、语音文本与译文三列参与）并整行高亮，回车即向下查找；
 2. **音量控制条**：拖拽/滚轮调节，所有播放条目共用同一音量，每次打开重置为**静音 0**；
-3. **三列表格**：第一列播放/停止按钮（**同时只播一条**，切换先停前一条）；第二列音频时长（播放中每秒倒计时剩余时长，停止或播完恢复）；第三列语音文本。
+3. **四列表格**：第一列播放/停止按钮（**同时只播一条**，切换先停前一条）；第二列音频时长（播放中每秒倒计时剩余时长，停止或播完恢复）；第三列语音文本；第四列译文。
 
-支持逐条删除（同步删库、原位回选）、选中条目 Ctrl+C 直接复制语音文本。
+支持逐条删除（同步删库、原位回选）、选中条目 Ctrl+C 直接复制语音文本（不复制时长/译文/音频）。**导出**：把选中/全部记录的音频原始字节写入与 asr.db 同级的 `renpy_overlay_cache/asr/`（文件名 `<asr_id>.<ext>`，按 BLOB 魔数定扩展名，本库为 `.wav`，不转码不重编码）；重名一律跳过绝不覆盖，前台静默仅记日志；全部导出分片执行（每轮让出事件循环）且进行中禁用按钮防重入，完成汇总成功/跳过/失败计数。
 
 ## 4. 实时链路（asr_rt.py）
 

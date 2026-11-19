@@ -18,7 +18,7 @@
 | [screenshot.md](screenshot.md) | 截图窗口、视觉识别、快捷键模式、锁鼠标、遥控截图与自动化 | 截图翻译与视觉识别 | `screenshot/`、`stream/screenshot_flow.py` |
 | [ai-chat.md](ai-chat.md) | AI 对话窗口、OCR 链路、成对落库与历史窗口 | AI 对话 | `screenshot/chat_window.py`、`chat_store.py`、`chat_history_window.py` |
 | [song-recognition.md](song-recognition.md) | 系统音频三重回退录制、Shazam 识别、识曲落库与历史 | 听歌识曲 | `song_recognition/`、`stream/song_flow.py` |
-| [asr.md](asr.md) | 非实时转写（字幕制作）与 DashScope 实时流式识别 | 语音识别 | `video/asr.py`、`asr_rt.py`、`asr_store.py`、`asr_history_window.py`、`stream/text_logic.py` |
+| [asr.md](asr.md) | 非实时转写（字幕制作/剪辑单片识别落库）、历史译文列与音频导出、DashScope 实时流式识别 | 语音识别 | `video/asr.py`、`asr_rt.py`、`asr_store.py`、`asr_history_window.py`、`clip/clip_asr.py`、`stream/text_logic.py` |
 | [video.md](video.md) | gdigrab 双流录制与合并、SDL2 播放引擎、剪辑模型与导出 | 视频录制与剪辑 | `video/`（recorder、av_media、clip/） |
 | [history-and-storage.md](history-and-storage.md) | 5 个 SQLite 库的表结构汇总、公共降级模式、各历史窗口交互 | 历史记录与数据库 | 各 `*_store.py`、各 `*history_window.py` |
 | [config.md](config.md) | config.json 全键表（默认/下限/回退）、合并写盘、双栏设置与热重载 | 配置系统 | `config.py`、`settings_window.py`、`stream/host_core.py` |
