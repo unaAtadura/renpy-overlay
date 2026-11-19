@@ -657,8 +657,13 @@ class ScreenshotFlowMixin:
         （有效译文 + 未中止 + 无异常）写 screenshot.db，与手动截图翻译同
         一落库规则（先上屏后入库；落库失败只记日志，不影响上屏与回执）。
 
+        共用互斥槽 ``_translating`` 的释放与回执路由无关：只按世代号判定
+        （当前世代的成功/失败/中止回执都必须释放；过期结果可能已被新一轮
+        请求接管，绝不能误释放）。单瞄准器路径曾漏此复位，导致首轮成功后
+        宿主 ``is_busy`` 恒为真、自动化永久停在 ``change_hold``。
+
         多瞄准器批量轮（消息携带 region_index）：显示由控制器 wave 编排，
-        宿主仅按区域落库并带 region_index 回执；单瞄准器消息走原路径零变化。
+        宿主仅按区域落库并带 region_index 回执。
         """
         seq = item.get("seq")
         current = seq == self._translation_seq
@@ -666,10 +671,11 @@ class ScreenshotFlowMixin:
         aborted = bool(item.get("aborted"))
         text = str(item.get("text") or "").strip()
         record_id: int | None = None  # 成功落库的记录 id（持久化缓存溯源用）
+        if current:
+            # 当前世代回执持有互斥槽：成功/失败/中止一律释放（单/多瞄准器同规则）
+            self._translating = False
         if region_index is not None:
-            if current:
-                self._translating = False
-            elif not aborted:
+            if not current and not aborted:
                 logger.info(
                     "自动化批量区域结果已过期（seq=%s，当前=%s），仅回传控制器",
                     seq,

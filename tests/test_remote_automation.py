@@ -636,6 +636,25 @@ def test_failed_result_not_cached_and_in_flight_cleared():
     assert len(h.submitted) == 2
 
 
+def test_abort_receipt_clears_in_flight_so_busy_tick_holds_change():
+    """中止回执（text=None）清除在途：之后的宿主忙碌仍能保持变化状态。
+
+    在途残留在忙碌分支会被误判为「本控制器自己的请求」，跳过
+    ``pending_change`` 置位，失效一次画面变化。
+    """
+    h = _Harness()
+    h.controller.toggle_automation()
+    h.controller.on_trigger_clicked(_StubWindow("w"))
+    h.controller.on_translation_result(h.submitted[0][1], None)  # 中止回执
+    h.busy = True  # 外部忙碌（非本控制器在途）
+    h.image = _gradient_image(offset=40)
+    h.tick()
+    assert h.controller._pending_change is True  # 变化状态被保持
+    h.busy = False
+    h.tick()  # 恢复分支：提交第二轮
+    assert len(h.submitted) == 2
+
+
 # ---- B 装填变化：停止 / 目标失效 / 提示框压制 ----------------------------------------
 
 
@@ -800,12 +819,18 @@ class _StubAutomation:
     def __init__(self) -> None:
         self.results: list[tuple[object, str | None]] = []
         self.screenshot_ids: list[int | None] = []
+        self.region_indices: list[int | None] = []
 
     def on_translation_result(
-        self, signature: object, text: str | None, screenshot_id: int | None = None
+        self,
+        signature: object,
+        text: str | None,
+        screenshot_id: int | None = None,
+        region_index: int | None = None,
     ) -> None:
         self.results.append((signature, text))
         self.screenshot_ids.append(screenshot_id)
+        self.region_indices.append(region_index)
 
 
 class _AutoHost(ScreenshotFlowMixin):
@@ -964,6 +989,88 @@ def test_auto_stale_seq_writes_nothing():
     assert host.displayed == []
     assert host._translating is True  # 过期结果不复位他人占用的互斥槽
     assert host._remote_automation.results == [(_AUTO_SIG, "自动化译文")]
+
+
+def test_auto_success_receipt_releases_host_busy_and_next_change_resubmits():
+    """回归（fix/remote-automation-blocked）：首轮成功回执必须释放宿主互斥槽。
+
+    日志实证：单瞄准器收尾只上屏/落库/回传控制器，漏复位 ``_translating``，
+    自动化此后每 tick ``busy=1 change_hold=1``（seq=9..107），画面持续变化
+    也再无 ``api=submitted``。本用例用宿主真实互斥函数接线控制器：修复后
+    回执即恢复空闲，下一次画面变化能提交第二轮。
+    """
+    host = _AutoHost(_StubStore())
+    frames = {"image": _gradient_image()}
+    submitted: list[tuple[object, int]] = []
+    timer = _StubTimer()
+
+    def _make_timer(interval_ms: int, on_tick) -> _StubTimer:
+        timer.on_tick = on_tick
+        return timer
+
+    def _submit(window, image, signature) -> bool:
+        # 与真实宿主同语义：互斥槽被占则拒绝；受理则占用 _translating
+        if host._is_translation_busy():
+            return False
+        host._translating = True
+        host._translation_seq += 1
+        submitted.append((signature, host._translation_seq))
+        return True
+
+    controller = RemoteAutomationController(
+        interval=0.5,
+        cache_size=3,
+        has_windows=lambda: True,
+        is_busy=host._is_translation_busy,
+        display=host._display_remote_auto_text,
+        submit=_submit,
+        notify=host._update_title,
+        suppress_frame=lambda window, suppressed: None,
+        get_windows_hidden=lambda: False,
+        set_windows_hidden=lambda value: None,
+        bbox_provider=lambda window: (0, 0, 100, 100),
+        capture_fn=lambda bbox: frames["image"],
+        timer_factory=_make_timer,
+    )
+    host._remote_automation = controller  # 回执经宿主收尾链回到控制器
+
+    controller.toggle_automation()
+    controller.on_trigger_clicked(_StubWindow("w"))
+    assert len(submitted) == 1
+    assert host._translating is True  # 首轮受理后互斥槽被本请求占用
+
+    signature, seq = submitted[0]
+    host._handle_remote_auto_done(_done_item(seq=seq, signature=signature))
+    assert host._translating is False  # 修复前恒为 True → is_busy 永久为真
+    assert host._is_translation_busy() is False
+    assert host.displayed == ["自动化译文\n"]
+    assert controller._in_flight is False  # 控制器在途标记同步清除
+
+    frames["image"] = _gradient_image(offset=40)  # 游戏流程继续：画面变化
+    timer.on_tick()
+    assert len(submitted) == 2  # 能继续提交第二轮（而非 change_hold）
+    assert submitted[1][0] == exact_signature(frames["image"])
+
+
+def test_auto_failure_and_abort_receipts_release_host_busy():
+    """失败（空文本）与中止（text=None）回执同样释放宿主互斥槽。"""
+    for overrides in ({"text": "", "error": "空译文"}, {"aborted": True, "text": None}):
+        host = _AutoHost(_StubStore())
+        host._translating = True  # 本世代请求占用互斥槽
+        host._handle_remote_auto_done(_done_item(**overrides))
+        assert host._translating is False
+        assert host._is_translation_busy() is False
+        assert host._remote_automation.results == [(_AUTO_SIG, None)]
+
+
+def test_auto_multi_region_receipt_releases_host_busy():
+    """多瞄准器分流：区域回执同样按世代号释放互斥槽（单/多共用同一判定）。"""
+    host = _AutoHost(_StubStore())
+    host._translating = True
+    host._handle_remote_auto_done(_done_item(region_index=1))
+    assert host._translating is False
+    assert host._remote_automation.region_indices == [1]  # 区域路由信息保留
+    assert host.displayed == []  # 显示由控制器 wave 编排
 
 
 def test_auto_submit_rejected_when_busy_writes_nothing():
@@ -1362,6 +1469,17 @@ def test_stop_cycle_clears_settle_state():
     assert controller._settle_pending is False
     assert controller._settle_candidate is None
     assert controller._settle_count == 0
+
+
+def test_stop_cycle_clears_stale_in_flight_marker():
+    """停止周期即放弃在途跟踪（快捷键退出再进入等跨会话不残留标记）。"""
+    h = _Harness()
+    h.controller.toggle_automation()
+    h.controller.on_trigger_clicked(_StubWindow("w"))
+    assert h.controller._in_flight is True  # 首轮在途（尚未回执）
+    h.controller.on_hotkey_mode_changed(False)  # 快捷键退出 → _stop_cycle
+    assert h.controller._in_flight is False
+    assert h.controller._pending_region is None
 
 
 def test_settle_callback_notified_on_enter_and_exit():

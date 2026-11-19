@@ -1404,10 +1404,16 @@ class RemoteAutomationController:
     def _stop_cycle(self) -> None:
         """停止周期截图（回到等待点击态）：清变化状态、稳定观察与基准签名。
 
-        多瞄准器批量轮随同一入口复位（roster/wave/聚合 settle 提示清除）。
+        在途标记随停止一并放弃（本控制器不再跟踪该请求；迟到回执经
+        :meth:`on_translation_result` 清一个已为假的标记，无副作用）——
+        否则快捷键模式退出再进入等跨会话场景会残留「本控制器在途」，
+        使忙碌分支误跳过变化保持。多瞄准器批量轮随同一入口复位
+        （roster/wave/聚合 settle 提示清除）。
         """
         self._running = False
         self._pending_change = False
+        self._in_flight = False
+        self._pending_region = None
         self._clear_settle()
         self._baseline = None
         self._stop_multi()

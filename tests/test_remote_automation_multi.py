@@ -138,6 +138,22 @@ def test_multi_first_round_serial_submit_and_chained_continuation():
     assert harness.notified == ["翻译完成"]
 
 
+def test_multi_failed_receipt_clears_in_flight_and_continues_chain():
+    """失败/中止回执（text=None）：清在途、不污染缓存，回执续投照常。"""
+    harness = _MultiHarness()
+    w1, w2 = _two_targets()
+    harness.images = {"w1": _img(10), "w2": _img(200)}
+    harness.start_multi_round([w1, w2])
+    aimer1 = harness.controller._aimers[0]
+    assert aimer1.in_flight is True
+    harness.controller.on_translation_result(exact_signature(_img(10)), None, region_index=0)
+    assert aimer1.in_flight is False  # 失败回执同样清在途
+    assert aimer1.pending_region is None
+    assert [w for w, _ in harness.submitted] == [w1, w2]  # 严格串行续投下一个
+    assert harness.display_batches == []  # 失败不上屏
+    assert len(harness.controller._cache) == 0  # 失败不污染缓存
+
+
 def test_multi_first_round_cache_hit_displays_without_api():
     """首轮缓存优先：命中区域直接入 wave 显示、不占在途槽；未命中区域提交。"""
     harness = _MultiHarness()
