@@ -70,6 +70,10 @@ def test_missing_file_creates_defaults(tmp_path):
         "hotkey_window_6": "6",
         "hotkey_window_7": "7",
         "hotkey_window_8": "8",
+        "hotkey_window_9": "",
+        "hotkey_window_10": "",
+        "hotkey_window_11": "",
+        "hotkey_window_12": "",
         "hotkey_mouse_escape": "alt+o",
         "remote_screenshot_enable": True,
         "remote_screenshot_hide": True,
@@ -154,6 +158,10 @@ def test_default_file_key_order_matches_target(tmp_path):
         "hotkey_window_6",
         "hotkey_window_7",
         "hotkey_window_8",
+        "hotkey_window_9",
+        "hotkey_window_10",
+        "hotkey_window_11",
+        "hotkey_window_12",
         "hotkey_mouse_escape",
         "remote_screenshot_enable",
         "remote_screenshot_hide",
@@ -622,7 +630,8 @@ def test_hotkey_defaults_loaded(tmp_path):
     target = tmp_path / "config.json"
     loaded = config.load_config(target)
     assert loaded.hotkey_main == "alt+t"
-    assert loaded.hotkey_windows == tuple(str(i) for i in range(1, 9))
+    # 1-8 默认数字；9-12 默认空串（未绑定，新增槽位）
+    assert loaded.hotkey_windows == tuple(str(i) for i in range(1, 9)) + ("",) * 4
 
 
 def test_hotkey_values_loaded(tmp_path):
@@ -651,6 +660,41 @@ def test_hotkey_invalid_type_falls_back(tmp_path):
     loaded = config.load_config(target)
     assert loaded.hotkey_main == "alt+t"
     assert loaded.hotkey_windows[2] == "3"
+
+
+def test_hotkey_window_empty_means_unbound(tmp_path, caplog):
+    """窗口键允许空串（未绑定）：1-12 任一窗口置空 = 空值，不报警不报错。"""
+    target = tmp_path / "config.json"
+    target.write_text(
+        json.dumps({"hotkey_window_1": "", "hotkey_window_9": "  "}), encoding="utf-8"
+    )
+    loaded = config.load_config(target)
+    assert loaded.hotkey_windows[0] == ""  # 第 1 个窗口置空 → 未绑定
+    assert loaded.hotkey_windows[8] == ""  # 第 9 个窗口空白 → 未绑定
+    assert "hotkey_window_1" not in caplog.text  # 空值不产生回退警告
+    assert "hotkey_window_9" not in caplog.text
+
+
+def test_hotkey_window_invalid_nonempty_falls_back_with_warning(tmp_path, caplog):
+    """窗口键非空但无法解析：沿用既有策略回退该槽默认值并记 WARNING。"""
+    target = tmp_path / "config.json"
+    target.write_text(
+        json.dumps({"hotkey_window_1": "foo", "hotkey_window_9": "bar"}),
+        encoding="utf-8",
+    )
+    loaded = config.load_config(target)
+    assert loaded.hotkey_windows[0] == "1"  # 回退该槽默认值
+    assert loaded.hotkey_windows[8] == ""  # 9-12 的默认值为空（未绑定）
+    assert "hotkey_window_1" in caplog.text and "hotkey_window_9" in caplog.text
+
+
+def test_hotkey_main_rejects_empty(tmp_path):
+    """非窗口键（主开关/逃脱键）不允许空值：仍回退默认（语义上必须可用）。"""
+    target = tmp_path / "config.json"
+    target.write_text(json.dumps({"hotkey_main": "", "hotkey_mouse_escape": ""}), encoding="utf-8")
+    loaded = config.load_config(target)
+    assert loaded.hotkey_main == "alt+t"
+    assert loaded.hotkey_mouse_escape == "alt+o"
 
 
 def test_hotkey_mouse_escape_loaded(tmp_path):

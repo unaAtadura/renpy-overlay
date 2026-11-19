@@ -34,14 +34,18 @@ JSON 非法、字段类型不对时逐项回退默认值并记录日志（不回
       "screenshot_compress_percent": 10,  # 截图翻译发送 API 前的等比压缩百分比（像素面积比）
       "recording_duration": 8,            # 听歌识曲录制系统音频的时长（秒）
       "hotkey_main": "alt+t",             # 快捷键模式主开关键（全局热键，Alt+T；不含 Ctrl 以规避 Ren'Py 持续快进）
-      "hotkey_window_1": "1",             # 红色截图窗口的全局热键
-      "hotkey_window_2": "2",             # 橙色截图窗口的全局热键
-      "hotkey_window_3": "3",             # 黄色截图窗口的全局热键
-      "hotkey_window_4": "4",             # 绿色截图窗口的全局热键
-      "hotkey_window_5": "5",             # 青色截图窗口的全局热键
-      "hotkey_window_6": "6",             # 蓝色截图窗口的全局热键
-      "hotkey_window_7": "7",             # 紫色截图窗口的全局热键
-      "hotkey_window_8": "8",             # 黑色截图窗口的全局热键
+      "hotkey_window_1": "1",             # 红截图窗口的全局热键
+      "hotkey_window_2": "2",             # 红橙截图窗口的全局热键
+      "hotkey_window_3": "3",             # 橙截图窗口的全局热键
+      "hotkey_window_4": "4",             # 橙黄截图窗口的全局热键
+      "hotkey_window_5": "5",             # 黄截图窗口的全局热键
+      "hotkey_window_6": "6",             # 黄绿截图窗口的全局热键
+      "hotkey_window_7": "7",             # 绿截图窗口的全局热键
+      "hotkey_window_8": "8",             # 蓝绿截图窗口的全局热键
+      "hotkey_window_9": "",              # 蓝截图窗口的全局热键（默认未绑定）
+      "hotkey_window_10": "",             # 蓝紫截图窗口的全局热键（默认未绑定）
+      "hotkey_window_11": "",             # 紫截图窗口的全局热键（默认未绑定）
+      "hotkey_window_12": "",             # 紫红截图窗口的全局热键（默认未绑定）
       "hotkey_mouse_escape": "alt+o",     # 锁鼠标区域的逃脱快捷键（全局热键，Alt+O；不含 Ctrl 以规避 Ren'Py 持续快进）
       "api_base_url_vision": "",          # 视觉链路独立 API 基址；空 = 跟随主链路 api_base_url
       "model_vision": "",                 # 视觉（识图）模型；空 = 自动向 /v1/models 发现（需 vision 能力）
@@ -174,7 +178,9 @@ MIN_SUBTITLE_MAX_LINE_CHARS = 4
 MAX_SUBTITLE_MAX_LINE_CHARS = 200
 #: 听歌识曲录制系统音频的时长（秒）：参考项目验证值
 DEFAULT_RECORDING_DURATION = 8
-#: 快捷键模式：主开关键默认 Alt+T（不含 Ctrl 以规避 Ren'Py 持续快进），窗口键默认数字 1-8（红橙黄绿青蓝紫黑）
+#: 快捷键模式：主开关键默认 Alt+T（不含 Ctrl 以规避 Ren'Py 持续快进），
+#: 窗口键 1-8 默认数字（对应前八色：红/红橙/橙/橙黄/黄/黄绿/绿/蓝绿），
+#: 9-12 默认空串（未绑定；空值在配置校验与热键注册阶段均安全跳过）
 DEFAULT_HOTKEY_MAIN = "alt+t"
 DEFAULT_HOTKEY_WINDOWS = DEFAULT_WINDOW_HOTKEYS
 #: 锁鼠标区域：逃脱快捷键默认 Alt+O（功能开启期间全程注册的保底退出，同理不含 Ctrl）
@@ -343,7 +349,7 @@ class AppConfig:
     subtitle_max_line_chars: int = DEFAULT_SUBTITLE_MAX_LINE_CHARS
     # 听歌识曲
     recording_duration: int = DEFAULT_RECORDING_DURATION
-    # 截图翻译快捷键模式（主开关 + 8 个窗口键，均为全局热键）
+    # 截图翻译快捷键模式（主开关 + 12 个窗口键，均为全局热键；9-12 默认未绑定）
     hotkey_main: str = DEFAULT_HOTKEY_MAIN
     hotkey_windows: tuple[str, ...] = DEFAULT_HOTKEY_WINDOWS
     # 锁鼠标区域（逃脱快捷键：功能开启期间全程注册的保底退出方式）
@@ -745,9 +751,16 @@ def _read_interval(raw: dict) -> float:
     return float(value)
 
 
-def _read_hotkey(raw: dict, key: str, default: str) -> str:
-    """快捷键字段校验：类型不对或格式解析失败 → 回退默认值。"""
+def _read_hotkey(raw: dict, key: str, default: str, allow_empty: bool = False) -> str:
+    """快捷键字段校验：类型不对或（不允许空时）格式解析失败 → 回退默认值。
+
+    ``allow_empty=True``（窗口键）时空串/空白 = 未绑定，原样返回空串且
+    不报警；非空但无法解析的串仍沿用既有策略（回退默认值 + WARNING）。
+    主开关键与锁鼠标逃脱键不允许空值（语义上必须可用）。
+    """
     value = _read_str(raw, key, default)
+    if allow_empty and not value.strip():
+        return ""
     if parse_hotkey(value) is None:
         logger.warning("%s 不是合法快捷键（%r），回退默认值 %r", key, value, default)
         return default
@@ -755,9 +768,9 @@ def _read_hotkey(raw: dict, key: str, default: str) -> str:
 
 
 def _read_hotkeys(raw: dict) -> tuple[str, ...]:
-    """窗口快捷键组（1-8 依次对应红橙黄绿青蓝紫黑）：逐项校验回退。"""
+    """窗口快捷键组（1-12 依次对应 12 色）：逐项校验回退；空值 = 未绑定。"""
     return tuple(
-        _read_hotkey(raw, f"hotkey_window_{index}", default)
+        _read_hotkey(raw, f"hotkey_window_{index}", default, allow_empty=True)
         for index, default in enumerate(DEFAULT_HOTKEY_WINDOWS, start=1)
     )
 

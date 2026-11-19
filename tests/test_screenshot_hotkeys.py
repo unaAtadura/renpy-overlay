@@ -120,12 +120,14 @@ class _StubController:
         return list(self.locked)
 
 
-def _make_mode(locked=(), main_hotkey: str | None = None):
+def _make_mode(locked=(), main_hotkey: str | None = None, window_hotkeys=None):
     """构造 (mode, controller, notices, triggered) 四元组（默认快捷键）。"""
     controller = _StubController(locked)
     notices: list[str] = []
     triggered: list = []
     kwargs = {} if main_hotkey is None else {"main_hotkey": main_hotkey}
+    if window_hotkeys is not None:
+        kwargs["window_hotkeys"] = window_hotkeys
     mode = HotkeyMode(
         controller,
         notices.append,
@@ -161,7 +163,9 @@ def test_enable_mode_locks_layout_and_registers_all_hotkeys(registered_ids):
     mode, controller, notices, _triggered = _make_mode()
     mode.set_enabled(True)
     assert controller.lock_calls == 1  # 联动控制模块锁定截图布局
-    assert registered_ids == [hotkey_id(slot) for slot in range(9)]  # 主开关 + 8 窗口键
+    # 主开关 + 1-8 窗口键（9-12 默认空串=未绑定，安全跳过不注册）
+    assert registered_ids == [hotkey_id(slot) for slot in range(9)]
+    assert hotkey_id(9) not in registered_ids and hotkey_id(12) not in registered_ids
     # 默认主开关键 ctrl+alt+p 含 Ctrl：追加 Ren'Py 快进冲突提示
     assert notices == [MSG_MODE_ON, MSG_CTRL_HINT]
     assert mode.enabled is True
@@ -272,7 +276,7 @@ def test_register_failure_degrades_gracefully(monkeypatch):
 
 
 def test_register_partial_failure_notifies_once(monkeypatch):
-    # 仅主开关注册成功（8 个窗口键全被占用）：仍然只提示一次
+    # 仅主开关注册成功（默认 8 个已绑定窗口键全被占用，9-12 未绑定不参与）：仍然只提示一次
     monkeypatch.setattr(
         win32api, "register_hotkey", lambda key_id, _mod, _vk: key_id == hotkey_id(0)
     )
@@ -298,9 +302,44 @@ def test_dispatch_ignored_when_disabled(registered_ids):
 
 
 def test_window_hotkeys_wrong_count_raises():
-    with pytest.raises(ValueError, match="8"):
+    with pytest.raises(ValueError, match="12"):
         HotkeyMode(_StubController(), lambda _t: None, lambda _w: None, window_hotkeys=("1",))
-    assert len(DEFAULT_WINDOW_HOTKEYS) == 8
+    assert len(DEFAULT_WINDOW_HOTKEYS) == 12
+    assert DEFAULT_WINDOW_HOTKEYS == tuple(str(i) for i in range(1, 9)) + ("",) * 4
+
+
+def test_empty_window_hotkeys_skipped_without_warning(registered_ids, caplog):
+    """空值窗口键（未绑定）注册阶段安全跳过：不注册、不警告、不报失败。"""
+    import logging
+
+    caplog.set_level(logging.WARNING)
+    mode, _controller, notices, _triggered = _make_mode()
+    mode.set_enabled(True)
+    # 9-12 槽位无注册 id；也无解析失败警告与注册失败提示
+    assert [hotkey_id(slot) for slot in range(9, 13)] == [
+        key_id for key_id in (hotkey_id(9), hotkey_id(10), hotkey_id(11), hotkey_id(12))
+    ]
+    assert all(hotkey_id(slot) not in registered_ids for slot in range(9, 13))
+    assert "解析失败" not in caplog.text
+    assert MSG_HOTKEY_REGISTER_FAILED not in notices
+
+
+def test_custom_9_to_12_hotkeys_register(registered_ids):
+    """9-12 槽位可绑定自定义快捷键：注册支持 12 槽位（不再按 8 校验）。"""
+    hotkeys = tuple(str(i) for i in range(1, 9)) + ("f9", "f10", "f11", "f12")
+    mode, _controller, _notices, _triggered = _make_mode(window_hotkeys=hotkeys)
+    mode.set_enabled(True)
+    assert registered_ids == [hotkey_id(slot) for slot in range(13)]  # 主开关 + 12 窗口键
+
+
+def test_unbound_slot_never_registered_so_no_trigger(registered_ids):
+    """未绑定槽位（空串）不会注册热键——即使窗口已锁定也不可快捷键触发。"""
+    purple = _StubWindow(FRAME_COLORS[11])  # 第 12 色（紫红）窗口
+    mode, _controller, _notices, triggered = _make_mode([purple])
+    mode.set_enabled(True)
+    mode._dispatch(hotkey_id(0))  # 主开关开
+    assert hotkey_id(12) not in registered_ids  # 未注册（无法物理触发）
+    assert triggered == []
 
 
 # ---- 修饰键 key-up 补发（RegisterHotKey 触发后吞 key-up 的根因修复） ------------

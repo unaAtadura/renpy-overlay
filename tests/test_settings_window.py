@@ -191,11 +191,14 @@ def test_prebuild_section_has_concurrency_and_scan_keys():
 
 
 def test_hotkey_window_keys_are_individual_specs():
-    """8 个窗口热键是 8 个独立键（各自读写 config.json 对应键）。"""
+    """12 个窗口热键是 12 个独立键（各自读写 config.json 对应键）。"""
     keys = {spec.key for spec in specs_for_section("截图翻译与快捷键")}
-    assert {f"hotkey_window_{i}" for i in range(1, 9)} <= keys
+    assert {f"hotkey_window_{i}" for i in range(1, 13)} <= keys
     window_4 = spec_by_key("hotkey_window_4")
     assert window_4 is not None and window_4.default == "4"
+    window_9 = spec_by_key("hotkey_window_9")
+    assert window_9 is not None and window_9.default == ""  # 9-12 默认未绑定
+    assert "未绑定" in window_9.note  # 说明留空语义
 
 
 # ------------------------------------------------------------------ 值转换

@@ -1,13 +1,14 @@
-"""截图翻译快捷键模式：全局热键（主开关 + 8 个窗口键）与状态机。
+"""截图翻译快捷键模式：全局热键（主开关 + 12 个窗口键）与状态机。
 
 需求（future_截图翻译功能补充_快捷键）：快捷菜单切换「快捷键模式」，
 开启时联动控制模块 ``lock_layout``（整体隐藏全部截图窗口并屏蔽创建/销毁
 入口，从根本上不阻挡鼠标与屏幕交互），并经 ``locked_windows`` 记录当下
 双击锁定的窗口（只有这些窗口能响应窗口快捷键，触发翻译时按窗口现取的
 几何坐标截图）；关闭时 ``unlock_layout`` 还原显示。模式开启后才可使用全局热键：主开关（默认
-Ctrl+Alt+P，默认关闭）+ 数字 1-8（对应红橙黄绿青蓝紫黑八色窗口）。主开关
-关闭时窗口键仅提示主开关状态；主开关开启后命中已记录窗口等同该窗口锁定态
-左键——直接走宿主的截图翻译入口（含既有提示规则）。
+Ctrl+Alt+P，默认关闭）+ 窗口键 1-12（默认仅 1-8 绑定数字，对应前八色
+窗口；9-12 默认空串 = 未绑定，不注册也不可触发）。主开关关闭时窗口键
+仅提示主开关状态；主开关开启后命中已记录窗口等同该窗口锁定态左键——
+直接走宿主的截图翻译入口（含既有提示规则）。
 
 与控制模块的边界（互不影响）：本模块经构造注入 controller（鸭子类型，仅需
 ``lock_layout`` / ``unlock_layout`` / ``locked_windows`` 三组接口）与宿主
@@ -48,15 +49,19 @@ MSG_CTRL_HINT = "提示：主开关键含 Ctrl，Ren'Py 内触发后将持续快
 # ---- 默认快捷键 ---------------------------------------------------------------
 
 DEFAULT_MAIN_HOTKEY = "ctrl+alt+p"
-#: 数字 1-8 依次对应 FRAME_COLORS（红橙黄绿青蓝紫黑）
-DEFAULT_WINDOW_HOTKEYS: tuple[str, ...] = tuple(str(i) for i in range(1, 9))
+#: 窗口键默认值：数字 1-8 依次对应 FRAME_COLORS 前八色；第 9-12 个默认空串
+#: （未绑定：注册阶段安全跳过、不可触发窗口截图）。长度恒等于
+#: len(FRAME_COLORS)——HotkeyMode 构造按该长度校验。
+DEFAULT_WINDOW_HOTKEYS: tuple[str, ...] = tuple(str(i) for i in range(1, 9)) + ("",) * (
+    len(FRAME_COLORS) - 8
+)
 
-#: 进程内热键 id 基址：槽位 0 = 主开关，1..8 = 窗口键（避开常用小 id 段）
+#: 进程内热键 id 基址：槽位 0 = 主开关，1..12 = 窗口键（避开常用小 id 段）
 HOTKEY_ID_BASE = 0xC000
 
 
 def hotkey_id(slot: int) -> int:
-    """槽位 → 热键 id（0 = 主开关，1..8 = 窗口键）。"""
+    """槽位 → 热键 id（0 = 主开关，1..12 = 窗口键）。"""
     return HOTKEY_ID_BASE + slot
 
 
@@ -354,6 +359,10 @@ class HotkeyMode(QAbstractNativeEventFilter):
         ]
         failed = False
         for key_id, spec in entries:
+            if not spec:
+                # 空串 = 未绑定（需求：窗口键允许留空）：安全跳过，
+                # 不注册、不警告、不计注册失败（避免反复刷日志/误提示）
+                continue
             parsed = parse_hotkey(spec)
             if parsed is None:
                 logger.warning("快捷键 %r 解析失败（热键 id=%#x），跳过注册", spec, key_id)

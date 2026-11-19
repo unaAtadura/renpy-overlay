@@ -399,7 +399,13 @@ _SECTIONS: tuple[tuple[str, tuple[SettingSpec, ...]], ...] = (
                 note="全局热键（如 alt+t）；不含 Ctrl 以规避 Ren'Py 持续快进",
             ),
             *tuple(
-                SettingSpec(f"hotkey_window_{index}", f"截图窗口 {index} 热键", KIND_STR, default)
+                SettingSpec(
+                    f"hotkey_window_{index}",
+                    f"截图窗口 {index} 热键",
+                    KIND_STR,
+                    default,
+                    note="留空 = 未绑定（该窗口无法用快捷键触发）；窗口总数上限 12（与截图窗口池同源）",
+                )
                 for index, default in enumerate(config.DEFAULT_HOTKEY_WINDOWS, start=1)
             ),
             SettingSpec(
