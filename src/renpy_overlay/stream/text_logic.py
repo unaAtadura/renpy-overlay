@@ -2,10 +2,19 @@
 
 全部为纯函数，便于离线测试（见 ``tests/test_stream_window.py``）：
 ``compose_live_text`` 组合实时识别全文，``plan_stream_replace`` 差分
-计算流式替换计划（供 ``BodyWindow.replace_stream`` 使用）。
+计算流式替换计划（供 ``BodyWindow.replace_stream`` 使用）；
+``flatten_region_text`` / ``plan_batch_tokens`` 服务多瞄准器汇总上屏的
+区域文本压平与排版 token 计划（供 ``BodyWindow.feed_segments`` 使用）。
 """
 
 from __future__ import annotations
+
+from collections.abc import Sequence
+
+#: 批量排版 token：单字符为 ``str``；行首色块为 ``("block", color)`` 元组
+#: （color 为截图区域窗口的边框色 QColor，渲染层直接作画刷使用）。
+#: 换行仍用既有 ``"\n"`` 字符 token，不引入第三种类型。
+BlockToken = tuple[str, object]
 
 #: 句末符号（实时语音识别：结尾为这些符号时主动换行；中英文句号/问号/感叹号）
 SENTENCE_END_PUNCTUATION = "。．.？！?!"
@@ -57,3 +66,31 @@ def plan_stream_replace(old_text: str, typed_count: int, new_text: str) -> tuple
         common += 1
     untype = max(0, typed_count - common)
     return untype, new_text[typed_count - untype :]
+
+
+# ---- 多瞄准器汇总上屏：区域文本压平与批量 token 计划 --------------------------
+
+
+def flatten_region_text(text: str) -> str:
+    """区域译文压平（纯函数）：首尾 strip + 内部换行各压平为单个空格。
+
+    多区域汇总上屏要求「不同区域各占新行」：区域内嵌换行会破坏该约定，
+    显示层压平为空格（自然折行仍由正文窗按可用宽度进行）；落盘与缓存
+    仍存原始文本（仅显示层转换，不影响 screenshot.db 与签名缓存内容）。
+    """
+    return text.replace("\r\n", " ").replace("\r", " ").replace("\n", " ").strip()
+
+
+def plan_batch_tokens(segments: Sequence[tuple[object, str]]) -> list[str | BlockToken]:
+    """多区域汇总段落的排版 token 计划（纯函数，离线测试用）。
+
+    ``segments`` 为 ``[(色块颜色, 区域文本), ...]``（按截图区域窗口创建
+    序）；每个区域展开为 ``[("block", color), 字符...]``。块 token 上屏
+    时若当前行非空自动换行（区域各占新行，无需显式 nl token）；区域
+    文本经 :func:`flatten_region_text` 压平，段内不再产生换行。
+    """
+    tokens: list[str | BlockToken] = []
+    for color, text in segments:
+        tokens.append(("block", color))
+        tokens.extend(flatten_region_text(text))
+    return tokens

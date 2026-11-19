@@ -37,8 +37,9 @@ from .scroll_logic import (
     body_scroll_target,
     body_wheel_target,
 )
-from .text_logic import plan_stream_replace
+from .text_logic import flatten_region_text, plan_stream_replace
 from .visual import (
+    BLOCK_SIDE_RATIO,
     BODY_MARGIN,
     MASK_ALPHA,
     MASK_COLOR,
@@ -457,7 +458,10 @@ class BodyWindow(_StreamWindowBase):
         self._line_h = font_px * max(1.0, line_spacing)
 
         self._glyphs: list[_Glyph] = []
-        self._pending: list[str] = []  # 待显示字符队列（打字机节拍逐个弹出）
+        self._pending: list[str | tuple] = []  # 待显示队列（打字机节拍逐个弹出；字符或色块 token）
+        # 行首色块登记（行号 → 颜色）：多瞄准器汇总上屏的「行首色块+文本」
+        # 版式。块不占字形，仅预留「块宽+空格」版式宽度并在绘制时垫在文字之下
+        self._row_blocks: dict[int, QColor] = {}
         self._line = 0  # 当前行号
         self._line_used = 0.0  # 当前行已用宽度
         self._line_empty = True
@@ -499,9 +503,27 @@ class BodyWindow(_StreamWindowBase):
         self.clear()
 
     def feed_text(self, text: str) -> None:
-        """向待显示队列追加流式文本。"""
+        """向待显示队列追加流式文本（纯文本路径；单装填与常规翻译共用）。"""
         self._pending.extend(text)
         self._stream_text += text
+
+    def feed_segments(self, segments) -> None:
+        """按（色块, 文本）段落追加多区域内容（多瞄准器汇总上屏专用）。
+
+        每段以行首色块 token 开头（块 token 上屏时若当前行非空自动换行，
+        区域各占新行）；段落文本经 :func:`flatten_region_text` 压平（内嵌
+        换行→空格，段内不产生换行）。已有内容时 ``_stream_text`` 以换行
+        衔接（自动化 wave 渐进追加语义）；首次上屏前的清屏由调用方
+        ``begin_stream`` 负责。色块不进 ``_stream_text``（「捕获」按钮
+        取纯文本，区域间以换行分隔）。
+        """
+        flats = [flatten_region_text(text) for _color, text in segments]
+        for (color, _text), flat in zip(segments, flats, strict=True):
+            self._pending.append(("block", color))
+            self._pending.extend(flat)
+        if self._stream_text and any(flats):
+            self._stream_text += "\n"
+        self._stream_text += "\n".join(flats)
 
     @property
     def stream_text(self) -> str:
@@ -557,6 +579,7 @@ class BodyWindow(_StreamWindowBase):
     def clear(self) -> None:
         self._glyphs.clear()
         self._pending.clear()
+        self._row_blocks.clear()
         self._line = 0
         self._line_used = 0.0
         self._line_empty = True
@@ -578,8 +601,33 @@ class BodyWindow(_StreamWindowBase):
         for _ in range(step):
             if not pending:
                 break
-            self._append_char(pending.pop(0))
+            self._append_token(pending.pop(0))
         self.update()
+
+    def _append_token(self, token) -> None:
+        """消费一个排版 token：``str`` 为普通字符；元组为行首色块标记。"""
+        if isinstance(token, str):
+            self._append_char(token)
+            return
+        self._append_block(token[1])
+
+    def _append_block(self, color) -> None:
+        """行首色块占位：登记行号→颜色并预留「块宽 + 空格」版式宽度。
+
+        色块只出现在行首（当前行非空先换行，区域各占新行）；块不生成
+        字形，仅经 ``_row_blocks`` 参与绘制与蒙版聚合。``_line_empty``
+        保持 True：行首空格丢弃与折行判定语义与纯文本路径一致。
+        """
+        if not self._line_empty:
+            self._newline()
+        side, gap = self._block_metrics()
+        self._row_blocks[self._line] = color
+        self._line_used = side + gap  # 后续文本从块后空格宽处起排
+
+    def _block_metrics(self) -> tuple[float, float]:
+        """色块边长与文本间隔（由当前字体度量派生；间隔 = 空格 advance）。"""
+        side = max(1.0, round(self.fm.height() * BLOCK_SIDE_RATIO))
+        return side, self.fm.horizontalAdvance(" ")
 
     def _append_char(self, ch: str) -> None:
         if ch == "\n":
@@ -633,6 +681,11 @@ class BodyWindow(_StreamWindowBase):
         # 画在字符之下；打字机过程中只覆盖已出现字符所在的行
         fm = self.fm
         spans = [(glyph.row, glyph.x, glyph.advance) for glyph in self._glyphs]
+        # 行首色块以伪 span 并入聚合：条带覆盖块区（块与文字同享蒙版衬底）
+        if self._row_blocks:
+            side, gap = self._block_metrics()
+            for row in self._row_blocks:
+                spans.append((row, BODY_MARGIN, side + gap))
         if spans:
             mask = QColor(MASK_COLOR)
             mask.setAlpha(MASK_ALPHA)
@@ -640,6 +693,19 @@ class BodyWindow(_StreamWindowBase):
             painter.setBrush(mask)
             for x, y, w, h in body_mask_bands(spans, self._line_h, fm.height()):
                 painter.drawRoundedRect(QRectF(x, y, w, h), MASK_RADIUS, MASK_RADIUS)
+            painter.setBrush(Qt.BrushStyle.NoBrush)
+
+        # 行首色块：圆角方块，垂直在字形盒内居中（画在蒙版之上、文字之下）
+        if self._row_blocks:
+            side, _gap = self._block_metrics()
+            box_h = fm.height()
+            painter.setPen(Qt.PenStyle.NoPen)
+            for row, color in self._row_blocks.items():
+                top = BODY_MARGIN + row * self._line_h + (box_h - side) / 2.0
+                painter.setBrush(color)
+                painter.drawRoundedRect(
+                    QRectF(BODY_MARGIN, top, side, side), MASK_RADIUS, MASK_RADIUS
+                )
             painter.setBrush(Qt.BrushStyle.NoBrush)
 
         # 逐字直绘：轮到显示的那一帧直接以最终位置与颜色呈现——无位移/缩放/

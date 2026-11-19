@@ -25,7 +25,7 @@ from PyQt6.QtGui import QColor, QPainter
 
 from ..bound_window import BOUND_GAP
 from .scroll_logic import body_scroll_target
-from .visual import TITLE_MARGIN_X
+from .visual import BODY_MARGIN, MASK_RADIUS, TITLE_MARGIN_X
 from .windows import BodyWindow, TitleWindow
 
 #: 整窗半透明黑色背景（参考项目 QScrollArea 的 rgba(0,0,0,160)）
@@ -110,6 +110,17 @@ class Style2BodyWindow(BodyWindow):
             self._append_char(ch)
         self.update()
 
+    def feed_segments(self, segments) -> None:
+        """多区域汇总段落整段追加并立即排版上屏（与 feed_text 同口径）。
+
+        继承基类的 token 入队与 ``_stream_text`` 重建后，直接冲刷待显示
+        队列（style=2 无逐字节拍），色块与文本一次性成型。
+        """
+        super().feed_segments(segments)
+        while self._pending:
+            self._append_token(self._pending.pop(0))
+        self.update()
+
     def replace_stream(self, text: str) -> None:
         """整段替换（实时语音识别专用）：差分保留公共前缀后立即重排上屏。
 
@@ -118,7 +129,7 @@ class Style2BodyWindow(BodyWindow):
         """
         super().replace_stream(text)
         while self._pending:
-            self._append_char(self._pending.pop(0))
+            self._append_token(self._pending.pop(0))
         self.update()
 
     # ---- 渲染 -------------------------------------------------------------
@@ -138,6 +149,19 @@ class Style2BodyWindow(BodyWindow):
         )
         self._scroll = self._scroll_target
         painter.translate(0.0, -self._scroll)
+        # 行首色块：圆角方块，垂直在字形盒内居中（无蒙版条带：整窗背景已
+        # 提供对比度，块直接画在背景之上、文字之下）
+        if self._row_blocks:
+            side, _gap = self._block_metrics()
+            box_h = self.fm.height()
+            painter.setPen(Qt.PenStyle.NoPen)
+            for row, color in self._row_blocks.items():
+                top = BODY_MARGIN + row * self._line_h + (box_h - side) / 2.0
+                painter.setBrush(color)
+                painter.drawRoundedRect(
+                    QRectF(BODY_MARGIN, top, side, side), MASK_RADIUS, MASK_RADIUS
+                )
+            painter.setBrush(Qt.BrushStyle.NoBrush)
         # 白色直绘已排版字形（无蒙版条带、无出现动画：字形数据仅作排版结果）
         painter.setFont(self._font)
         painter.setPen(QColor(STYLE2_TEXT_COLOR))
