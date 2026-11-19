@@ -8,17 +8,22 @@
 语音识别历史窗口的读取 / 删除 / 音频读取也全部在 Qt 主线程进行。
 
 表结构（需求给定 .raw_plans/future_视频录制.txt：自增主键 / blob 音频 /
-text 文本 / INTEGER 时长）::
+text 文本 / INTEGER 时长；后续新增 translation 译文）::
 
     CREATE TABLE asr (
         asr_id INTEGER PRIMARY KEY AUTOINCREMENT,
         audio BLOB NOT NULL,    -- 截取的 wav 音频片段（16k 单声道）
         text TEXT NOT NULL,     -- 语音识别文本
-        duration INTEGER NOT NULL  -- 音频时长（秒）
+        duration INTEGER NOT NULL,  -- 音频时长（秒）
+        translation TEXT NOT NULL DEFAULT ''  -- 译文（旧库升级后旧记录为空串）
     );
 
-``entries()`` 不拉取 blob（列表只需时长与文本，音频按需经 :meth:`AsrStore.audio`
-单条读取，避免全表搬运大字段）。
+旧版库（无 translation 列）在打开时经 ``PRAGMA table_info`` 探测并
+``ALTER TABLE ... ADD COLUMN`` 原地补列，旧记录该列留空；补列失败属于
+"库不可写"语义，按既有约定返回 ``None`` 降级，不影响程序其余功能。
+
+``entries()`` 不拉取 blob（列表只需时长、文本与译文，音频按需经
+:meth:`AsrStore.audio` 单条读取，避免全表搬运大字段）。
 """
 
 from __future__ import annotations
@@ -38,9 +43,26 @@ CREATE TABLE IF NOT EXISTS asr (
     asr_id INTEGER PRIMARY KEY AUTOINCREMENT,
     audio BLOB NOT NULL,
     text TEXT NOT NULL,
-    duration INTEGER NOT NULL
+    duration INTEGER NOT NULL,
+    translation TEXT NOT NULL DEFAULT ''
 )
 """
+
+#: 译文列名（旧库迁移探测与 ALTER TABLE 共用）
+TRANSLATION_COLUMN = "translation"
+
+
+def _ensure_translation_column(connection: sqlite3.Connection, db_path: Path) -> None:
+    """旧库兼容：``CREATE TABLE IF NOT EXISTS`` 不会补列，缺失时原地 ALTER。
+
+    旧记录该列取默认值空串；成功后无需再次迁移。任何 sqlite3.Error 由
+    :func:`open_store` 统一收敛为"数据库不可写"降级（返回 None）。
+    """
+    columns = {row[1] for row in connection.execute("PRAGMA table_info(asr)").fetchall()}
+    if TRANSLATION_COLUMN in columns:
+        return
+    connection.execute(f"ALTER TABLE asr ADD COLUMN {TRANSLATION_COLUMN} TEXT NOT NULL DEFAULT ''")
+    logger.info("旧版语音识别数据库已补充 %s 列：%s", TRANSLATION_COLUMN, db_path)
 
 
 class AsrStore:
@@ -55,14 +77,18 @@ class AsrStore:
     def path(self) -> Path:
         return self._db_path
 
-    def insert(self, audio: bytes, text: str, duration: int) -> int | None:
-        """写入一条成功识别结果，返回自增 asr_id；失败返回 None（已降级则直接 None）。"""
+    def insert(self, audio: bytes, text: str, duration: int, translation: str = "") -> int | None:
+        """写入一条成功识别结果（含译文），返回自增 asr_id；失败返回 None。
+
+        译文可为空串（识别成功但翻译失败时仍保留原文记录）；已降级则直接
+        返回 None（既有降级语义不变）。
+        """
         if not audio or not text or self._broken:
             return None
         try:
             cursor = self._conn.execute(
-                "INSERT INTO asr (audio, text, duration) VALUES (?, ?, ?)",
-                (sqlite3.Binary(audio), text, int(duration)),
+                "INSERT INTO asr (audio, text, duration, translation) VALUES (?, ?, ?, ?)",
+                (sqlite3.Binary(audio), text, int(duration), str(translation or "")),
             )
             self._conn.commit()
         except sqlite3.Error as exc:
@@ -77,21 +103,22 @@ class AsrStore:
         )
         return int(cursor.lastrowid)
 
-    def entries(self) -> list[tuple[int, int, str]]:
-        """全部记录 ``(asr_id, duration, text)``，按写入顺序（asr_id 升序）。
+    def entries(self) -> list[tuple[int, int, str, str]]:
+        """全部记录 ``(asr_id, duration, text, translation)``，按 asr_id 升序。
 
-        不拉取 audio blob（大字段按需经 :meth:`audio` 读取）；失败返回空列表。
+        不拉取 audio blob（大字段按需经 :meth:`audio` 读取）；旧库升级后的
+        记录译文为空串；失败返回空列表。
         """
         if self._broken:
             return []
         try:
             rows = self._conn.execute(
-                "SELECT asr_id, duration, text FROM asr ORDER BY asr_id ASC"
+                "SELECT asr_id, duration, text, translation FROM asr ORDER BY asr_id ASC"
             ).fetchall()
         except sqlite3.Error as exc:
             self._degrade("查询记录列表", exc)
             return []
-        return [(int(row[0]), int(row[1]), str(row[2])) for row in rows]
+        return [(int(row[0]), int(row[1]), str(row[2]), str(row[3] or "")) for row in rows]
 
     def audio(self, asr_id: int) -> bytes | None:
         """按 id 读取音频 blob（历史窗口播放用）；不存在或失败返回 ``None``。"""
@@ -166,6 +193,7 @@ def open_store(game_dir) -> AsrStore | None:
         cache_dir.mkdir(parents=True, exist_ok=True)
         connection = sqlite3.connect(db_path)
         connection.execute(_SCHEMA)
+        _ensure_translation_column(connection, db_path)
         connection.commit()
     except (OSError, sqlite3.Error) as exc:
         logger.warning("初始化语音识别数据库失败（%s），降级为不入库：%s", db_path, exc)
