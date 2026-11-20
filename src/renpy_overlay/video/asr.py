@@ -17,6 +17,7 @@ import base64
 import logging
 from urllib.parse import urlparse
 
+from ..config import DEFAULT_MODEL_ASR
 from ..translator import (
     DEFAULT_BASE_URL,
     DEFAULT_REASONING_EFFORT,
@@ -48,14 +49,16 @@ DEFAULT_INSTRUCTION = (
 
 
 def resolve_asr_options(app_config) -> tuple[str, str, str]:
-    """ASR 三键回退链（纯函数，离线测试用）：空值跟随主链路（与 vision 同构）。
+    """ASR 三键解析（纯函数，离线测试用）：基址/密钥空值回退主链路，模型固定。
 
-    返回 ``(base_url, model, api_key)``；模型不自动发现（ASR 需求无备选，
-    留空时由调用方直接使用主链路模型）。
+    模型固定为 :data:`config.DEFAULT_MODEL_ASR`（``qwen3-asr-flash``）：
+    config 缺键或空串已由 ``load_config`` 回退固定值，此处 ``or`` 仅兜底
+    手工构造的 AppConfig。模型不再跟随主链路 ``model``（主链路可能不是
+    DashScope 兼容音频模型），避免把本地/其他厂商模型名发给 DashScope。
     """
     return (
         app_config.api_base_url_asr or app_config.api_base_url,
-        app_config.model_asr or app_config.model,
+        app_config.model_asr or DEFAULT_MODEL_ASR,
         app_config.api_key_asr or app_config.api_key,
     )
 

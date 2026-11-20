@@ -53,11 +53,11 @@ JSON 非法、字段类型不对时逐项回退默认值并记录日志（不回
       "screenshot_prompt": "...",         # 截图翻译首轮指令（默认见 prompts.DEFAULT_SCREENSHOT_PROMPT）
       "screenshot_retry_prompt": "...",   # 译文疑似未翻译时的强化重试指令（默认见 prompts.RETRY_SCREENSHOT_PROMPT）
       "screenshot_verify_translation": true, # 译文校验（CJK 占比）；目标语言非中文时建议关闭
-      "api_base_url_asr": "",             # 语音识别链路独立 API 基址；空 = 跟随主链路 api_base_url
-      "model_asr": "",                    # 语音识别模型；空 = 跟随主链路 model（无备选模型）
-      "api_key_asr": "",                  # 语音识别链路的 API Key（留空则跟随主链路 api_key）
-      "api_base_url_asr_rt": "",         # 实时语音识别独立 API 基址（不回退其它链路，留空即不可用）
-      "model_asr_rt": "",                # 实时语音识别模型（不回退其它链路，留空即不可用）
+      "api_base_url_asr": "",             # 非实时 ASR API 基址（需 DashScope compatible-mode）；空 = 跟随主链路
+      "model_asr": "qwen3-asr-flash",     # 非实时 ASR 模型（固定；改错会被预检拦截/请求失败）
+      "api_key_asr": "",                  # 非实时 ASR API Key（留空则跟随主链路 api_key）
+      "api_base_url_asr_rt": "",         # 实时 ASR API 基址（需 DashScope；不回退其它链路，留空即不可用）
+      "model_asr_rt": "qwen-audio-3.0-asr-flash-streaming",  # 实时 ASR 模型（固定；DashScope WS 专用）
       "api_key_asr_rt": "",              # 实时语音识别的 API Key（不回退其它链路，留空即不可用）
       "fullscreen_mode": "sdl",           # 视频剪辑全屏渲染路径：sdl=SDL 独立窗口（默认）/ qt=Qt 顶层回退
       "subtitle_system_prompt": "...",    # 一键字幕翻译系统提示词（默认见 prompts.SUBTITLE_ZH_SYSTEM_PROMPT）
@@ -157,14 +157,15 @@ DEFAULT_SCREENSHOT_RETRY_PROMPT = RETRY_SCREENSHOT_PROMPT
 #: 截图译文校验默认开启（按 CJK 占比判定；目标语言非中文时应关闭）
 DEFAULT_SCREENSHOT_VERIFY_TRANSLATION = True
 #: 语音识别（ASR）链路：基址/模型/密钥三键与视觉同构（紧跟 vision 三键便于编辑）；
-#: 基址空 = 跟随主链路 api_base_url，模型空 = 跟随主链路 model，密钥空 = 跟随主链路 api_key；无备选模型
+#: 基址空 = 跟随主链路 api_base_url，密钥空 = 跟随主链路 api_key；
+#: 模型固定为 DashScope HTTP 同步模型（缺键/空串均回退固定值，不支持用户随意更换）
 DEFAULT_API_BASE_URL_ASR = ""
-DEFAULT_MODEL_ASR = ""
+DEFAULT_MODEL_ASR = "qwen3-asr-flash"
 DEFAULT_API_KEY_ASR = ""
-#: 实时语音识别（ASR-RT）链路：三键独立不回退（需求确认：留空即不可用），
-#: 紧跟非实时 ASR 三键便于编辑
+#: 实时语音识别（ASR-RT）链路：基址/密钥不回退（需求确认：留空即不可用），
+#: 模型固定为 DashScope 实时 WebSocket 专用模型（缺键/空串均回退固定值）
 DEFAULT_API_BASE_URL_ASR_RT = ""
-DEFAULT_MODEL_ASR_RT = ""
+DEFAULT_MODEL_ASR_RT = "qwen-audio-3.0-asr-flash-streaming"
 DEFAULT_API_KEY_ASR_RT = ""
 #: 视频剪辑全屏渲染路径："sdl"=SDL 独立顶层窗口（默认）；"qt"=Qt 顶层窗口 +
 #: 画布重绑保底回退（外部移植方案实测 sdl 更稳，qt 存在窗口不显示风险）
@@ -870,10 +871,10 @@ def load_config(path: Path | None = None) -> AppConfig:
             raw, "screenshot_verify_translation", DEFAULT_SCREENSHOT_VERIFY_TRANSLATION
         ),
         api_base_url_asr=_read_str(raw, "api_base_url_asr", DEFAULT_API_BASE_URL_ASR),
-        model_asr=_read_str(raw, "model_asr", DEFAULT_MODEL_ASR),
+        model_asr=_read_str(raw, "model_asr", DEFAULT_MODEL_ASR, allow_empty=False),
         api_key_asr=_read_str(raw, "api_key_asr", DEFAULT_API_KEY_ASR),
         api_base_url_asr_rt=_read_str(raw, "api_base_url_asr_rt", DEFAULT_API_BASE_URL_ASR_RT),
-        model_asr_rt=_read_str(raw, "model_asr_rt", DEFAULT_MODEL_ASR_RT),
+        model_asr_rt=_read_str(raw, "model_asr_rt", DEFAULT_MODEL_ASR_RT, allow_empty=False),
         api_key_asr_rt=_read_str(raw, "api_key_asr_rt", DEFAULT_API_KEY_ASR_RT),
         fullscreen_mode=_read_fullscreen_mode(raw),
         subtitle_system_prompt=_read_str(

@@ -61,23 +61,29 @@ def stub_server():
 _WAV = b"RIFF\x24\x00\x00\x00WAVEfmt fake-audio-bytes"
 
 
-def test_resolve_asr_options_falls_back_to_main_chain():
-    """三键空值回退主链路（与 vision 同构）；非空优先。"""
+def test_resolve_asr_options_base_key_fallback_and_fixed_model():
+    """基址/密钥空值回退主链路；模型固定为 qwen3-asr-flash（不跟随主链路）。"""
     cfg = config.AppConfig(
         api_base_url="http://main:1234",
         model="main-model",
         api_key="sk-main",
     )
-    assert asr.resolve_asr_options(cfg) == ("http://main:1234", "main-model", "sk-main")
+    assert asr.resolve_asr_options(cfg) == (
+        "http://main:1234",
+        "qwen3-asr-flash",
+        "sk-main",
+    )
     cfg = config.AppConfig(
         api_base_url="http://main:1234",
         model="main-model",
         api_key="sk-main",
         api_base_url_asr="http://asr:9999",
-        model_asr="asr-model",
+        model_asr="asr-model",  # 显式改写仍尊重（高级场景），错填由预检拦截
         api_key_asr="sk-asr",
     )
     assert asr.resolve_asr_options(cfg) == ("http://asr:9999", "asr-model", "sk-asr")
+    cfg = config.AppConfig(api_base_url_asr="http://asr:9999", model_asr="")
+    assert asr.resolve_asr_options(cfg)[1] == "qwen3-asr-flash", "空串兜底固定模型"
 
 
 def test_audio_content_embeds_base64_as_data_url():

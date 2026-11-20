@@ -15,8 +15,10 @@ dashscope 回调线程仅把事件 dict 交 ``on_server_event``（控制器转�
 ``toggle``/``shutdown`` 仅在 Qt 主线程调用（与菜单入口同线程约束），
 ``notify`` 因此只在主线程路径触达。
 
-配置：``api_base_url_asr_rt`` / ``model_asr_rt`` / ``api_key_asr_rt`` 三键
-独立、不回退其它链路（需求确认：留空即不可用，由控制器开启前校验并提示）。
+配置：``api_base_url_asr_rt`` / ``model_asr_rt`` / ``api_key_asr_rt``。
+基址/密钥独立、不回退其它链路（需求确认：留空即不可用，由控制器开启前校验
+并提示）；模型固定为 DashScope 实时 WebSocket 专用模型
+``qwen-audio-3.0-asr-flash-streaming``（config 缺键/空串回退固定值）。
 dashscope / soundcard / numpy 延迟导入（依赖缺失不影响主程序启动，开启时
 降级提示，与听歌识曲缺依赖同策略）。
 
@@ -82,10 +84,11 @@ SOUNDCARD_AVAILABLE = _is_available("soundcard")
 
 
 def resolve_asr_rt_options(app_config) -> tuple[str, str, str]:
-    """实时识别三键直读（纯函数，离线测试用）：不回退其它链路。
+    """实时识别三键直读（纯函数，离线测试用）：基址/密钥不回退其它链路。
 
-    返回 ``(base_url, model, api_key)``；与视觉/非实时 ASR 的空值回退主链路
-    不同（需求确认），任一键为空即视为未配置，由调用方（控制器）降级提示。
+    返回 ``(base_url, model, api_key)``；基址/密钥任一为空即视为未配置，
+    由调用方（控制器）降级提示。模型键由 config 固定默认值兜底，正常
+    不会为空。
     """
     return (
         app_config.api_base_url_asr_rt,
@@ -338,8 +341,8 @@ class AsrRtController:
             return
         base_url, model, api_key = self._options()
         if not base_url or not model or not api_key:
-            # 三键不回退（需求确认）：任一为空即未配置
-            logger.info("实时语音识别三键未配置齐（base_url/model/api_key 有空值）")
+            # 基址/密钥不回退（需求确认）：任一为空即未配置；模型由默认值兜底
+            logger.info("实时语音识别基址/密钥未配置齐（base_url/api_key 有空值）")
             self._notify(ASR_RT_UNAVAILABLE_PREFIX + "未配置 API")
             return
         try:

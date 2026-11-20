@@ -344,14 +344,14 @@ _SECTIONS: tuple[tuple[str, tuple[SettingSpec, ...]], ...] = (
                 "ASR API 地址",
                 KIND_STR,
                 config.DEFAULT_API_BASE_URL_ASR,
-                note="留空 = 跟随主链路 api_base_url",
+                note="阿里云 DashScope compatible-mode 端点；留空 = 跟随主链路（主链路也需兼容）",
             ),
             SettingSpec(
                 "model_asr",
                 "ASR 模型",
                 KIND_STR,
                 config.DEFAULT_MODEL_ASR,
-                note="留空 = 跟随主链路 model",
+                note="固定为 qwen3-asr-flash（DashScope HTTP 同步）；不建议修改，错填会被预检拦截",
             ),
             SettingSpec(
                 "api_key_asr",
@@ -370,14 +370,14 @@ _SECTIONS: tuple[tuple[str, tuple[SettingSpec, ...]], ...] = (
                 "实时 ASR API 地址",
                 KIND_STR,
                 config.DEFAULT_API_BASE_URL_ASR_RT,
-                note="不回退其它链路；留空即实时识别不可用",
+                note="阿里云 DashScope 端点；不回退其它链路，留空即实时识别不可用",
             ),
             SettingSpec(
                 "model_asr_rt",
                 "实时 ASR 模型",
                 KIND_STR,
                 config.DEFAULT_MODEL_ASR_RT,
-                note="不回退其它链路；留空即不可用",
+                note="固定为 qwen-audio-3.0-asr-flash-streaming（DashScope WS）；不建议修改",
             ),
             SettingSpec(
                 "api_key_asr_rt",

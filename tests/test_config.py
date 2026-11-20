@@ -35,10 +35,10 @@ def test_missing_file_creates_defaults(tmp_path):
         "screenshot_retry_prompt": prompts.RETRY_SCREENSHOT_PROMPT,
         "screenshot_verify_translation": True,
         "api_base_url_asr": "",
-        "model_asr": "",
+        "model_asr": "qwen3-asr-flash",
         "api_key_asr": "",
         "api_base_url_asr_rt": "",
-        "model_asr_rt": "",
+        "model_asr_rt": "qwen-audio-3.0-asr-flash-streaming",
         "api_key_asr_rt": "",
         "fullscreen_mode": "sdl",
         "subtitle_system_prompt": prompts.SUBTITLE_ZH_SYSTEM_PROMPT,
@@ -506,15 +506,19 @@ def test_api_base_url_asr_loaded_and_fallback(tmp_path):
         assert config.load_config(target).api_base_url_asr == "", f"{bad!r}"
 
 
-def test_model_asr_loaded_and_fallback(tmp_path):
+def test_model_asr_loaded_and_fixed_default(tmp_path):
     target = tmp_path / "config.json"
     target.write_text(json.dumps({"model_asr": "qwen-omni"}), encoding="utf-8")
-    assert config.load_config(target).model_asr == "qwen-omni"
-    target.write_text("{}", encoding="utf-8")  # 缺键：回退空串（空 = 跟随主链路 model）
-    assert config.load_config(target).model_asr == ""
+    assert config.load_config(target).model_asr == "qwen-omni"  # 高级用户显式值仍尊重
+    target.write_text("{}", encoding="utf-8")  # 缺键：回退固定模型（不再跟随主链路）
+    assert config.load_config(target).model_asr == "qwen3-asr-flash"
+    target.write_text(json.dumps({"model_asr": ""}), encoding="utf-8")  # 空串：回退固定模型
+    assert config.load_config(target).model_asr == "qwen3-asr-flash"
+    target.write_text(json.dumps({"model_asr": "   "}), encoding="utf-8")
+    assert config.load_config(target).model_asr == "qwen3-asr-flash"
     for bad in (123, None, ["m"]):
         target.write_text(json.dumps({"model_asr": bad}), encoding="utf-8")
-        assert config.load_config(target).model_asr == "", f"{bad!r}"
+        assert config.load_config(target).model_asr == "qwen3-asr-flash", f"{bad!r}"
 
 
 def test_api_key_asr_loaded_and_fallback(tmp_path):
@@ -549,15 +553,19 @@ def test_api_base_url_asr_rt_loaded_and_fallback(tmp_path):
         assert config.load_config(target).api_base_url_asr_rt == "", f"{bad!r}"
 
 
-def test_model_asr_rt_loaded_and_fallback(tmp_path):
+def test_model_asr_rt_loaded_and_fixed_default(tmp_path):
     target = tmp_path / "config.json"
     target.write_text(json.dumps({"model_asr_rt": "qwen3-asr-flash-realtime"}), encoding="utf-8")
     assert config.load_config(target).model_asr_rt == "qwen3-asr-flash-realtime"
     target.write_text("{}", encoding="utf-8")
-    assert config.load_config(target).model_asr_rt == ""
+    assert config.load_config(target).model_asr_rt == "qwen-audio-3.0-asr-flash-streaming"
+    target.write_text(json.dumps({"model_asr_rt": ""}), encoding="utf-8")
+    assert config.load_config(target).model_asr_rt == "qwen-audio-3.0-asr-flash-streaming"
     for bad in (123, None, ["m"]):
         target.write_text(json.dumps({"model_asr_rt": bad}), encoding="utf-8")
-        assert config.load_config(target).model_asr_rt == "", f"{bad!r}"
+        assert config.load_config(target).model_asr_rt == "qwen-audio-3.0-asr-flash-streaming", (
+            f"{bad!r}"
+        )
 
 
 def test_api_key_asr_rt_loaded_and_fallback(tmp_path):
@@ -572,7 +580,7 @@ def test_api_key_asr_rt_loaded_and_fallback(tmp_path):
 
 
 def test_asr_rt_empty_does_not_inherit_other_chains(tmp_path):
-    """三键不回退（需求确认）：配置了主链路/asr 三键时 rt 键仍为空。"""
+    """基址/密钥不回退（需求确认）；模型固定默认值，不借主链路/asr 模型。"""
     target = tmp_path / "config.json"
     target.write_text(
         json.dumps(
@@ -589,7 +597,8 @@ def test_asr_rt_empty_does_not_inherit_other_chains(tmp_path):
     )
     loaded = config.load_config(target)
     assert loaded.api_base_url_asr_rt == ""
-    assert loaded.model_asr_rt == ""
+    assert loaded.model_asr_rt == config.DEFAULT_MODEL_ASR_RT
+    assert loaded.model_asr_rt != "asr-model"
     assert loaded.api_key_asr_rt == ""
 
 
