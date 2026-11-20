@@ -11,20 +11,25 @@ OpenAI 兼容 `chat/completions` + `input_audio`（**qwen-omni 等全模态 chat
 - **专用 ASR 模型形态** `is_dedicated_asr_model`：模型名含 "asr"（不区分大小写，如 qwen3-asr-flash / qwen-audio-3.x-asr-flash）时，只发**单条 user 消息且 content 仅含 input_audio 段**——text 指令段与思考方言字段会被其判 "The dedicated task `asr` does not support this input"（HTTP 400 实测）；通用全模态模型则按标准多模态形态附指令文本（`DEFAULT_INSTRUCTION`："请把这段音频中的语音内容逐字转写为文本……"）与 `temperature: 0`；
 - **提示词固定**：转写指令为模块常量 `DEFAULT_INSTRUCTION`，**无配置键**（转写不锁定目标语言；专用 ASR 模型根本不发文本段）；可配置的是 ASR 三键（链路/模型/密钥）；
 - **配置形态预检** `asr_http_config_hint`（纯函数）：请求前拦截 WebSocket 端点（`ws://`/`wss://`、`/api-ws/`）、DashScope 原生接口地址（`/api/v1/services/`）与仅支持实时/异步链路的模型名（`*-streaming`/`*-realtime`/`*-message`/`*-filetrans`），抛出可操作错误，不发起注定 HTTP 400 的请求；
-- 音频来源：`av_media.extract_wav` 截取视频音轨为 **16k 单声道 s16le** wav（约 32KB/s，见 [video.md](video.md) §4）；
-- 成功结果写入 asr.db（字幕制作场景**不落库**——落库的是剪辑窗口「语音识别」按钮的单片识别条目，见 [video.md](video.md) §4）。
+- 音频来源：`av_media.extract_audio` 一次解码同时产出两种音频（送 API 与归档分离）：
+  - **送 ASR**：`AudioResampler(s16, mono, 16kHz)` → 16k 单声道 s16 WAV，只在内存中使用，按 Data URL 发请求；
+  - **归档**：保留源采样率/源声道布局，仅把样本格式转 **pcm_f32le** WAV（整数源按 /32768 归一化，f32 源直通）；不做降采样/下混/量化降位，识别成功后才写入 asr.db；
+  - 兼容入口 `extract_wav` 仍只返回 ASR 规格（制作字幕/一键字幕用），不生成归档；
+- 成功结果写入 asr.db（字幕制作场景**不落库**——落库的是剪辑窗口「语音识别」按钮的单片识别条目，见 [video.md](video.md) §4）；API 失败/超时/空结果一律不落库。
 
 ## 2. asr.db（asr_store.py）
 
 ```sql
 CREATE TABLE IF NOT EXISTS asr (
     asr_id INTEGER PRIMARY KEY AUTOINCREMENT,
-    audio BLOB NOT NULL,    -- 截取的 wav 音频片段（16k 单声道）
+    audio BLOB NOT NULL,    -- 归档：源采样率/声道/pcm_f32le WAV（旧记录为 16k mono s16）
     text TEXT NOT NULL,     -- 语音识别文本
     duration INTEGER NOT NULL,  -- 音频时长（秒）
     translation TEXT NOT NULL DEFAULT ''  -- 译文（旧库升级后旧记录为空串）
 )
 ```
+
+新记录的 `audio` 是**解码后源规格 PCM 的 f32 WAV**（逐样本一致，不做降采样/下混/降位）；送 API 的 16k 单声道 s16 WAV 只存在于内存，不落库。旧记录仍可能是 16k 单声道 s16，播放/导出按 WAV 容器魔数兼容。
 
 - **旧库兼容**：`CREATE TABLE IF NOT EXISTS` 不会补列；`open_store` 经
   `PRAGMA table_info(asr)` 探测 `translation` 缺失时执行
@@ -47,7 +52,7 @@ CREATE TABLE IF NOT EXISTS asr (
 
 支持逐条删除（同步删库、原位回选）、选中条目 Ctrl+C **同时复制原文与译文**（制表符分隔，译文为空时只复制原文；不复制时长/音频）。**导出**：把选中/全部记录的音频原始字节写入与 asr.db 同级的 `renpy_overlay_cache/asr/`（文件名 `<asr_id>.<ext>`，按 BLOB 魔数定扩展名，本库为 `.wav`，不转码不重编码）；重名一律跳过绝不覆盖，前台静默仅记日志；全部导出分片执行（每轮让出事件循环）且进行中禁用按钮防重入，完成汇总成功/跳过/失败计数。
 
-**播放链路（与剪辑窗口对齐）**：`asr_audio_player.py` 优先把 asr.db 的 wav 经 FFmpeg `AudioResampler(s16/48kHz/stereo)` 转成与剪辑解码器相同的 PCM，再写入同款 `AudioRingBuffer` + `SdlAudioOutput`（1024 样本回调块、audioop 线性音量、系统默认 SDL 设备）；PyAV/SDL2 不可用或 SDL 设备打开失败时回退 Qt Multimedia。两窗口共用 `video/audio_params.py` 的 48kHz/stereo 参数与 0-100 → 0.0-1.0 线性音量曲线。播放启动日志记录实际采样率/声道/回调块/音量/驱动/设备，便于核对。**残余差异**：asr.db 只保存 16k 单声道截取，原视频通常是 48kHz 立体声全频带；因此高频细节与立体声声场无法完全一致（不修改音频内容的前提下不可消除），但重采样、声道上混、音量曲线、设备与回调粒度已统一。启动缓冲策略仍有差异：历史窗口把短片段整体预载后立即起播，剪辑引擎流式播放维持约 1.2s 水位；稳态听感不受影响。
+**播放链路（与剪辑窗口对齐）**：`asr_audio_player.py` 优先把 asr.db 的 wav 经 FFmpeg `AudioResampler(s16/48kHz/stereo)` 转成与剪辑解码器相同的 PCM，再写入同款 `AudioRingBuffer` + `SdlAudioOutput`（1024 样本回调块、audioop 线性音量、系统默认 SDL 设备）；PyAV/SDL2 不可用或 SDL 设备打开失败时回退 Qt Multimedia。两窗口共用 `video/audio_params.py` 的 48kHz/stereo 参数与 0-100 → 0.0-1.0 线性音量曲线。播放启动日志记录实际采样率/声道/回调块/音量/驱动/设备，便于核对。**归档规格与残余差异**：新记录保存源采样率/声道/f32 WAV（解码后逐样本一致），旧记录仍为 16k 单声道 s16；播放端统一折叠到 48kHz/stereo s16，因此源为 >48kHz 或多声道时会在播放层受限，但归档本身保留原始规格。启动缓冲策略仍有差异：历史窗口把短片段整体预载后立即起播，剪辑引擎流式播放维持约 1.2s 水位；稳态听感不受影响。**体积影响**：f32 相对 s16 每样本 2 倍、立体声相对单声道 2 倍、48kHz 相对 16kHz 3 倍，最坏约 12 倍。
 
 ## 4. 实时链路（asr_rt.py）
 

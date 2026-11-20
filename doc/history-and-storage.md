@@ -47,7 +47,7 @@
 
 ## 6. 语音识别历史窗口
 
-文件：`video/asr_history_window.py`。查找行（另含导出/全部导出按钮）+ 共用音量条（每次打开重置为静音 0）+ 四列表格（播放/停止按钮、时长倒计时、语音文本、译文）；同时只播一条；逐条删除原位回选；Ctrl+C 同时复制原文与译文（制表符分隔）；播放与视频剪辑共用同一音频链路（FFmpeg 重采样 s16/48kHz/stereo + SDL2，线性音量；PyAV/SDL2 缺失时回退 Qt Multimedia）；「导出/全部导出」把音频原始字节写入与 asr.db 同级的 `renpy_overlay_cache/asr/`（文件名 `<asr_id>.<ext>`，按 BLOB 魔数定扩展名、不转码；重名一律跳过绝不覆盖，全部导出分片执行防冻结）。细节见 [asr.md](asr.md) §3。
+文件：`video/asr_history_window.py`。查找行（另含导出/全部导出按钮）+ 共用音量条（每次打开重置为静音 0）+ 四列表格（播放/停止按钮、时长倒计时、语音文本、译文）；同时只播一条；逐条删除原位回选；Ctrl+C 同时复制原文与译文（制表符分隔）；播放与视频剪辑共用同一音频链路（FFmpeg 重采样 s16/48kHz/stereo + SDL2，线性音量；PyAV/SDL2 缺失时回退 Qt Multimedia）；「导出/全部导出」把音频原始字节（新记录为源规格 pcm_f32le WAV，旧记录为 16k mono s16）写入与 asr.db 同级的 `renpy_overlay_cache/asr/`（文件名 `<asr_id>.<ext>`，按 BLOB 魔数定扩展名、不转码；重名一律跳过绝不覆盖，全部导出分片执行防冻结）。细节见 [asr.md](asr.md) §3。
 
 ## 7. 数据生命周期小结
 
@@ -57,7 +57,7 @@
 ├─ screenshot.db       ← 截图翻译 / 遥控自动化（原图+缩略图 BLOB；实时可导出原图目录 screenshot/）
 ├─ chat.db             ← AI 对话成对记录
 ├─ game_song.db        ← 听歌识曲成功结果（scene/remark 可后编辑）
-├─ asr.db              ← 剪辑窗口单片「语音识别」（音频 BLOB + 文本 + 时长 + 译文）
+├─ asr.db              ← 剪辑窗口单片「语音识别」（归档源规格 f32 WAV + 文本 + 时长 + 译文；旧记录 16k mono s16）
 ├─ asr/                ← 语音识别历史窗口导出的音频（<asr_id>.wav，不覆盖同名）
 ├─ video/              ← 录制产物 yyyyMMdd-hhmmss.mp4（失败回退 .mkv）
 └─ unrpa/              ← 预构建反编译/解包产物（归档专属目录）

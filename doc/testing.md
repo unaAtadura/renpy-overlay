@@ -95,7 +95,7 @@ exclude 双重排除）。新代码建议在 IDE 开启保存时自动格式化�
 | `test_video_asr.py` | 通用/专用 ASR 模型两种请求形态、Data URL 载荷、三键回退链、HTTP 配置形态预检（流式模型/WS 端点提前拦截） |
 | `test_video_asr_rt.py` | 事件映射（delta/completed/error）、WS 端点转换、重采样、开启校验链、互斥槽占用与释放 |
 | `test_video_asr_store.py` / `test_video_asr_history.py` | asr.db 建库/旧库补列/写入与大字段按需读取、历史窗口装配、音频导出纯函数与分片导出 |
-| `test_asr_audio_player.py` | 历史窗口播放后端选择（PyAV+SDL2 才走剪辑同链路）、共享音量曲线、wav → s16/48kHz/stereo 重采样目标与单声道等幅上混 |
+| `test_asr_audio_player.py` | 历史窗口播放后端选择（PyAV+SDL2 才走剪辑同链路）、共享音量曲线、wav（含 f32 归档）→ s16/48kHz/stereo 重采样与单声道等幅上混 |
 | `test_chat_store.py` / `test_chat_window.py` / `test_chat_history.py` | chat.db 成对写入/删除、对话窗口状态、历史装配 |
 
 ### 视频（→ [video.md](video.md)）
@@ -104,9 +104,9 @@ exclude 双重排除）。新代码建议在 IDE 开启保存时自动格式化�
 | --- | --- |
 | `test_video_recorder.py` | 录制状态机（开始/停止/意外退出中止收尾）、降级链、临时文件清理 |
 | `test_video_audio_capture.py` | 持续环回三案回退与停止 |
-| `test_video_av_media.py` | extract_wav 区间整理与样本数推进、merge_streams 时间戳归零与 -shortest 截断、布局归一化 |
+| `test_video_av_media.py` | extract_wav 区间整理与样本数推进、extract_audio 归档 f32（保留源采样率/声道、PyAV 回读样本值一致）、merge_streams 时间戳归零与 -shortest 截断、布局归一化 |
 | `test_video_clip_flow.py` | 剪辑窗口与宿主接线 |
-| `test_clip_*.py`（20 个） | 命令流/导出器/几何/日志面板/切片标记/解码器/引擎/关键帧索引/队列/流选择/同步时钟/资源面板/字幕/时间轴模型/音量同步/波形（模型与视图）；`test_clip_subtitle_worker.py` 钉住「制作字幕」读取 `system_prompt`；`test_clip_asr.py` 覆盖「语音识别」按钮的切片定位/按钮态/时长换算/worker 与主线程落库，以及流式模型误配时的入口预检（不启动任务、不删旧字幕） |
+| `test_clip_*.py`（20 个） | 命令流/导出器/几何/日志面板/切片标记/解码器/引擎/关键帧索引/队列/流选择/同步时钟/资源面板/字幕/时间轴模型/音量同步/波形（模型与视图）；`test_clip_subtitle_worker.py` 钉住「制作字幕」读取 `system_prompt`；`test_clip_asr.py` 覆盖「语音识别」按钮的切片定位/按钮态/时长换算/worker（送 ASR 与 f32 归档分离）与主线程落库，以及流式模型误配时的入口预检（不启动任务、不删旧字幕） |
 | `test_one_click_subtitle.py` | 分行/编排/ASR 采集/批量编号协议（含可配行宽与协议熔断）/ASS 兼容/主流程注入 |
 
 ### 配置与设置（→ [config.md](config.md)）
