@@ -66,6 +66,7 @@
 | `stream_window_title_gap` | `2` | ≥0 | 标题窗与正文窗间距 |
 | `translate_window_style` | `1` | 仅 1/2 | 悬浮窗样式（非法值回退 1） |
 | `body_fill_color` | `"#FFFFFF"` | #RGB/#RRGGBB | 流式文字填充色（样式 1 的标题与正文；非法值回退默认；点设置窗口「确定」后即时生效） |
+| `display_hold_seconds` | `1.2` | 0.0..10.0 | 上屏仲裁队列最短停留秒数：新 API 结果替换正文前至少保留的可读时间；0=几乎立即替换（仍受打字机/用户回看/世代号约束） |
 | `choice_log_window_width` / `choice_log_window_height` | `150` / `300` | 100 / 150 | 选项副作用日志弹窗固定尺寸（见 [overlay-window.md](overlay-window.md) §8） |
 | `chat_window_width` / `chat_window_height` | 同流式正文窗配置值 | 240 / 80 | AI 对话窗尺寸（键不存在或非法时**回退流式正文窗的配置值**） |
 | `fullscreen_mode` | `"sdl"` | 仅 sdl/qt | 视频剪辑全屏渲染路径；非法值回退 **qt**（attach 保底） |
@@ -76,6 +77,7 @@
 | 键 | 默认 | 下限 | 说明 |
 | --- | --- | --- | --- |
 | `screenshot_compress_percent` | `10` | 1..100 | 截图发送 API 前等比压缩百分比 |
+| `screenshot_api_concurrency` | `3` | 1..8 | 遥控批量与自动化多瞄准器每轮并发 vision 请求上限；1=恢复串行（既有行为），前台其他域不受此键影响 |
 | `screenshot_prompt` / `screenshot_retry_prompt` / `screenshot_verify_translation` | 见「提示词与目标语言」 | — | 截图翻译指令、强化重试指令与译文校验开关 |
 | `hotkey_main` | `"alt+t"` | 合法键位 | 快捷键模式主开关（不含 Ctrl 以规避 Ren'Py 持续快进） |
 | `hotkey_window_1..12` | `"1".."8"` + 空串×4 | 合法键位或空 | 12 色截图窗口热键（红/红橙/橙/橙黄/黄/黄绿/绿/蓝绿/蓝/蓝紫/紫/紫红）；1-8 默认数字，9-12 默认空串=未绑定（空值不注册、不可触发、不报错） |

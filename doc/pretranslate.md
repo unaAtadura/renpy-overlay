@@ -48,7 +48,11 @@
 
 `PrebuildWindow(QMainWindow)`，尺寸 680×640，状态机 `select`（勾选）/ `running`（进度）；页签 `_PAGE_TITLES = (".rpy 翻译缓存", ".rpyc 反编译", ".rpa 解包")`；`_CLOSE_JOIN_TIMEOUT = 10.0` 关闭时等待后台任务收束。页 0 的扫描根可切到 unrpa（`overlay_paths.resolve_scan_root`：unrpa 目录存在且含目标后缀文件 → 用 unrpa，否则用 `game`）；游戏目录可改并自动记忆 `last_game_dir`；进度条附实时并发档位与已用/剩余时间估算（`formatting.py` 纯函数产出文案）。
 
-**与互斥模型的关系**：预构建不受前台"同时仅一个 API 请求"互斥约束（其余场景后台翻译期间单击/自动翻译照常）；**实时语音识别开启期间除外**——双向互斥，在途时入口被忽略。「隐藏到后台」后再次点击入口唤回，弹窗内可取消。
+**与前台并发模型的关系**：预构建走独立的 `AdaptiveLimiter`（`max_concurrency` /
+`initial_concurrency` / `concurrency_increase_after` / `latency_guard_seconds` /
+`circuit_break_threshold` 语义不变），不入前台功能域通道；其余场景前台翻译期间
+预构建照常，实时语音识别开启也不再阻塞预构建入口。与前台共库时由进程级写锁
+串行化。「隐藏到后台」后再次点击入口唤回，弹窗内可取消。
 
 ## 6. .rpyc 反编译 / .rpa 解包（external_tools.py / tools_runner.py / overlay_paths.py）
 

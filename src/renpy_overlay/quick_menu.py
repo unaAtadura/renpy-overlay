@@ -450,7 +450,7 @@ class QuickMenu:
         """注入实时语音识别控制器（菜单项按其 enabled 显示开/关文案）。
 
         同 attach_hotkey_mode 的附着约定：AsrRtController 依赖宿主回调
-        （互斥槽/队列/三键提供者），由宿主组装后注入（先建菜单、再附着）。
+        （会话域/队列/三键提供者），由宿主组装后注入（先建菜单、再附着）。
         """
         self._asr_rt = asr_rt
 

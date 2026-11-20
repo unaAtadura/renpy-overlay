@@ -2,8 +2,9 @@
 
 宿主依赖：本模块定义唯一的 ``__init__``（全部共享状态的初始化点），
 其余 Mixin 经 ``self`` 访问这些状态；``_drain`` 是唯一跨线程汇聚点
-（``queue.Queue`` + 80ms QTimer 主线程消费），其 23 个 ``elif`` 分支
-原样保留，各 ``_handle_xxx`` 方法分散在各链路 Mixin 中。
+（``queue.Queue`` + 80ms QTimer 主线程消费），各 ``elif`` 分支原样保留，
+各 ``_handle_xxx`` 方法分散在各链路 Mixin 中；``_pump_display_queue`` 在
+同一 tick 内消费上屏仲裁队列。
 """
 
 from __future__ import annotations
@@ -206,7 +207,7 @@ class StreamOverlayCore:
         self._title_text = ""
         self._last_say: dict | None = None
         self._translating = False
-        # 听歌识曲：与翻译互斥的进行中标志；stop 让录制/识别尽快结束
+        # 听歌识曲：识曲域进行中标志；stop 让录制/识别尽快结束
         self._recognizing = False
         self._song_stop: threading.Event | None = None
         self._record_deadline = 0.0
@@ -242,8 +243,8 @@ class StreamOverlayCore:
         # 链路）；弹窗视图由标题窗入口图标按需开合，关闭即清空累积
         self._choice_log = ChoiceEffectLog()
         self._choice_log_window = None
-        # AI 对话（OCR/发送）与翻译/识曲共用「同时只允许一个 API 调用」互斥：
-        # 对话侧经 _acquire/_release_chat_slot 占用，三个既有入口同样检查它
+        # AI 对话（OCR/发送）使用独立对话域局部槽（发送与 OCR 域内单飞）：
+        # 对话侧经 _acquire/_release_chat_slot 占用，不再阻塞其他域
         self._chat_busy = False
         self._chat_ticket: LaneTicket | None = None  # 对话域槽（发送/OCR 共用）
         self._chat_window: AIChatWindow | None = None
@@ -273,7 +274,7 @@ class StreamOverlayCore:
         )
         self._quick_menu.attach_hotkey_mode(self._hotkey_mode)
         # 遥控截图：快捷键模式期间存在的 A/B 触发/瞄准小圆窗（与主开关相互
-        # 独立）；A 单击经装填状态批量复用截图翻译入口（含在途互斥与提示，
+        # 独立）；A 单击经装填状态批量复用截图翻译入口（含抓屏锁/域容量与提示，
         # len==1 与原单窗口入口逐行为一致）；remote_screenshot_hide 注入为
         # 「隐藏遥控器」用户级显隐初值（true 时生成后保持隐藏，自动化与
         # 快捷菜单文案经 user_hidden 回调同步感知）
@@ -338,9 +339,9 @@ class StreamOverlayCore:
             game_dir=game_dir,
         )
         self._quick_menu.attach_recorder(self._video_recorder)
-        # 实时语音识别：开关式后台功能（AsrRtController 自持状态）；开启占用
-        # 对话互斥槽阻塞其余 API 请求（is_busy 合并预构建在途，P5 决议），
-        # 识别事件经队列回主线程上屏，实时结果不入 asr.db（需求）
+        # 实时语音识别：开关式后台功能（AsrRtController 自持状态）；识别结果
+        # 写入 AsrRtContextBuffer（不上屏、不阻塞其他域，feat/api-concurrency）
+        # 识别事件经队列回主线程写入后台缓冲，实时结果不入 asr.db（需求）
         self._asr_rt = AsrRtController(
             submit=lambda kind, payload: self._queue.put((kind, payload)),
             notify=self._update_title,
@@ -996,7 +997,7 @@ class StreamOverlayCore:
         self._remote_screenshot.shutdown()  # 遥控截图 A/B 随退出销毁（幂等）
         self._mouse_lock.shutdown()  # 必须先于退出解除 ClipCursor，否则鼠标被永久限制
         self._video_recorder.shutdown()  # 录制中则同步停止并完成合并收尾
-        self._asr_rt.shutdown()  # 实时识别开启则静默停止并释放互斥槽
+        self._asr_rt.shutdown()  # 实时识别开启则静默停止并释放会话域
         # 视频剪辑窗口：close()（非 deleteLater）触发 closeEvent——停播放
         # 引擎/SDL 渲染线程/卸载日志面板；渲染线程未停会阻塞进程退出
         if self._video_clip_window is not None:

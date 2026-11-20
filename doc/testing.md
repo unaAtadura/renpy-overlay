@@ -59,6 +59,9 @@ exclude 双重排除）。新代码建议在 IDE 开启保存时自动格式化�
 | 测试 | 覆盖点 |
 | --- | --- |
 | `test_translator.py` | OpenAI 兼容协议往返、空文本拒绝、协议缺字段报错、服务不可达收敛 `TranslationError`（本地 HTTP 桩） |
+| `test_api_lanes.py` | 功能域通道：容量/ticket 单调/release 幂等/abort 使迟到结果失效/全局上限/reset/并发 acquire |
+| `test_display_queue.py` | 上屏仲裁：同域合并、跨域 FIFO、停留门、打字/回看/隐藏延后、epoch 作废、stream claim 缓冲与补显、live 抢占清队列 |
+| `test_flow_concurrency.py` | 宿主级 lanes + 上屏队列协同：不同域并发、同域单飞、内容世代丢弃旧帧、live 抢占 |
 | `test_translator_stream.py` | SSE 桩：逐块产出与顺序、`stream: true` 请求体、生成器惰性、错误路径 |
 | `test_translation_cache.py` | 分桶共存（同哈希多原文）、桶内覆盖与顺序刷新、记录级 FIFO 淘汰（不整桶淘汰）、哈希键稳定性、UTF-8 字节计量、单条超限拒绝；默认 profile 哈希与历史一致、自定义 profile 键不同、`set_hash_func` 切键并清空内存 |
 | `test_translation_store.py` | 建库、增量写入、同原文覆盖、同哈希多原文共存、旧版单主键自动迁移、重启持久化、目录不可建降级；`set_hash_func` 后新键写入、旧 profile 条目保留可切回命中 |
@@ -78,13 +81,16 @@ exclude 双重排除）。新代码建议在 IDE 开启保存时自动格式化�
 | `test_screen_capture.py` | 虚拟屏原点与区域裁剪、无效区域拒绝 |
 | `test_screenshot_vision.py` | vision 请求体（image_url base64、思考模式方言）、译文解析、CJK 占比校验与强化重试、自定义重试指令、`verify=False` 单请求、提示词指纹、错误路径（HTTP 桩） |
 | `test_screenshot_prompt_options.py` | 截图提示词/校验开关经共享 `_vision_prompt_options()` 进入手动与遥控两条链路 |
+| `test_screenshot_batch.py` | 批量链路：抓屏时序锁/批次域、一次隐藏周期抓全部区域、串行兼容路径、并发区域 worker、乱序汇总上屏、区域序落库、超时占位 |
+| `test_batch_aggregator.py` | 区域结果汇总器：乱序到齐、创建序输出、重复 index 覆盖、ticket/越界忽略、缺失占位 |
 | `test_screenshot_store.py` | screenshot.db 建库/插入/首末时间戳/升序列表/按位读取与降级；签名缓存 profile 首次不清空、变更清空并写回 meta |
 | `test_screenshot_history.py` | 历史窗口数据装配与导出魔数判定 |
 | `test_screenshot_window_visual.py` | 截图窗绘制与边缘检测纯函数 |
 | `test_screenshot_hotkeys.py` | 快捷键模式状态机（开关联动热键注册、数字键命中锁定窗口、模式退出注销） |
 | `test_mouse_lock.py` | 锁鼠标状态机（双击锁定/逃脱热键解锁、ClipCursor 施加与解除、提示文案，全 stub） |
 | `test_remote_screenshot.py` | A/B 圆窗、装填变形与驻留、触发分发 |
-| `test_remote_automation.py` | 32x16 感知签名、变化检测、循环队列缓存命中、周期调度、写库规则 |
+| `test_remote_automation.py` | 精确哈希/感知签名、变化检测、循环队列缓存命中、周期调度、写库规则、成功/失败/中止回执释放域槽 |
+| `test_remote_automation_multi.py` | 多瞄准器：缓存优先、并发上限与回执续投、乱序回执整轮汇总、失败占位、重启轮跳缓存、装填变化停止 |
 
 ### 识曲 / ASR / 对话（→ [song-recognition.md](song-recognition.md)、[asr.md](asr.md)、[ai-chat.md](ai-chat.md)）
 
@@ -93,7 +99,8 @@ exclude 双重排除）。新代码建议在 IDE 开启保存时自动格式化�
 | `test_song_recognition.py` | 录制三重回退与中断、识别封装、结果提取与展示纯函数 |
 | `test_song_recognition_store.py` / `test_song_recognition_history.py` | music_master 建库/写入/删除/备注更新、历史窗口装配 |
 | `test_video_asr.py` | 通用/专用 ASR 模型两种请求形态、Data URL 载荷、三键回退链、HTTP 配置形态预检（流式模型/WS 端点提前拦截） |
-| `test_video_asr_rt.py` | 事件映射（delta/completed/error）、WS 端点转换、重采样、开启校验链、互斥槽占用与释放 |
+| `test_video_asr_rt.py` | 事件映射（delta/completed/error）、WS 端点转换、重采样、开启校验链、其他域在途仍可开启、会话钩子占用与释放 |
+| `test_asr_rt_context.py` | 实时转写后台缓冲：定稿/中间结果、容量淘汰、并发写入、reset/drain、宿主事件只写缓冲不碰正文 |
 | `test_video_asr_store.py` / `test_video_asr_history.py` | asr.db 建库/旧库补列/写入与大字段按需读取、历史窗口装配、音频导出纯函数与分片导出 |
 | `test_asr_audio_player.py` | 历史窗口播放后端选择（PyAV+SDL2 才走剪辑同链路）、共享音量曲线、wav（含 f32 归档）→ s16/48kHz/stereo 重采样与单声道等幅上混 |
 | `test_chat_store.py` / `test_chat_window.py` / `test_chat_history.py` | chat.db 成对写入/删除、对话窗口状态、历史装配 |

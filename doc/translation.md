@@ -51,13 +51,15 @@ API 三链路（文本 / 视觉 / 非实时 ASR）共用上述基座；实时 AS
 
 ### 单击翻译（`_start_translation(origin="manual")`）
 
-入口条件链：跳过注入模式直接拦截 → `_translating/_recognizing/_chat_busy` 任一为真则忽略（"已有请求在途"）→ 取 `_last_say.what`（空则跳过）→ 置位、`_translation_seq += 1`、记录 `_last_translation_input`（自动翻译据此去重）→ 标题「翻译中...」→ daemon 线程执行 `_translate_worker`。
+入口条件链：跳过注入模式直接拦截 → 文本域 `_translating` 为真则忽略（文本域单飞；不再检查截图/对话/识曲）→ 取 `_last_say.what`（空则跳过）→ `_start_lane("translate")` 取 ticket/stop、`_translation_seq += 1`、记录 `_last_translation_input`（自动翻译据此去重）→ 标题「翻译中...」→ daemon 线程执行 `_translate_worker`。
 
-worker：SSE 迭代逐块投递 `("chunk", {seq, text})`；stop 置位即停喂块；异常收敛为 `{"ok": False}`；成功消息携带完整译文与**原文 input**。
+worker：SSE 迭代逐块投递 `("chunk", {seq, ticket, epoch, text})`；stop 置位即停喂块；异常收敛为 `{"ok": False}`；成功消息携带完整译文与**原文 input**。
 
-`_handle_translation`（主线程）：seq 不匹配直接丢弃（世代校验）；失败标题「翻译失败」（部分流内容保留在正文区便于排查）；成功后 seq 一致且无有效增量、或样式 2 时整段补显，随后**同步写入两级缓存**（内存 put + store put，手动/自动一致）。
+`_handle_translation`（主线程）：域 ticket 不匹配直接丢弃；内容世代 `epoch < _content_epoch`（新台词已到达）时只写两级缓存、不上屏、不改标题；流式已呈现则结束流并更新「翻译完成」，未呈现/样式 2 时整段入上屏队列。成功后**同步写入两级缓存**（内存 put + store put，手动/自动一致）。
 
-`_abort_translation`：世代号递增使在途结果作废 + stop 置位让网络等待尽快结束。双击锁定、自动翻译缓存命中等场景调用。
+`_abort_translation`：`abort` 域 ticket（推进 latest，迟到结果一定失效）+ stop 置位让网络等待尽快结束；双击锁定、自动翻译缓存命中等场景调用。
+
+**上屏仲裁**：文本流增量先缓存在 `DisplayQueue` 的 stream 帧内；正文空闲且停留门通过后获得所有权，一次性补显已缓存增量，之后逐块直出；新 say/choice 推进内容世代并取消流所有权。
 
 ### 自动翻译（`_auto_translate_check`）
 
@@ -67,8 +69,8 @@ worker：SSE 迭代逐块投递 `("chunk", {seq, text})`；stop 置位即停喂�
 2. `_locked`（仅锁定状态）；
 3. 非事件驱动时要求"已锁定超过一个完整轮询间隔"（`_lock_started_at`）；
 4. 有新原文且 ≠ `_last_translation_input`（同一原文只翻一次）；
-5. 识曲 / 对话不在途；
-6. **两级缓存命中优先**：内存 `cache.get` → 数据库 `store.get`（命中回填内存缓存）→ 任一命中直接上屏（`_auto_use_cached`：记录 `_last_cache_hit_original` 供「定位翻译位置」入口使用、作废在途请求、标题「翻译完成」），不发起网络请求；
+5. 文本域无在途请求（截图/识曲/对话不再阻塞自动翻译）；
+6. **两级缓存命中优先**：内存 `cache.get` → 数据库 `store.get`（命中回填内存缓存）→ 任一命中直接上屏（`_auto_use_cached`：记录 `_last_cache_hit_original` 供「定位翻译位置」入口使用、作废文本域在途请求、结果经上屏队列，标题随帧），不发起网络请求；
 7. 均未命中且无在途请求 → `_start_translation(origin="auto")`。
 
 解锁即停用轮询并中止在途（手动单击路径不受影响）。标题入口「切换翻译模式」只改 `_auto_translate_on` 内存状态。
@@ -87,7 +89,7 @@ worker：SSE 迭代逐块投递 `("chunk", {seq, text})`；stop 置位即停喂�
 游戏原文（agent 捕获）
    │  单击（锁定态）            自动翻译 QTimer / 事件驱动
    ▼                              ▼
-互斥检查 ──► 内存缓存 ──► SQLite ──► 都未命中 ──► SSE 流式 API（后台线程）
+文本域检查 ──► 内存缓存 ──► SQLite ──► 都未命中 ──► SSE 流式 API（后台线程）
                 │ 命中直接上屏                │ chunk 逐块入队
                 ▼                             ▼
             正文窗打字机上屏 ◄──────── Qt 主线程消费（80ms）

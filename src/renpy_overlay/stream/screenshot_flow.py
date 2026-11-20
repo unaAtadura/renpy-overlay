@@ -1,12 +1,12 @@
 """截图翻译与遥控器自动化的门面 Mixin：视觉链路（隐藏-抓屏-恢复时序）。
 
 宿主依赖（经 ``self`` 访问，由 :class:`StreamOverlayCore.__init__` 初始化）：
-``_closed`` / ``_translating`` / ``_recognizing`` / ``_chat_busy`` /
-``_translation_seq`` / ``_current_stop`` / ``_config`` / ``_queue`` /
+``_closed`` / ``_lanes`` / ``_lane_stops`` / ``_batch_aggregator`` /
+``_content_epoch`` / ``_capture_in_progress`` / ``_config`` / ``_queue`` /
 ``_screenshot_store`` / ``_screenshot_suppress`` / ``_quick_menu`` /
 ``_remote_screenshot`` / ``_remote_automation`` / ``_visible`` /
-``_body_hwnd`` / ``_title_hwnd`` / ``_body_window``，以及 ``_set_visible`` /
-``_update_title`` / ``_display_text``。
+``_body_hwnd`` / ``_title_hwnd`` / ``_body_window``，以及 ``_start_lane`` /
+``_finish_lane`` / ``_update_title`` / ``_display_text``。
 """
 
 from __future__ import annotations
@@ -346,7 +346,7 @@ class ScreenshotFlowMixin:
         logger.warning("截图翻译失败：%s", item.get("error"))
         self._update_title("翻译失败")
 
-    # -- 遥控截图批量链路（多瞄准器：一次隐藏周期抓全部区域 + 严格串行 API） ----
+    # -- 遥控截图批量链路（多瞄准器：一次隐藏周期抓全部区域 + 并发/串行 API） ----
 
     def request_screenshot_translation_batch(self, targets) -> None:
         """遥控截图批量入口：单装填零变化委托；多装填批量编排（批次域单飞）。

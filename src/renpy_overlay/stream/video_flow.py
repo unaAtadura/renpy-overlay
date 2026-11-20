@@ -58,7 +58,7 @@ class VideoFlowMixin:
     def _toggle_video_record(self) -> None:
         """录制视频开关（主线程）：状态由 VideoRecorder 自持（开始/停止/提示）。
 
-        录制不经 API、不占翻译/识曲互斥；ffmpeg 缺失等不可录制情形由
+        录制不经 API、不占功能域通道；ffmpeg 缺失等不可录制情形由
         控制器内部降级并提示（标题窗唯一出口）。
         """
         if self._closed:

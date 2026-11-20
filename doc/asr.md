@@ -56,27 +56,25 @@ CREATE TABLE IF NOT EXISTS asr (
 
 ## 4. 实时链路（asr_rt.py）
 
-移植自参考项目 `.reference_projects/asr_rt`，适配本项目的注入回调与互斥模式。数据通路：
+移植自参考项目 `.reference_projects/asr_rt`，适配本项目的注入回调与后台缓冲
+模式（feat/api-concurrency）。数据通路：
 
 ```
 扬声器播放的声音 → soundcard WASAPI loopback 采集（100ms 分片）
                 → 混缩单声道 + 重采样 16kHz PCM16（整数倍降采样 box filter，其余线性插值）
                 → DashScope Recognition（经 OpenAI Realtime 事件语义转换层 OpenAICompatRealtimeASR）
-                → 事件仅经 submit 回调入宿主队列，Qt 主线程消费上屏
+                → 事件仅经 submit 回调入宿主队列，宿主写入 AsrRtContextBuffer（不上屏）
 ```
 
 - **采集常量**：`CHUNK_MS = 100`（阻塞式 `record` 天然形成实时节奏）、`CAPTURE_SR = 48000`（按设备原生采样率采集避免内部重采样丢帧）、`TARGET_SR = 16000`、采集线程 join 超时 2s；
 - **协议转换层** `OpenAICompatRealtimeASR`：请求映射 `connect → Recognition.start`、`append_input_audio → send_audio_frame`、`close → Recognition.stop`、`session_update` 声明 pcm16/16kHz 并构造识别实例；响应映射：中间增量（从句首累积的全量文本）→ `response.audio_transcript.delta`、句结束 → `conversation.item.input_audio_transcription.completed`、错误 → `error`。`dashscope.base_websocket_api_url` 由 `openai_base_url_to_ws_url` 转换（`https://{host}/compatible-mode/v1 → wss://{host}/api-ws/v1/inference`；已是 ws/wss 形态则原样用）；dashscope 延迟导入，依赖缺失时构造即抛 RuntimeError；
-- **开关控制器** `AsrRtController`：构造注入 `submit`（事件入宿主队列）/ `notify`（标题窗提示）/ `is_busy`+`acquire`+`release`（互斥槽）/ `options`（三键提供者）/ `on_state`（宿主重置显示状态与锚点）。`toggle`/`shutdown` 仅 Qt 主线程调用；
-- **开启校验链**（任一失败回退为关并提示原因，**不占用互斥槽**）：已有请求在途 → 缺 dashscope 依赖 → 基址/密钥任一为空（`api_base_url_asr_rt`/`api_key_asr_rt` **独立不回退其它链路，留空即不可用**；`model_asr_rt` 由固定默认值兜底）→ 无可用环回设备 → 连接失败；
-- **关闭**：立即停止（不等尾部 flush）并保留已上屏文本，释放互斥槽，恢复允许新的请求；
-- **不落库**：识别结果不入 asr.db（防止数据库过度膨胀）；
-- **上屏逻辑**（`stream/text_logic.py` 纯函数 + 宿主消费）：
-  - `compose_live_text`：内容随识别结果**增加、修正**（整段连续文字，不将每次修正结果直接追加）；
-  - 返回文本**自带的换行先删除**（`strip_asr_line_breaks`，防止双换行），结尾为中英文句号/问号/感叹号等句末符号（`SENTENCE_END_PUNCTUATION`）时主动换行（`has_sentence_end`）；
-  - 显示锚点由固定首行改为**跟随内容末尾（倒数第 2 个字符）**：滚轮/拖拽回看暂停跟随、滚回底部恢复（样式 2 同样跟随末尾）；
-- **互斥语义**：开启期间**阻塞其余 API 请求**（翻译/截图翻译/非实时语音识别/听歌识曲/AI 对话/预构建，在途时点击被忽略），标题提示「实时语音识别中，阻塞其余API请求」；关闭提示「实时语音识别关闭，允许新的API请求」；
-- AI 对话窗的 OCR /「捕获」可把流式窗当前内容填入输入框（识别结束后配合 AI 翻译外文）。
+- **开关控制器** `AsrRtController`：构造注入 `submit`（事件入宿主队列）/ `notify`（标题窗提示）/ `is_busy`（保留兼容，不再使用）/ `acquire`+`release`（会话生命周期钩子，仅登记 `asr_rt` 域，不阻塞其他域）/ `options`（三键提供者）/ `on_state`（宿主重置后台缓冲）。`toggle`/`shutdown` 仅 Qt 主线程调用；
+- **开启校验链**（任一失败回退为关并提示原因，**不占用会话域**）：缺 dashscope 依赖 → 基址/密钥任一为空（`api_base_url_asr_rt`/`api_key_asr_rt` **独立不回退其它链路，留空即不可用**；`model_asr_rt` 由固定默认值兜底）→ 无可用环回设备 → 连接失败；其他域在途不再阻止开启；
+- **关闭**：立即停止（不等尾部 flush）并保留后台已转写内容，释放会话域钩子；
+- **不落库/不上屏**：识别结果不入 asr.db、不写正文窗；定稿句与当前句写入 `video/asr_rt_context.py` 的 `AsrRtContextBuffer`（线程安全、默认保留最近 200 条、纯内存）；后续「汇总游戏信息」等后台任务可 `snapshot()`/`drain()` 读取；
+- **保留的纯函数**：`stream/text_logic.py` 的 `compose_live_text` / `strip_asr_line_breaks` / `has_sentence_end` 仍作为可复用的文本编排工具（离线测试覆盖），实时链路不再调用；正文窗锚点不再随识别开关切换；
+- **并发语义**：开启期间**不阻塞**翻译/截图翻译/非实时语音识别/听歌识曲/AI 对话/预构建；标题提示「实时语音识别中，识别结果转入后台」，关闭提示「实时语音识别已关闭」；
+- AI 对话窗的「捕获」仍取正文窗当前内容；实时识别文本不在正文中，后续如需填入对话，应读取 `AsrRtContextBuffer` 快照（本次未接线）。
 
 ## 5. 配置要点
 
@@ -91,4 +89,4 @@ CREATE TABLE IF NOT EXISTS asr (
 
 - 音轨截取（16k wav）：[video.md](video.md)
 - asr.db 汇总：[history-and-storage.md](history-and-storage.md)
-- 互斥槽注入：[architecture.md](architecture.md) §4
+- 并发模型与上屏仲裁：[architecture.md](architecture.md) §4

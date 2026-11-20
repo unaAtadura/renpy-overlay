@@ -321,14 +321,14 @@ class AsrRtController:
             self._start()
 
     def shutdown(self) -> None:
-        """静默停止（宿主关闭/识别错误时调用）：释放互斥但不更新提示。"""
+        """静默停止（宿主关闭/识别错误时调用）：释放会话域但不更新提示。"""
         if not self._enabled:
             return
         self._enabled = False
         self._teardown()
         self._emit_state(False)
 
-    # ---- 启动（校验失败回退为关并提示，不占互斥槽） --------------------
+    # ---- 启动（校验失败回退为关并提示，不占用会话域） --------------------
 
     def _start(self) -> None:
         if self._enabled:  # 防御：重复开启

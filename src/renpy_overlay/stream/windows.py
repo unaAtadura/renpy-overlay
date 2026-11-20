@@ -523,7 +523,7 @@ class BodyWindow(_StreamWindowBase):
         每段以行首色块 token 开头（块 token 上屏时若当前行非空自动换行，
         区域各占新行）；段落文本经 :func:`flatten_region_text` 压平（内嵌
         换行→空格，段内不产生换行）。已有内容时 ``_stream_text`` 以换行
-        衔接（自动化 wave 渐进追加语义）；首次上屏前的清屏由调用方
+        衔接（多区域追加语义）；首次上屏前的清屏由调用方
         ``begin_stream`` 负责。色块不进 ``_stream_text``（「捕获」按钮
         取纯文本，区域间以换行分隔）。
         """

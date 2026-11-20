@@ -29,8 +29,8 @@
 - 双语行：原文按中文行字数加权切块对应（同句拆多行时为长度加权近似
   对齐）；生成的字幕经「加载字幕」按时间轴映射为切片。
 
-API 互斥：worker 开始经 ``api_acquire`` 占用宿主互斥槽（与实时语音
-识别/制作字幕同模式），结束/失败/中断在 ``finally`` 释放。
+剪辑域槽：worker 开始经 ``api_acquire`` 占用宿主剪辑域局部槽（与制作
+字幕同模式，不阻塞前台其他 API），结束/失败/中断在 ``finally`` 释放。
 
 配置：复用实时 ASR 三键（``api_base_url_asr_rt`` / ``model_asr_rt`` /
 ``api_key_asr_rt``，不回退其它链路，任一为空由调用方降级提示）+ 翻译
@@ -399,7 +399,7 @@ def plan_subtitle_entries(
 
 
 # ---------------------------------------------------------------------------
-# 时间戳 ASR 采集（dashscope 延迟导入；互斥槽保证不与其它 API 并发）
+# 时间戳 ASR 采集（dashscope 延迟导入；剪辑域槽保证不与同窗口任务并发）
 # ---------------------------------------------------------------------------
 
 
@@ -407,8 +407,8 @@ class DashscopeSentenceClient:
     """DashScope Recognition 流式客户端：收集句末事件（毫秒时间戳）。
 
     基址/鉴权处理与 :class:`video.asr_rt.OpenAICompatRealtimeASR` 相同
-    （OpenAI 兼容基址 → DashScope WS 推理端点 + token 全局设置）；互斥
-    槽保证与实时识别/翻译等其它 API 使用不并发。dashscope 延迟导入：
+    （OpenAI 兼容基址 → DashScope WS 推理端点 + token 全局设置）；剪辑域
+    槽保证与同一剪辑窗口的其它任务不并发，不阻塞前台 API。dashscope 延迟导入：
     依赖缺失时构造即抛 :class:`RuntimeError`。
     """
 
@@ -1288,7 +1288,7 @@ def run_one_click(
 
 
 class OneClickSubtitleWorker(QThread):
-    """一键字幕后台线程：互斥槽占用 + 主流程执行 + 信号回主线程。
+    """一键字幕后台线程：剪辑域槽占用 + 主流程执行 + 信号回主线程。
 
     进度可见性：``stage`` 信号携带 ASR 阶段进度行（墙钟节流），
     ``entry_progress`` 携带逐批翻译/落盘进度（携带第 N/总句数）——均

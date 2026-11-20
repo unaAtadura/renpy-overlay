@@ -165,8 +165,8 @@ class RemoteScreenshotController:
     - ``locked_windows_provider``：返回全部双击锁定截图窗口
       （QuickMenu.locked_windows，栈序 = 创建序，含边框色可作目标标识）；
     - ``trigger``：批量截图翻译入口（宿主 request_screenshot_translation_batch，
-      len==1 时与原单窗口入口逐行为一致；含在途互斥与既有提示规则——本
-      控制器不重复实现互斥）；
+      len==1 时与原单窗口入口逐行为一致；含抓屏锁/域容量与既有提示规则——
+      本控制器不重复实现）；
     - ``window_factory`` / ``screen_center_provider``：窗口工厂与屏幕中心
       源（离线测试注入 stub，缺省为真实实现）；
     - ``user_hidden``：「隐藏遥控器」用户级显隐初值（config.
@@ -447,9 +447,9 @@ class RemoteScreenshotController:
         目标清单经 :meth:`collect_armed_regions` 取得（创建序 + 失效回收）；
         未装填忽略。自动化开启时单击交给自动化控制器（首轮/重启一轮语义，
         用户决议 A5，多瞄准器为批量轮）；关闭时走宿主批量入口（len==1 与
-        既有单窗口入口逐行为一致：在途互斥、既有提示、隐藏/抓屏/恢复时序
-        全部复用）。在途互斥由宿主负责（同一时刻只允许一个在途 API），
-        本控制器不重复实现。
+        既有单窗口入口逐行为一致：抓屏锁/域容量、既有提示、隐藏/抓屏/恢复
+        时序全部复用）。抓屏锁与批次域容量由宿主负责（批次域单飞、批次内
+        区域并发），本控制器不重复实现。
         """
         targets = self.collect_armed_regions()
         if not targets:

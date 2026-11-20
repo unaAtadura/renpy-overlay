@@ -8,7 +8,7 @@
 
 | 文档 | 一句话简介 | 覆盖主题 | 对应代码 |
 | --- | --- | --- | --- |
-| [architecture.md](architecture.md) | 双进程架构总览、端到端数据流、线程与互斥模型、日志与退出清理 | 总体设计 | `cli.py`、`logs.py`、`stream/`（装配层） |
+| [architecture.md](architecture.md) | 双进程架构总览、端到端数据流、线程与并发模型（功能域通道 + 上屏仲裁）、日志与退出清理 | 总体设计 | `cli.py`、`logs.py`、`stream/`（装配层，含 `api_lanes.py`/`display_queue.py`） |
 | [injection.md](injection.md) | 进程发现打分、PE 导出表解析、引导桩机器码、注入编排与跳过注入 | 发现与注入 | `discovery.py`、`win32api.py`、`pe.py`、`shellcode.py`、`injector.py`、`picker.py`、`folder_dialog.py` |
 | [dialogue-capture.md](dialogue-capture.md) | 注入代理的多层 Hook、去重、选项捕获、重连上报与卸载 | 游戏内对话捕获 | `payload/agent.py` |
 | [ipc.md](ipc.md) | NDJSON over TCP 通道：拓扑、报文类型表、握手与竞态处理 | 通信协议 | `ipc.py` + agent 发送侧 |

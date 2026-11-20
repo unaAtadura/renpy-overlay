@@ -11,10 +11,10 @@
   的截图窗口重建下拉列表（色块 + 颜色名区分窗口）；
 - 捕获按钮（补充需求 future_视频录制补充_实时asr）：把流式输出窗口当前
   内容填充到输入框并置光标于末尾（配合实时识别结束后把识别文本带进对话
-  窗翻译外文）；无 API 参与、不占互斥、不改标题提示，内容为空时忽略点击；
+  窗翻译外文）；无 API 参与、不占域槽、不改标题提示，内容为空时忽略点击；
 - OCR 按钮：仅当存在双击锁定的截图窗口时生效，识别选中颜色窗口的区域原文，
   成功后填充到输入框并置光标于末尾；不上屏正文窗，但遵守与发送相同的
-  "同时只允许一个 API 调用"互斥原则，冲突时忽略点击且不更新提示；
+  "对话域内单飞"约束，冲突时忽略点击且不更新提示；
 - 发送按钮（含输入框内 Ctrl+Enter）：添加对话专用系统提示词（令 AI 回复
   无标签无格式的纯文本）发给 AI，回复经宿主回调显示在流式输出窗口的正文窗；
   成功后把用户消息与回复成对写入 chat.db；不保存上下文，每次只发本次消息；
@@ -27,7 +27,7 @@
 - 线程模型与流式悬浮窗一致：Qt 只在主线程操作，OCR / 发送在守护线程执行，
   结果经内部队列由 QTimer（80ms）统一消费。
 
-依赖全部经构造回调注入（store / 控制模块 / 宿主互斥与显示回调），本窗口
+依赖全部经构造回调注入（store / 控制模块 / 宿主对话域与显示回调），本窗口
 不依赖宿主类型；关闭 = 隐藏（closeEvent 拦截，与截图/识曲历史窗口同一
 约定），单例复用，宿主退出时统一销毁。
 """
@@ -207,12 +207,12 @@ class AIChatWindow(QWidget):
         self._config = app_config
         self._notify = notify  # 宿主标题窗文案出口
         self._display_reply = display_reply  # 宿主流式正文窗显示出口
-        self._api_available = api_available  # 宿主互斥：当前是否有 API 请求在途
-        self._api_acquire = api_acquire  # 宿主互斥：占用（占用后方可在后台调 API）
-        self._api_release = api_release  # 宿主互斥：释放
+        self._api_available = api_available  # 宿主对话域：当前是否有请求在途
+        self._api_acquire = api_acquire  # 宿主对话域：占用（占用后方可在后台调 API）
+        self._api_release = api_release  # 宿主对话域：释放
         self._capture_locked = capture_locked  # 宿主抓屏：隐藏窗口取锁定窗口干净画面
         # 流式输出窗口当前内容提供者（补充需求：「捕获」按钮的内容来源；
-        # 无 API 参与、不占互斥，None 时点击降级为忽略）
+        # 无 API 参与、不占域槽，None 时点击降级为忽略）
         self._capture_stream_text = capture_stream_text
         # 游戏窗口 rect 提供者（物理像素 ltrb；None/不可用时尺寸不钳制）
         self._game_rect_provider = game_rect_provider
@@ -366,7 +366,7 @@ class AIChatWindow(QWidget):
             self._queue.put(("ocr_fail", {"seq": seq, "error": str(exc)}))
 
     def _handle_ocr_done(self, payload: dict) -> None:
-        """主线程：OCR 成功收尾——释放互斥、提示成功、原文填充输入框并置光标末尾。"""
+        """主线程：OCR 成功收尾——释放对话域槽、提示成功、原文填充输入框并置光标末尾。"""
         self._api_release()
         self._notify(TITLE_OCR_OK)
         text = str(payload.get("text") or "")
@@ -381,7 +381,7 @@ class AIChatWindow(QWidget):
         logger.info("OCR 成功（seq=%s，原文 %d 字），已填充到输入框", payload.get("seq"), len(text))
 
     def _handle_ocr_fail(self, payload: dict) -> None:
-        """主线程：OCR 失败收尾——释放互斥、提示失败。"""
+        """主线程：OCR 失败收尾——释放对话域槽、提示失败。"""
         self._api_release()
         self._notify(TITLE_OCR_FAILED)
         logger.warning("OCR 失败（seq=%s）：%s", payload.get("seq"), payload.get("error"))
@@ -425,7 +425,7 @@ class AIChatWindow(QWidget):
             self._queue.put(("chat_fail", {"seq": seq, "error": str(exc)}))
 
     def _handle_chat_done(self, payload: dict) -> None:
-        """主线程：发送成功收尾——释放互斥、提示成功、正文窗显示回复、成对落库。"""
+        """主线程：发送成功收尾——释放对话域槽、提示成功、正文窗显示回复、成对落库。"""
         self._api_release()
         self._notify(TITLE_SEND_OK)
         reply = str(payload.get("reply") or "").strip()
@@ -443,7 +443,7 @@ class AIChatWindow(QWidget):
             self._input.clear()  # 需求：取消勾选时发送（成功）后清空文本框
 
     def _handle_chat_fail(self, payload: dict) -> None:
-        """主线程：发送失败收尾——释放互斥、提示失败（输入框内容保留）。"""
+        """主线程：发送失败收尾——释放对话域槽、提示失败（输入框内容保留）。"""
         self._api_release()
         self._notify(TITLE_SEND_FAILED)
         logger.warning("对话发送失败（seq=%s）：%s", payload.get("seq"), payload.get("error"))

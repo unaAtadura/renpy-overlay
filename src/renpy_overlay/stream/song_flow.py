@@ -1,10 +1,10 @@
-"""听歌识曲的门面 Mixin：录制系统音频 + Shazam 识别（与翻译共用互斥）。
+"""听歌识曲的门面 Mixin：录制系统音频 + Shazam 识别（识曲域局部槽）。
 
 宿主依赖（经 ``self`` 访问，由 :class:`StreamOverlayCore.__init__` 初始化）：
-``_closed`` / ``_recognizing`` / ``_chat_busy`` / ``_translating`` /
-``_config`` / ``_translation_seq`` / ``_song_stop`` / ``_record_deadline`` /
-``_record_timer`` / ``_queue`` / ``_song_store``，以及 ``_update_title`` /
-``_display_text``。
+``_closed`` / ``_recognizing`` / ``_song_ticket`` / ``_config`` /
+``_song_stop`` / ``_record_deadline`` / ``_record_timer`` / ``_queue`` /
+``_song_store``，以及 ``_start_lane`` / ``_finish_lane`` / ``_abort_lane`` /
+``_update_title`` / ``_display_text``。
 """
 
 from __future__ import annotations

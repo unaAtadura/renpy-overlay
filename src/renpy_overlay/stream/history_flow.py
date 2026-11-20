@@ -1,4 +1,4 @@
-"""历史窗口与 AI 对话窗口的门面 Mixin：单例窗口打开 + 对话互斥槽。
+"""历史窗口与 AI 对话窗口的门面 Mixin：单例窗口打开 + 对话域局部槽。
 
 宿主依赖（经 ``self`` 访问，由 :class:`StreamOverlayCore.__init__` 初始化）：
 ``_screenshot_store`` / ``_history_window`` / ``_song_store`` /
@@ -29,7 +29,7 @@ logger = logging.getLogger("renpy_overlay.stream_window")
 
 
 class HistoryFlowMixin:
-    """各类历史窗口 / AI 对话窗口的单例管理与对话 API 互斥槽。"""
+    """各类历史窗口 / AI 对话窗口的单例管理与对话域局部槽。"""
 
     # -- 历史窗口（单例复用，每次刷新数据） -----------------------------------
 
@@ -129,7 +129,7 @@ class HistoryFlowMixin:
             entries,
         )
 
-    # -- AI 对话（快捷菜单打开窗口；OCR/发送与翻译/识曲共用同一互斥原则） ------
+    # -- AI 对话（快捷菜单打开窗口；OCR/发送使用对话域局部槽） ----------------
 
     def _open_chat(self) -> None:
         """打开 AI 对话窗口（单例复用，每次打开重置交互状态并重建下拉列表）。"""

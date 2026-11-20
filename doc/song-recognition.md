@@ -6,7 +6,7 @@
 
 快捷菜单「听歌识曲」——**纯后台行为**（无新窗口/弹窗）：录制 `recording_duration`（默认 8 秒，最小 3）系统音频交 Shazam 识别。标题窗提示录制倒计时（建议关闭游戏音效提升识别率）/ 录制失败 / 识曲中 / 识曲成功 / 识曲失败；成功时正文窗显示「歌曲名 / 艺术家」，失败提示"多次失败可能是这首歌没有被收录"。
 
-互斥与打断：与翻译/截图翻译/AI 对话共用"同时仅一个 API 请求"互斥（在途时点击被忽略且不更新提示）；**双击**（悬浮窗锁定交互）可打断录制与识曲（识别结果作废）。
+并发与打断：识曲域内单飞（在途时点击被忽略且不更新提示），但不再被翻译/截图翻译/AI 对话阻塞；结果经上屏仲裁队列显示；**双击**（悬浮窗锁定交互）可打断录制与识曲（识别结果作废）。
 
 ## 2. 系统音频录制（recorder.py）
 
@@ -56,4 +56,4 @@ CREATE TABLE IF NOT EXISTS music_master (
 
 - 持续版环回录音（视频录制复用）：[video.md](video.md)
 - game_song.db 汇总：[history-and-storage.md](history-and-storage.md)
-- 互斥模型：[architecture.md](architecture.md) §4
+- 并发模型：[architecture.md](architecture.md) §4

@@ -569,7 +569,7 @@ class PrebuildWindow(QMainWindow):
 
     @property
     def is_running(self) -> bool:
-        """后台任务在途（宿主 is_busy 互斥判定用）。"""
+        """后台任务在途（宿主/窗口状态判定用）。"""
         return self._state == STATE_RUNNING
 
     def _apply_state(self) -> None:

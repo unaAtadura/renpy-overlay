@@ -1,12 +1,13 @@
 """流式翻译与自动翻译的门面 Mixin：SSE 流式链路 + 轮询与两级缓存。
 
 宿主依赖（经 ``self`` 访问，由 :class:`StreamOverlayCore.__init__` 初始化）：
-``_closed`` / ``skip_injection`` / ``_translating`` / ``_recognizing`` /
-``_chat_busy`` / ``_last_say`` / ``_translation_seq`` / ``_stream_seq`` /
-``_current_stop`` / ``_last_translation_input`` / ``_config`` / ``_queue`` /
-``_translation_cache`` / ``_translation_store`` / ``_body_window`` /
-``_auto_translate_on`` / ``_auto_timer`` / ``_locked`` / ``_lock_started_at`` /
-``_auto_skip_reason``，以及 ``_update_title`` / ``_display_text``。
+``_closed`` / ``skip_injection`` / ``_translating`` / ``_last_say`` /
+``_translation_seq`` / ``_stream_seq`` / ``_last_translation_input`` /
+``_config`` / ``_queue`` / ``_translation_cache`` / ``_translation_store`` /
+``_body_window`` / ``_auto_translate_on`` / ``_auto_timer`` / ``_locked`` /
+``_lock_started_at`` / ``_auto_skip_reason``，以及 ``_start_lane`` /
+``_finish_lane`` / ``_abort_lane`` / ``_update_title`` / ``_display_text`` /
+``_enqueue_api_text`` / ``_feed_api_stream`` / ``_finish_api_stream``。
 """
 
 from __future__ import annotations
@@ -368,8 +369,8 @@ class StreamTranslateMixin:
     def _begin_menu_prompt_merge(self) -> None:
         """消费 choice 登记的提问原文：两级缓存优先，未命中发起独立翻译线程。
 
-        在自动翻译守卫全部通过后调用（锁定/间隔/识曲/对话互斥共用同一守卫
-        链，实时语音识别开启期间不会进入）。选项译文目标与既有链路不变；
+        在自动翻译守卫全部通过后调用（锁定/间隔/文本域在途共用同一守卫
+        链，截图/识曲/对话不再阻塞）。选项译文目标与既有链路不变；
         提问译文经独立世代号（``_menu_prompt_seq``）合并，迟到结果作废。
         """
         raw = self._menu_prompt_pending_input
