@@ -16,6 +16,12 @@ import threading
 import time
 
 from .. import translator
+from .api_display import (
+    display_api_text,
+    fail_api_stream,
+    finish_api_stream,
+)
+from .api_lanes import DOMAIN_TRANSLATE, LaneTicket
 
 logger = logging.getLogger("renpy_overlay.stream_window")
 
@@ -26,14 +32,14 @@ class StreamTranslateMixin:
     # ------------------------------------------------------------ 翻译（流式）
 
     def _start_translation(self, origin: str = "manual") -> None:
-        """发起流式翻译请求（仅主线程调用）。同一时刻只允许一条在途请求。"""
+        """发起流式翻译请求（仅主线程调用）。文本域内单飞，不阻塞其他域。"""
         label = "自动触发" if origin == "auto" else "单击触发"
         if self.skip_injection:
             # 跳过注入模式：无游戏文本捕获（需求：单击/自动翻译不可用）
             logger.info("跳过注入模式：%s翻译不可用（需注入捕获游戏文本）", label)
             return
-        if self._translating or self._recognizing or self._chat_busy:
-            logger.info("已有请求在途（翻译/识曲/对话），忽略本次%s翻译", label)
+        if self._translating:
+            logger.info("已有翻译请求在途，忽略本次%s翻译", label)
             return
         say = self._last_say or {}
         what = str(say.get("what") or "").strip()
@@ -41,6 +47,15 @@ class StreamTranslateMixin:
             logger.info("暂无可翻译的捕获文本，跳过翻译请求")
             return
         who = str(say.get("who") or "").strip()
+        start_lane = getattr(self, "_start_lane", None)
+        if start_lane is None:
+            ticket, stop = 0, threading.Event()  # 离线 stub：无域通道
+        else:
+            started = start_lane(DOMAIN_TRANSLATE)
+            if started is None:
+                return
+            ticket, stop = started
+        epoch = int(getattr(self, "_content_epoch", 0))
         self._translating = True
         self._translation_seq += 1
         seq = self._translation_seq
@@ -52,7 +67,7 @@ class StreamTranslateMixin:
         api_options = self._api_options()
         thread = threading.Thread(
             target=self._translate_worker,
-            args=(seq, who, what, origin, api_options),
+            args=(ticket, epoch, seq, who, what, origin, api_options, stop),
             name=f"stream-translate-{seq}",
             daemon=True,
         )
@@ -71,20 +86,33 @@ class StreamTranslateMixin:
         }
 
     def _translate_worker(
-        self, seq: int, who: str, what: str, origin: str, api_options: dict
+        self,
+        ticket: LaneTicket | int,
+        epoch: int,
+        seq: int,
+        who: str,
+        what: str,
+        origin: str,
+        api_options: dict,
+        stop: threading.Event,
     ) -> None:
         """后台线程：SSE 流式翻译，增量逐块入队，结果只经队列回主线程。"""
-        stop = threading.Event()
-        self._current_stop = stop
         chunks: list[str] = []
         try:
             for piece in translator.translate_text_stream(what, **api_options):
                 if stop.is_set():
                     return  # 已作废：停止喂块，也不投递结束消息
                 chunks.append(piece)
-                self._queue.put(("chunk", {"seq": seq, "text": piece}))
+                self._queue.put(
+                    (
+                        "chunk",
+                        {"seq": seq, "ticket": ticket, "epoch": epoch, "text": piece},
+                    )
+                )
             message = {
                 "seq": seq,
+                "ticket": ticket,
+                "epoch": epoch,
                 "ok": True,
                 "who": who,
                 "what": "".join(chunks),
@@ -95,42 +123,90 @@ class StreamTranslateMixin:
             if stop.is_set():
                 return
             logger.debug("翻译请求失败（seq=%d）：%s", seq, exc)
-            message = {"seq": seq, "ok": False, "who": who, "error": str(exc), "origin": origin}
+            message = {
+                "seq": seq,
+                "ticket": ticket,
+                "epoch": epoch,
+                "ok": False,
+                "who": who,
+                "error": str(exc),
+                "origin": origin,
+            }
         self._queue.put(("translation", message))
 
     def _handle_translation(self, item: dict) -> None:
-        """主线程：校验世代号后收尾（正文已由增量流式呈现完整译文）。"""
+        """主线程：校验域 ticket 与内容世代后收尾（缓存仍写，显示经队列）。"""
+        ticket = item.get("ticket")
+        lanes = getattr(self, "_lanes", None)
         seq = item.get("seq")
-        if seq != self._translation_seq:
-            logger.info("翻译结果已过期（seq=%s，当前=%s），丢弃", seq, self._translation_seq)
-            return
-        self._translating = False
+        if lanes is not None and isinstance(ticket, LaneTicket):
+            if not lanes.is_latest(ticket):
+                logger.info("翻译结果已过期（%s#%d），丢弃", ticket.domain, ticket.seq)
+                finish_lane = getattr(self, "_finish_lane", None)
+                if finish_lane is not None:
+                    finish_lane(ticket)
+                return
+            finish_lane = getattr(self, "_finish_lane", None)
+            if finish_lane is not None:
+                finish_lane(ticket)
+            self._translating = False
+            display_ticket: LaneTicket | int = ticket
+            seq = ticket.seq
+        else:
+            # 兼容旧 stub / 旧 payload：退回文本域全局世代号
+            if seq != self._translation_seq:
+                logger.info("翻译结果已过期（seq=%s，当前=%s），丢弃", seq, self._translation_seq)
+                return
+            self._translating = False
+            display_ticket = int(seq or 0)
+        current_epoch = int(getattr(self, "_content_epoch", 0))
+        epoch_raw = item.get("epoch")
+        epoch = current_epoch if epoch_raw is None else int(epoch_raw)
+        stale_epoch = epoch < current_epoch
         if not item.get("ok"):
             logger.warning("翻译失败：%s", item.get("error"))
-            self._update_title("翻译失败")  # 部分流内容保留在正文区，便于排查
+            if stale_epoch:
+                queue = getattr(self, "_display_queue", None)
+                if queue is not None:
+                    queue.abort_stream(DOMAIN_TRANSLATE, int(seq))
+                logger.info("翻译失败（seq=%s）结果已过期，不改标题", seq)
+            else:
+                fail_api_stream(self, DOMAIN_TRANSLATE, display_ticket, "翻译失败")
             return
         who = str(item.get("who") or "").strip()
         text = str(item.get("what") or "").strip()
         if not text:
             logger.warning("翻译返回空文本，保持当前显示")
-            self._update_title("翻译失败")
-            return
-        if self._stream_seq != seq or self._config.translate_window_style == 2:
-            # 兜底：全程无有效增量时整段补显；style=2 整段汇总上屏（已确认
-            # 决议：增量不入正文，完成后整段替换显示）。Menu 合并期间增量
-            # 已被抑制、必走本分支：选项译文不单独上屏，交给合并呈现器
-            if self._menu_prompt_input is not None:
-                self._menu_choice_translated = text
-                self._present_menu_translation()
-                logger.info(
-                    "翻译完成（seq=%s），选项译文并入 Menu 合并呈现（%d 字）", seq, len(text)
-                )
+            if stale_epoch:
+                queue = getattr(self, "_display_queue", None)
+                if queue is not None:
+                    queue.abort_stream(DOMAIN_TRANSLATE, int(seq))
             else:
-                self._display_text((who + "\n" if who else "") + text + "\n")
-                logger.info("翻译完成（seq=%s），译文整段上屏（%d 字）", seq, len(text))
-        else:
+                fail_api_stream(self, DOMAIN_TRANSLATE, display_ticket, "翻译失败")
+            return
+        if stale_epoch:
+            # 新游戏内容已抢占正文：结果仍写缓存，但不上屏、不改标题
+            queue = getattr(self, "_display_queue", None)
+            if queue is not None:
+                queue.abort_stream(DOMAIN_TRANSLATE, int(seq))
+            logger.info("翻译完成（seq=%s），内容世代已过期：仅写缓存不上屏", seq)
+        elif self._menu_prompt_input is not None:
+            self._menu_choice_translated = text
+            self._present_menu_translation()
+            logger.info("翻译完成（seq=%s），选项译文并入 Menu 合并呈现（%d 字）", seq, len(text))
+        elif self._stream_seq == seq and self._config.translate_window_style != 2:
+            finish_api_stream(self, DOMAIN_TRANSLATE, display_ticket, text, "翻译完成")
             logger.info("翻译完成（seq=%s），译文已流式呈现（%d 字）", seq, len(text))
-        self._update_title("翻译完成")
+        else:
+            display_api_text(
+                self,
+                DOMAIN_TRANSLATE,
+                display_ticket,
+                epoch,
+                (who + "\n" if who else "") + text + "\n",
+                "翻译完成",
+            )
+            logger.info("翻译完成（seq=%s），译文整段上屏（%d 字）", seq, len(text))
         # 成功后同步写入两级缓存（手动 / 自动一致）：内存覆盖视为新写入，
         # 数据库 UPSERT 覆盖同一原文的旧译文；失败由各自模块内部降级并记日志
         input_text = str(item.get("input") or "").strip()
@@ -148,12 +224,29 @@ class StreamTranslateMixin:
             logger.warning("翻译结果缺少原文，跳过缓存写入")
 
     def _abort_translation(self, reason: str) -> None:
-        """作废在途翻译：世代号递增使结果不再上屏，stop 让网络等待尽快结束。"""
+        """作废在途翻译：域 ticket 中止 + stop 置位，迟到结果不再上屏。"""
+        lanes = getattr(self, "_lanes", None)
+        if lanes is not None:
+            ticket = None
+            for active in lanes.active():
+                if active.domain == DOMAIN_TRANSLATE:
+                    ticket = active
+                    break
+            if ticket is None:
+                return
+            abort = getattr(self, "_abort_lane", None)
+            if abort is not None:
+                abort(ticket, reason)
+            self._translation_seq += 1
+            self._translating = False
+            logger.info("已中止在途翻译（%s）：结果作废，界面保持当前状态", reason)
+            return
+        # 离线 stub：旧行为（单 stop）
         if not self._translating:
             return
         self._translation_seq += 1
         self._translating = False
-        stop = self._current_stop
+        stop = getattr(self, "_current_stop", None)
         if stop is not None:
             stop.set()
         logger.info("已中止在途翻译（%s）：结果作废，界面保持当前状态", reason)
@@ -213,16 +306,9 @@ class StreamTranslateMixin:
         if what == self._last_translation_input:
             self._auto_note_skip("该条原文已翻译过")
             return
-        if self._recognizing:
-            # 听歌识曲在途：识曲结果即将整屏替换正文，缓存命中也不上屏
-            self._auto_note_skip("听歌识曲进行中")
-            return
-        if self._chat_busy:
-            self._auto_note_skip("AI 对话请求在途")
-            return
 
         # Menu 合并：消费 choice 登记的提问原文（两级缓存/独立翻译线程），
-        # 与随后的选项译文共用同一守卫链（锁定/间隔/识曲/对话互斥）
+        # 与随后的选项译文共用同一守卫链（锁定/间隔/文本域在途）
         self._begin_menu_prompt_merge()
 
         # 缓存命中优先：依次查内存与数据库，任一级命中则直接上屏并记录"已翻译"
@@ -255,13 +341,21 @@ class StreamTranslateMixin:
             # 在途请求针对的是旧原文：作废它，避免其结果稍后覆盖本次命中内容
             self._abort_translation(f"自动翻译{source}命中")
         logger.info("自动翻译%s命中（原文 %d 字）：直接上屏，未发起网络请求", source, len(what))
-        self._update_title("翻译完成")
         if self._menu_prompt_input is not None:
             # Menu 合并期间：选项译文暂存，与提问译文整合后一次性整替上屏
             self._menu_choice_translated = translated
             self._present_menu_translation()
             return
-        self._display_text((who + "\n" if who else "") + translated + "\n")
+        lanes = getattr(self, "_lanes", None)
+        ticket = lanes.latest(DOMAIN_TRANSLATE) if lanes is not None else 0
+        display_api_text(
+            self,
+            DOMAIN_TRANSLATE,
+            ticket,
+            int(getattr(self, "_content_epoch", 0)),
+            (who + "\n" if who else "") + translated + "\n",
+            "翻译完成",
+        )
 
     def _auto_note_skip(self, reason: str) -> None:
         if reason == self._auto_skip_reason:
@@ -378,4 +472,13 @@ class StreamTranslateMixin:
         logger.info(
             "Menu 合并译文上屏（提问 %d 字 + 选项 %d 字）", len(prompt_part), len(choice_part)
         )
-        self._display_text(merged)
+        lanes = getattr(self, "_lanes", None)
+        ticket = lanes.latest(DOMAIN_TRANSLATE) if lanes is not None else 0
+        display_api_text(
+            self,
+            DOMAIN_TRANSLATE,
+            ticket,
+            int(getattr(self, "_content_epoch", 0)),
+            merged,
+            "翻译完成",
+        )

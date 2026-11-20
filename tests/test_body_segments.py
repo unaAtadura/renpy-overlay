@@ -39,6 +39,32 @@ def _drain(window) -> None:
         window._append_token(window._pending.pop(0))
 
 
+def test_body_is_typing_reflects_pending_queue(qapp):
+    """上屏队列就绪判定：待显示 token 未消化完时 is_typing=True。"""
+    window = _make_body()
+    window.begin_stream()
+    window.feed_text("你好")
+    assert window.is_typing is True
+    _drain(window)
+    assert window.is_typing is False
+
+
+def test_body_is_following_reflects_review_state(qapp):
+    """用户滚轮回看（_follow=False）时 is_following=False，队列应延后上屏。"""
+    window = _make_body()
+    assert window.is_following is True
+    window._follow = False
+    assert window.is_following is False
+
+
+def test_style2_body_is_never_typing(qapp):
+    """style=2 无打字机队列：feed_text 后仍 is_typing=False。"""
+    window = _make_body(Style2BodyWindow)
+    window.begin_stream()
+    window.feed_text("你好")
+    assert window.is_typing is False
+
+
 # ---- flatten_region_text：区域译文压平（纯函数） -------------------------------
 
 

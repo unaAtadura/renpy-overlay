@@ -81,6 +81,8 @@ JSON 非法、字段类型不对时逐项回退默认值并记录日志（不回
       "tl_langs": [],                     # 预构建 tl 语言过滤；空列表 = 全部语言
       "last_game_dir": "",                # 预构建上次选择的游戏目录（启动时预填）
       "quick_menu_anchor_diameter": 40,   # 快捷菜单锚点圆形窗口直径（像素）
+      "screenshot_api_concurrency": 3,    # 批量截图并发请求上限（遥控批量/自动化多瞄准器；1=串行）
+      "display_hold_seconds": 1.2,        # 上屏队列最短停留秒数（0=几乎立即替换）
     }
 """
 
@@ -290,6 +292,16 @@ MAX_RETRIES_LIMIT = 10
 DEFAULT_QUICK_MENU_ANCHOR_DIAMETER = 40
 #: 直径下限：再小无法承载图标与点击，低于回退默认（与遥控截图小圆窗同口径）
 MIN_QUICK_MENU_ANCHOR_DIAMETER = 20
+#: 前台批量截图并发（feat/api-concurrency）：遥控批量与自动化多瞄准器每轮
+#: 同时在途的 vision 请求上限；1 = 恢复串行（既有行为）。
+DEFAULT_SCREENSHOT_API_CONCURRENCY = 3
+MIN_SCREENSHOT_API_CONCURRENCY = 1
+MAX_SCREENSHOT_API_CONCURRENCY = 8
+#: 上屏仲裁队列最短停留（秒）：新 API 结果替换正文前至少保留的可读时间；
+#: 0 = 关闭停留门（仍受打字机/用户回看/世代号约束）。
+DEFAULT_DISPLAY_HOLD_SECONDS = 1.2
+MIN_DISPLAY_HOLD_SECONDS = 0.0
+MAX_DISPLAY_HOLD_SECONDS = 10.0
 
 
 @dataclass(frozen=True)
@@ -387,6 +399,9 @@ class AppConfig:
     last_game_dir: str = DEFAULT_LAST_GAME_DIR
     # 快捷菜单锚点：直径初始默认值（layout.json 记录值恢复时优先）
     quick_menu_anchor_diameter: int = DEFAULT_QUICK_MENU_ANCHOR_DIAMETER
+    # 前台 API 并发与上屏仲裁（feat/api-concurrency）
+    screenshot_api_concurrency: int = DEFAULT_SCREENSHOT_API_CONCURRENCY
+    display_hold_seconds: float = DEFAULT_DISPLAY_HOLD_SECONDS
 
 
 def default_path() -> Path:
@@ -506,6 +521,8 @@ def _write_defaults(target: Path) -> None:
     payload["tl_langs"] = list(DEFAULT_TL_LANGS)
     payload["last_game_dir"] = DEFAULT_LAST_GAME_DIR
     payload["quick_menu_anchor_diameter"] = DEFAULT_QUICK_MENU_ANCHOR_DIAMETER
+    payload["screenshot_api_concurrency"] = DEFAULT_SCREENSHOT_API_CONCURRENCY
+    payload["display_hold_seconds"] = DEFAULT_DISPLAY_HOLD_SECONDS
     try:
         target.write_text(
             json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
@@ -605,6 +622,20 @@ def _read_int_in_range(raw: dict, key: str, default: int, minimum: int, maximum:
         logger.warning("%s 超出 %d..%d（%r），回退默认 %d", key, minimum, maximum, value, default)
         return default
     return int(value)
+
+
+def _read_float_in_range(
+    raw: dict, key: str, default: float, minimum: float, maximum: float
+) -> float:
+    """带上下限的浮点字段校验：类型不对或越界 → 回退默认值。"""
+    value = raw.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        logger.warning("%s 不是数字（%r），回退默认 %s", key, value, default)
+        return default
+    if not minimum <= float(value) <= maximum:
+        logger.warning("%s 超出 %s..%s（%r），回退默认 %s", key, minimum, maximum, value, default)
+        return default
+    return float(value)
 
 
 def _read_tl_langs(raw: dict) -> tuple[str, ...]:
@@ -983,6 +1014,20 @@ def load_config(path: Path | None = None) -> AppConfig:
             DEFAULT_QUICK_MENU_ANCHOR_DIAMETER,
             MIN_QUICK_MENU_ANCHOR_DIAMETER,
         ),
+        screenshot_api_concurrency=_read_int_in_range(
+            raw,
+            "screenshot_api_concurrency",
+            DEFAULT_SCREENSHOT_API_CONCURRENCY,
+            MIN_SCREENSHOT_API_CONCURRENCY,
+            MAX_SCREENSHOT_API_CONCURRENCY,
+        ),
+        display_hold_seconds=_read_float_in_range(
+            raw,
+            "display_hold_seconds",
+            DEFAULT_DISPLAY_HOLD_SECONDS,
+            MIN_DISPLAY_HOLD_SECONDS,
+            MAX_DISPLAY_HOLD_SECONDS,
+        ),
     )
     logger.info(
         "配置已加载：auto_translate=%s，interval=%.1fs，show_original_text=%s，"
@@ -1001,7 +1046,8 @@ def load_config(path: Path | None = None) -> AppConfig:
         "prebuild（max=%d，initial=%d，increase_after=%d，latency_guard=%.1fs，"
         "circuit_break=%d，retries=%d，include_tl=%s，tl_langs=%s），"
         "last_game_dir=%s，"
-        "anchor_diameter=%d",
+        "anchor_diameter=%d，"
+        "foreground_api（screenshot_concurrency=%d，display_hold=%.2fs）",
         app_config.auto_translate,
         app_config.auto_translate_interval,
         app_config.show_original_text,
@@ -1063,5 +1109,7 @@ def load_config(path: Path | None = None) -> AppConfig:
         list(app_config.tl_langs) or "<全部>",
         app_config.last_game_dir or "<无>",
         app_config.quick_menu_anchor_diameter,
+        app_config.screenshot_api_concurrency,
+        app_config.display_hold_seconds,
     )
     return app_config

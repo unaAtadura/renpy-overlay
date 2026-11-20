@@ -498,6 +498,16 @@ class BodyWindow(_StreamWindowBase):
         """锁定态拖拽滚动进行中（宿主据此把 motion 喂给拖拽滚动而非窗口拖动）。"""
         return self._drag_scroll_active
 
+    @property
+    def is_typing(self) -> bool:
+        """打字机是否仍有待显示 token（上屏队列据此延后替换）。"""
+        return bool(self._pending)
+
+    @property
+    def is_following(self) -> bool:
+        """正文是否处于跟随态（False = 用户滚轮回看，队列延后上屏）。"""
+        return self._follow
+
     def begin_stream(self) -> None:
         """开始一段新的内容：清屏并恢复固定显示第一行（由宿主在内容切换时调用）。"""
         self.clear()

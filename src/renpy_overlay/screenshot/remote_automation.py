@@ -627,6 +627,9 @@ class RemoteAutomationController:
         self._settle_candidate: Signature | None = None  # 观察候选帧哈希(最后一张变化帧)
         self._settle_count = 0  # 已确认与候选相似的帧数（含进入帧）
         self._timer: object | None = None
+        # 轮次世代号（feat/api-concurrency）：重启轮/停止周期/装填变化时自增；
+        # 宿主提交时捕获、回执时不符则丢弃，避免并发后旧轮迟到结果污染新轮。
+        self._generation = 0
         # ---- 实验观测（[hash-exp] 日志专用，不影响行为） ----
         self._exp_seq = 0  # 周期 tick 轮次计数（首轮/重启轮不计入）
         self._settle_refresh_streak = 0  # settle 候选连续刷新计数（像素噪声观测）
@@ -651,6 +654,11 @@ class RemoteAutomationController:
     def remote_hidden(self) -> bool:
         """A/B 当前是否被用户隐藏（「隐藏遥控器/显示遥控器」文案依据）。"""
         return bool(self._get_windows_hidden())
+
+    @property
+    def generation(self) -> int:
+        """当前轮次世代号（宿主回执校验用；每次启动/重启/停止轮次自增）。"""
+        return self._generation
 
     # ---- 菜单入口（QuickMenu 点击分发） -------------------------------------------
 
@@ -750,6 +758,7 @@ class RemoteAutomationController:
         重启轮（auto 态再次单击 A，决议 A5）作为缓存错误命中的人工兜底：
         跳过两级缓存与稳定观察，强制发起一次 API 翻译。
         """
+        self._generation += 1
         capture = self._capture_current()
         if capture is None:
             return  # 抓屏失败/目标失效：不进入自动状态，等候再次点击
@@ -1081,6 +1090,7 @@ class RemoteAutomationController:
         单瞄准器首轮语义一致）；重启轮（auto 态再次单击 A）跳过两级缓存
         强制逐区域串行提交（决议 A5 批量化）。roster 由本次装填目标重建。
         """
+        self._generation += 1
         if self._hide_arm is not None:
             self._hide_arm()
         captures: list[tuple[Image.Image, Signature]] = []
@@ -1417,6 +1427,7 @@ class RemoteAutomationController:
         self._clear_settle()
         self._baseline = None
         self._stop_multi()
+        self._generation += 1
         if self._timer is not None:
             self._timer.stop()
 

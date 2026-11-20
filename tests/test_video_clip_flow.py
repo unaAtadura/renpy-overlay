@@ -65,10 +65,10 @@ def _make_host(**overrides):
             self.release_calls = 0
             self.hints: list[str] = []
 
-        def _acquire_chat_slot(self) -> None:
+        def _acquire_clip_slot(self) -> None:
             self.acquire_calls += 1
 
-        def _release_chat_slot(self) -> None:
+        def _release_clip_slot(self) -> None:
             self.release_calls += 1
 
         def hint(self, text: str) -> None:
@@ -98,8 +98,8 @@ def test_open_creates_window_with_host_injections():
     assert len(_StubEditorWindow.instances) == 1
     window = _StubEditorWindow.instances[0]
     assert window.init_kwargs["config"] is host._config
-    assert window.init_kwargs["api_acquire"] == host._acquire_chat_slot
-    assert window.init_kwargs["api_release"] == host._release_chat_slot
+    assert window.init_kwargs["api_acquire"] == host._acquire_clip_slot
+    assert window.init_kwargs["api_release"] == host._release_clip_slot
     assert window.init_kwargs["video_dir"] == "video-dir-for-None"
     assert window.init_kwargs["asr_store"] is host._asr_store
     assert window.show_calls == 1

@@ -28,6 +28,13 @@ from ..screenshot import (
 )
 from ..screenshot.remote_automation import signature_means, signature_to_bytes
 from ..screenshot.vision import translate_image_verified
+from .api_display import display_api_segments, display_api_text
+from .api_lanes import (
+    DOMAIN_REMOTE_AUTO,
+    DOMAIN_SCREENSHOT,
+    DOMAIN_SCREENSHOT_BATCH,
+    LaneTicket,
+)
 from .constants import SCREENSHOT_DWM_SETTLE_SECONDS
 
 logger = logging.getLogger("renpy_overlay.stream_window")
@@ -48,10 +55,15 @@ class ScreenshotFlowMixin:
         与截图翻译同一时序（需求「逻辑一致性」）：识别画面不能包含截图窗自身
         的半透明遮罩与彩色边框，也须防流式窗与截图窗重叠时的残影混入 —— 先
         隐藏截图窗与流式窗，等 DWM 移除旧帧后抓屏，再按 hide 前几何恢复显示。
-        ``on_done(image | None)`` 在主线程回调；过程不占用翻译互斥（调用方已
-        持有对话互斥槽），失败同样回调 None 由调用方收尾。
+        ``on_done(image | None)`` 在主线程回调；与手动/批量截图共用抓屏
+        时序锁（``_capture_in_progress``），锁被占用时回调 None 由调用方
+        按 OCR 失败收尾。
         """
         if self._closed:
+            on_done(None)
+            return
+        if self._capture_in_progress:
+            logger.info("已有抓屏时序在途，取消本次 OCR 抓屏")
             on_done(None)
             return
         try:
@@ -60,6 +72,7 @@ class ScreenshotFlowMixin:
             logger.warning("无法定位截图窗口区域，取消本次抓屏")
             on_done(None)
             return
+        self._capture_in_progress = True
         self._screenshot_suppress = True
         self._quick_menu.hide_all()
         self._remote_screenshot.hide_windows()  # A/B 随抓屏一并隐藏（与截图翻译同一时序）
@@ -80,27 +93,29 @@ class ScreenshotFlowMixin:
         )
 
     def request_screenshot_translation(self, window) -> None:
-        """截图窗口锁定态单击（主线程）：互斥检查 → 隐藏 → 截图 → 恢复 → 后台翻译。
+        """截图窗口锁定态单击（主线程）：抓屏锁 → 隐藏 → 截图 → 恢复 → 后台翻译。
 
-        与单击/自动翻译共用 ``_translating`` 互斥：存在任意在途翻译（含 AI
-        对话、识曲）则既不调 API 也不截图（防止译文被意外覆盖）。截图始终
-        走 API、不检索缓存，成功不写两级缓存（需求）。
+        截图域内单飞（防同一隐藏周期被并发抓屏打乱），但不阻塞文本翻译/
+        对话/识曲等其他域；抓屏期间 ``_capture_in_progress`` 阻止其他抓屏。
+        截图始终走 API、不检索缓存，成功不写两级缓存（需求）。
         """
         if self._closed:
             return
-        if self._translating or self._recognizing or self._chat_busy:
-            logger.info("已有请求在途（翻译/识曲/对话），忽略本次截图翻译")
+        if self._capture_in_progress:
+            logger.info("已有抓屏时序在途，忽略本次截图翻译")
             return
         try:
             bbox = win32api.window_rect(window.hwnd)
         except Exception:  # pragma: no cover - 窗口销毁竞态
             logger.warning("无法定位截图窗口区域，忽略本次截图翻译")
             return
-        self._translating = True
-        self._translation_seq += 1
-        seq = self._translation_seq
-        stop = threading.Event()
-        self._current_stop = stop
+        started = self._start_lane(DOMAIN_SCREENSHOT)
+        if started is None:
+            return
+        ticket, stop = started
+        epoch = self._content_epoch
+        seq = ticket.seq
+        self._capture_in_progress = True
         self._update_title("截图翻译中，翻译速度会更慢...")
         # 截图时短暂隐藏截图窗口与流式窗口，截图后发送 API 前恢复（需求时序）。
         # 记录 hide 前的物理几何（xywh，与 move_window 参数格式一致）：show() 可能
@@ -126,22 +141,28 @@ class ScreenshotFlowMixin:
         # 等待期间主线程照常泵事件（打字机动画与鼠标不冻结），避免整段 sleep 卡 UI
         QTimer.singleShot(
             int(SCREENSHOT_DWM_SETTLE_SECONDS * 1000),
-            lambda: self._capture_after_hide(seq, bbox, stop, saved_rects, was_visible),
+            lambda: self._capture_after_hide(
+                ticket, epoch, seq, bbox, stop, saved_rects, was_visible
+            ),
         )
 
-    def _capture_after_hide(self, seq: int, bbox, stop, saved_rects, was_visible: bool) -> None:
+    def _capture_after_hide(
+        self, ticket, epoch: int, seq: int, bbox, stop, saved_rects, was_visible: bool
+    ) -> None:
         """延迟抓屏终点（主线程）：抓屏 -> 恢复窗口显示 -> 起后台翻译线程。"""
         self._capture_restore_then(
             bbox,
-            lambda image: self._start_screenshot_worker(seq, image, stop),
+            lambda image: self._start_screenshot_worker(ticket, epoch, seq, image, stop),
             saved_rects,
             was_visible,
         )
 
-    def _start_screenshot_worker(self, seq: int, image, stop: threading.Event) -> None:
+    def _start_screenshot_worker(
+        self, ticket, epoch: int, seq: int, image, stop: threading.Event
+    ) -> None:
         """抓屏回调（主线程）：失败收敛为翻译失败，成功则起后台翻译线程。"""
         if image is None:
-            self._translating = False
+            self._finish_lane(ticket)
             self._update_title("翻译失败")
             return
         logger.info("发起截图翻译（seq=%d，区域 %dx%d）", seq, image.width, image.height)
@@ -156,7 +177,7 @@ class ScreenshotFlowMixin:
         }
         thread = threading.Thread(
             target=self._screenshot_worker,
-            args=(seq, image, stop, api_options),
+            args=(ticket, epoch, seq, image, stop, api_options),
             name=f"screenshot-translate-{seq}",
             daemon=True,
         )
@@ -170,6 +191,7 @@ class ScreenshotFlowMixin:
         一一对应；窗口已关闭时直接返回、不再回调。回调在主线程同步执行。
         """
         if self._closed:
+            self._capture_in_progress = False
             return
         image = None
         try:
@@ -185,9 +207,10 @@ class ScreenshotFlowMixin:
 
         截图窗 show_all、A/B 无条件恢复（不受布局锁定分支影响）、流式窗
         按 hide 前物理几何原样还原（show() 可能重应用 Qt 逻辑几何，锁定态
-        无人矫正，必须显式还原）。
+        无人矫正，必须显式还原）；同时释放抓屏时序锁。
         """
         self._screenshot_suppress = False
+        self._capture_in_progress = False
         self._quick_menu.show_all()
         self._remote_screenshot.show_windows()  # A/B 无条件恢复（不受布局锁定分支影响）
         if was_visible:
@@ -211,7 +234,9 @@ class ScreenshotFlowMixin:
             "verify": self._config.screenshot_verify_translation,
         }
 
-    def _screenshot_worker(self, seq: int, image, stop: threading.Event, api_options: dict) -> None:
+    def _screenshot_worker(
+        self, ticket, epoch: int, seq: int, image, stop: threading.Event, api_options: dict
+    ) -> None:
         """后台线程：宽高比约束副本 → 压缩至配置百分比 → vision API → 结果入队。
 
         原始截图与副本均为线程局部变量：翻译失败随 return 自然清除（需求）；
@@ -233,6 +258,8 @@ class ScreenshotFlowMixin:
                 (
                     "screenshot_done",
                     {
+                        "ticket": ticket,
+                        "epoch": epoch,
                         "seq": seq,
                         "text": text,
                         "original_jpeg": encode_jpeg_bytes(image),
@@ -244,28 +271,51 @@ class ScreenshotFlowMixin:
             if stop.is_set():
                 return
             logger.debug("截图翻译失败（seq=%d）：%s", seq, exc)
-            self._queue.put(("screenshot_fail", {"seq": seq, "error": str(exc)}))
+            self._queue.put(
+                (
+                    "screenshot_fail",
+                    {"ticket": ticket, "epoch": epoch, "seq": seq, "error": str(exc)},
+                )
+            )
 
     def _handle_screenshot_done(self, item: dict) -> None:
-        """主线程：校验世代号 → 正文显示译文 → 原图/缩略图落库（不写两级缓存）。
+        """主线程：校验域 ticket/世代 → 上屏队列 → 原图/缩略图落库（不写缓存）。
 
         截图翻译成功/失败与单击/自动翻译共用同一组标题文案（「翻译完成」/
         「翻译失败」）；跳过注入模式下文本翻译入口已禁用，该组文案仅由截图
         翻译触发（需求：共用提示需处理——入口禁用后不产生歧义）。
         """
+        ticket = item.get("ticket")
         seq = item.get("seq")
-        if seq != self._translation_seq:
-            logger.info("截图翻译结果已过期（seq=%s，当前=%s），丢弃", seq, self._translation_seq)
+        lanes = getattr(self, "_lanes", None)
+        if lanes is not None and isinstance(ticket, LaneTicket):
+            current = lanes.is_latest(ticket)
+            finish_lane = getattr(self, "_finish_lane", None)
+            if finish_lane is not None:
+                finish_lane(ticket)
+        else:
+            current = seq == self._translation_seq
+        if not current:
+            logger.info("截图翻译结果已过期（ticket=%s），丢弃", ticket)
             return
-        self._translating = False
+        epoch = int(item.get("epoch", getattr(self, "_content_epoch", 0)))
+        if epoch < int(getattr(self, "_content_epoch", 0)):
+            logger.info("截图翻译结果内容世代已过期（seq=%s），丢弃", seq)
+            return
         text = str(item.get("text") or "").strip()
         if not text:
             logger.warning("截图翻译返回空文本，保持当前显示")
             self._update_title("翻译失败")
             return
-        self._display_text(text + "\n")
-        self._update_title("翻译完成")
-        logger.info("截图翻译完成（seq=%d，译文 %d 字），已显示在正文窗", seq, len(text))
+        display_api_text(
+            self,
+            DOMAIN_SCREENSHOT,
+            ticket if ticket is not None else int(seq or 0),
+            epoch,
+            text + "\n",
+            "翻译完成",
+        )
+        logger.info("截图翻译完成（seq=%d，译文 %d 字），已进入上屏队列", seq, len(text))
         if self._screenshot_store is None:
             return  # 数据库不可用：仅显示不入库
         record_id = self._screenshot_store.insert(
@@ -279,28 +329,33 @@ class ScreenshotFlowMixin:
 
     def _handle_screenshot_fail(self, item: dict) -> None:
         """主线程：截图翻译失败收尾（提示与单击/自动一致；内存图像已随 worker 释放）。"""
+        ticket = item.get("ticket")
         seq = item.get("seq")
-        if seq != self._translation_seq:
-            logger.info(
-                "截图翻译失败结果已过期（seq=%s，当前=%s），丢弃", seq, self._translation_seq
-            )
+        lanes = getattr(self, "_lanes", None)
+        if lanes is not None and isinstance(ticket, LaneTicket):
+            current = lanes.is_latest(ticket)
+            finish_lane = getattr(self, "_finish_lane", None)
+            if finish_lane is not None:
+                finish_lane(ticket)
+        else:
+            current = seq == self._translation_seq
+        if not current:
+            logger.info("截图翻译失败结果已过期（ticket=%s），丢弃", ticket)
             return
-        self._translating = False
         logger.warning("截图翻译失败：%s", item.get("error"))
         self._update_title("翻译失败")
 
     # -- 遥控截图批量链路（多瞄准器：一次隐藏周期抓全部区域 + 严格串行 API） ----
 
     def request_screenshot_translation_batch(self, targets) -> None:
-        """遥控截图批量入口：单装填零变化委托；多装填严格串行批量编排。
+        """遥控截图批量入口：单装填零变化委托；多装填批量编排（批次域单飞）。
 
         len==1 直接走既有单窗口入口（需求：装填数为 1 时行为与当前完全
-        一致，含纯文本格式与空白/换行差异）。len>1 时：互斥检查同现有 →
-        ``_translating`` 全程占用（整批一个互斥槽位）→ ``_translation_seq``
-        仅自增一次 → 同一套隐藏时序内逐目标抓取（单目标 bbox 失败记该槽
-        错误占位，不影响其余）→ 恢复显示 → 单个后台线程按创建序串行调
-        vision API（严格单请求，不占用多路在途）→ "screenshot_batch_done"
-        入队汇总收尾（行首色块上屏 + 逐区域落库）。
+        一致，含纯文本格式与空白/换行差异）。len>1 时：抓屏锁检查 →
+        批次域占用一个槽位 → 同一套隐藏时序内逐目标抓取（单目标 bbox
+        失败记该槽错误占位，不影响其余）→ 恢复显示 → 后台翻译（阶段一
+        仍串行，阶段三改为并发）→ "screenshot_batch_done" 入队汇总收尾
+        （行首色块上屏 + 逐区域落库）。
         """
         if len(targets) <= 1:
             if targets:
@@ -308,8 +363,8 @@ class ScreenshotFlowMixin:
             return
         if self._closed:
             return
-        if self._translating or self._recognizing or self._chat_busy:
-            logger.info("已有请求在途（翻译/识曲/对话），忽略本次批量截图翻译")
+        if self._capture_in_progress:
+            logger.info("已有抓屏时序在途，忽略本次批量截图翻译")
             return
         bboxes: list = []
         for window in targets:
@@ -319,11 +374,13 @@ class ScreenshotFlowMixin:
                 logger.warning("无法定位截图窗口区域，该区域按错误占位处理")
                 bboxes.append(None)
         colors = [getattr(window, "border_color", None) for window in targets]  # 边框色快照
-        self._translating = True
-        self._translation_seq += 1
-        seq = self._translation_seq
-        stop = threading.Event()
-        self._current_stop = stop
+        started = self._start_lane(DOMAIN_SCREENSHOT_BATCH)
+        if started is None:
+            return
+        ticket, stop = started
+        epoch = self._content_epoch
+        seq = ticket.seq
+        self._capture_in_progress = True
         self._update_title("截图翻译中，翻译速度会更慢...")
         # 隐藏时序与单区域入口一致（需求）：一次隐藏周期覆盖全部区域抓屏，
         # 避免 n 次隐藏/恢复的闪屏；saved_rects 记录 hide 前物理几何（同注释）
@@ -344,12 +401,14 @@ class ScreenshotFlowMixin:
         QTimer.singleShot(
             int(SCREENSHOT_DWM_SETTLE_SECONDS * 1000),
             lambda: self._capture_batch_after_hide(
-                seq, bboxes, colors, stop, saved_rects, was_visible
+                ticket, epoch, seq, bboxes, colors, stop, saved_rects, was_visible
             ),
         )
 
     def _capture_batch_after_hide(
         self,
+        ticket,
+        epoch: int,
         seq: int,
         bboxes: list,
         colors: list,
@@ -357,12 +416,14 @@ class ScreenshotFlowMixin:
         saved_rects,
         was_visible: bool,
     ) -> None:
-        """延迟批量抓屏终点（主线程）：同一隐藏周期抓全部区域 → 恢复 → 串行翻译线程。
+        """延迟批量抓屏终点（主线程）：同一隐藏周期抓全部区域 → 恢复 → 翻译线程。
 
         抓屏失败收敛为该槽错误占位（与单区域入口把抓屏失败收敛为整单失败
         不同：批量按区域容错，需求：不得中断批量、不丢弃已成功结果）。
         """
         if self._closed:
+            self._capture_in_progress = False
+            self._finish_lane(ticket)
             return
         images: list = []
         for bbox in bboxes:
@@ -374,10 +435,10 @@ class ScreenshotFlowMixin:
                     logger.warning("屏幕截图失败：%s", exc)
             images.append(image)
         self._restore_windows_after_capture(saved_rects, was_visible)
-        self._start_batch_worker(seq, images, colors, stop)
+        self._start_batch_worker(ticket, epoch, seq, images, colors, stop)
 
     def _start_batch_worker(
-        self, seq: int, images: list, colors: list, stop: threading.Event
+        self, ticket, epoch: int, seq: int, images: list, colors: list, stop: threading.Event
     ) -> None:
         """批量抓屏回调（主线程）：起单个后台线程按创建序串行翻译。"""
         logger.info("发起批量截图翻译（seq=%d，%d 区域）", seq, len(images))
@@ -392,16 +453,23 @@ class ScreenshotFlowMixin:
         }
         thread = threading.Thread(
             target=self._screenshot_batch_worker,
-            args=(seq, images, colors, stop, api_options),
+            args=(ticket, epoch, seq, images, colors, stop, api_options),
             name=f"screenshot-batch-{seq}",
             daemon=True,
         )
         thread.start()
 
     def _screenshot_batch_worker(
-        self, seq: int, images: list, colors: list, stop: threading.Event, api_options: dict
+        self,
+        ticket,
+        epoch: int,
+        seq: int,
+        images: list,
+        colors: list,
+        stop: threading.Event,
+        api_options: dict,
     ) -> None:
-        """后台线程：按创建序逐区域串行调 vision API（严格单请求）。
+        """后台线程：按创建序逐区域串行调 vision API（阶段一保持串行）。
 
         区域失败收敛为该槽错误占位（不中断批量、不丢弃已成功结果）；任一
         区域中止（stop 置位）→ 放弃剩余并丢弃整批（与单区域中止语义一致：
@@ -415,7 +483,16 @@ class ScreenshotFlowMixin:
         if stop.is_set():
             return
         self._queue.put(
-            ("screenshot_batch_done", {"seq": seq, "results": results, "colors": colors})
+            (
+                "screenshot_batch_done",
+                {
+                    "ticket": ticket,
+                    "epoch": epoch,
+                    "seq": seq,
+                    "results": results,
+                    "colors": colors,
+                },
+            )
         )
 
     def _translate_batch_region(self, image, stop: threading.Event, api_options: dict) -> dict:
@@ -456,7 +533,7 @@ class ScreenshotFlowMixin:
             }
 
     def _handle_screenshot_batch_done(self, item: dict) -> None:
-        """主线程：批量结果收尾（seq 过期整批丢弃；汇总上屏 + 逐区域落库）。
+        """主线程：批量结果收尾（ticket/世代过期整批丢弃；汇总上屏 + 落库）。
 
         上屏格式（需求，装填数 > 1）：行首为对应截图窗口边框色的色块，
         色块后空格衔接该区域识别文本，各区域按创建序各占新行；错误/空
@@ -464,13 +541,23 @@ class ScreenshotFlowMixin:
         「翻译完成」/ 含失败「翻译失败」。落库：成功区域逐条按创建序写入
         screenshot.db（单条失败记日志继续，不影响其余区域）。
         """
+        ticket = item.get("ticket")
         seq = item.get("seq")
-        if seq != self._translation_seq:
-            logger.info(
-                "批量截图翻译结果已过期（seq=%s，当前=%s），丢弃", seq, self._translation_seq
-            )
+        lanes = getattr(self, "_lanes", None)
+        if lanes is not None and isinstance(ticket, LaneTicket):
+            current = lanes.is_latest(ticket)
+            finish_lane = getattr(self, "_finish_lane", None)
+            if finish_lane is not None:
+                finish_lane(ticket)
+        else:
+            current = seq == self._translation_seq
+        if not current:
+            logger.info("批量截图翻译结果已过期（ticket=%s），丢弃", ticket)
             return
-        self._translating = False
+        epoch = int(item.get("epoch", getattr(self, "_content_epoch", 0)))
+        if epoch < int(getattr(self, "_content_epoch", 0)):
+            logger.info("批量截图翻译结果内容世代已过期（seq=%s），丢弃", seq)
+            return
         results = item.get("results") or []
         colors = item.get("colors") or []
         segments: list[tuple[object, str]] = []
@@ -486,11 +573,17 @@ class ScreenshotFlowMixin:
             else:
                 segments.append((color, text))
                 ok_count += 1
-        self._display_segmented(segments)
         failed = len(results) - ok_count
-        self._update_title("翻译失败" if failed else "翻译完成")
+        display_api_segments(
+            self,
+            DOMAIN_SCREENSHOT_BATCH,
+            ticket if ticket is not None else int(seq or 0),
+            epoch,
+            segments,
+            "翻译失败" if failed else "翻译完成",
+        )
         logger.info(
-            "批量截图翻译完成（seq=%d，%d 区域，成功 %d，失败 %d），已显示在正文窗",
+            "批量截图翻译完成（seq=%d，%d 区域，成功 %d，失败 %d），已进入上屏队列",
             seq,
             len(results),
             ok_count,
@@ -522,53 +615,88 @@ class ScreenshotFlowMixin:
 
     # -- 遥控器自动化（快捷菜单开关；提交走视觉链路不隐藏窗口；成功即落库） ------
 
+    def _is_remote_auto_busy(self) -> bool:
+        """自动化域忙碌查询（主线程）：远程域容量满或抓屏时序进行中。
+
+        不再合并文本翻译/识曲/对话等无关域（feat/api-concurrency）；
+        ``_capture_in_progress`` 用于避开手动截图的隐藏周期。
+        """
+        lanes = getattr(self, "_lanes", None)
+        return bool(self._capture_in_progress) or (
+            lanes is not None and lanes.busy(DOMAIN_REMOTE_AUTO)
+        )
+
     def _is_translation_busy(self) -> bool:
-        """自动化互斥查询（主线程）：存在任意在途翻译/识曲/对话即忙碌。"""
-        return self._translating or self._recognizing or self._chat_busy
+        """兼容别名（旧测试/旧接线）：等价于自动化域忙碌，不再全局互斥。"""
+        return self._is_remote_auto_busy()
 
     def _display_remote_auto_text(self, text: str) -> None:
         """自动化缓存命中直接上屏（主线程，控制器回调；不发 API）。"""
-        self._display_text(text + "\n")
-        self._update_title("翻译完成")
+        lanes = getattr(self, "_lanes", None)
+        ticket = lanes.latest(DOMAIN_REMOTE_AUTO) if lanes is not None else 0
+        display_api_text(
+            self,
+            DOMAIN_REMOTE_AUTO,
+            ticket,
+            int(getattr(self, "_content_epoch", 0)),
+            text + "\n",
+            "翻译完成",
+        )
 
     def _display_remote_auto_batch(self, segments, first: bool) -> None:
         """自动化多瞄准器 wave 汇总上屏（主线程，控制器回调；不发 API）。
 
-        ``first=True`` 清屏开启新汇总窗口（回合首个结果）；后续结果追加
-        为带色块新行（区域各占新行，控制器保证创建序）。ASR-RT 抑制守卫
-        与 :meth:`_display_text` 一致；标题在 wave 收拢时由控制器经 notify
-        统一置「翻译完成」。
+        阶段一保持 wave 语义但经上屏队列：按轮累积结果并整帧入队（队列按
+        域合并，后到帧携带完整累积列表）；ASR-RT 抑制守卫与 _display_text
+        一致；标题在 wave 收拢时由控制器经 notify 统一置「翻译完成」。
         """
         if self._asr_rt.enabled:
             logger.debug("实时语音识别开启期间抑制正文改写")
             return
-        if first:
-            self._stream_seq = 0
-            self._body_window.begin_stream()
-        self._body_window.feed_segments(segments)
+        if not segments:
+            return
+        if first or not hasattr(self, "_remote_auto_wave_segments"):
+            self._remote_auto_wave_segments = []
+        self._remote_auto_wave_segments.extend(segments)
+        lanes = getattr(self, "_lanes", None)
+        ticket = lanes.latest(DOMAIN_REMOTE_AUTO) if lanes is not None else 0
+        display_api_segments(
+            self,
+            DOMAIN_REMOTE_AUTO,
+            ticket,
+            int(getattr(self, "_content_epoch", 0)),
+            list(self._remote_auto_wave_segments),
+            None,
+        )
 
     def _submit_remote_auto_translation(self, window, image, signature: tuple[int, ...]) -> bool:
         """自动化截图翻译提交（主线程，控制器回调）。
 
-        与手动截图翻译共用 ``_translating`` 互斥槽（同时只允许一个在途），
-        不隐藏任何窗口（需求：防爆闪）；成功结果与手动同规则落库
-        screenshot.db；受理返回 True，宿主忙碌被拒返回 False（控制器保持
-        变化状态等待恢复）。多瞄准器批量轮时队列消息附带 region_index
-        （收尾据此走 multi 分流：仅落库 + 回执，显示由控制器 wave 编排）。
+        自动化域容量由 ``screenshot_api_concurrency`` 控制（单/多瞄准器同源），
+        不阻塞也不被文本翻译/对话/识曲阻塞；不隐藏任何窗口（需求：防爆闪）。
+        成功结果与手动同规则落库 screenshot.db；受理返回 True，域容量满
+        返回 False（控制器保持变化状态等待恢复）。多瞄准器批量轮时消息附带
+        region_index（收尾走 multi 分流：仅落库 + 回执，显示由控制器编排）。
         """
         if self._closed:
             return False
-        if self._is_translation_busy():
-            logger.info("自动化截图翻译提交时发现在途请求，拒绝（控制器稍后重试）")
+        if self._capture_in_progress:
+            logger.info("抓屏时序进行中，拒绝自动化截图翻译提交")
             return False
         region_index = None
         if self._remote_automation.multi_active:
             region_index = self._remote_automation.region_index_for(window)
-        self._translating = True
-        self._translation_seq += 1
-        seq = self._translation_seq
-        stop = threading.Event()
-        self._current_stop = stop
+            if region_index is None:
+                logger.warning("自动化批量区域无法路由（roster 已变化），拒绝提交")
+                return False
+        started = self._start_lane(DOMAIN_REMOTE_AUTO)
+        if started is None:
+            logger.info("自动化域容量已满，拒绝提交（控制器稍后重试）")
+            return False
+        ticket, stop = started
+        epoch = self._content_epoch
+        generation = self._remote_automation.generation
+        seq = ticket.seq
         self._update_title("截图翻译中，翻译速度会更慢...")
         api_options = {  # 视觉链路基址/模型/密钥独立于文本链路（与手动同源）
             "base_url": self._config.api_base_url_vision or self._config.api_base_url,
@@ -581,7 +709,17 @@ class ScreenshotFlowMixin:
         }
         thread = threading.Thread(
             target=self._remote_auto_worker,
-            args=(seq, image, signature, stop, api_options, region_index),
+            args=(
+                ticket,
+                epoch,
+                generation,
+                seq,
+                image,
+                signature,
+                stop,
+                api_options,
+                region_index,
+            ),
             name=f"remote-auto-translate-{seq}",
             daemon=True,
         )
@@ -590,6 +728,9 @@ class ScreenshotFlowMixin:
 
     def _remote_auto_worker(
         self,
+        ticket,
+        epoch: int,
+        generation: int,
         seq: int,
         image,
         signature: tuple[int, ...],
@@ -637,6 +778,9 @@ class ScreenshotFlowMixin:
             (
                 "remote_auto_done",
                 {
+                    "ticket": ticket,
+                    "epoch": epoch,
+                    "generation": generation,
                     "seq": seq,
                     "signature": signature,
                     "text": text,
@@ -652,61 +796,88 @@ class ScreenshotFlowMixin:
     def _handle_remote_auto_done(self, item: dict) -> None:
         """主线程：自动化翻译结果收尾（显示 + 成功落库 + 缓存回填）。
 
-        seq 过期/中止的结果也要回传控制器清除在途标记（否则自动化停在
-        「在途」态不再比较变化）；中止/失败不回填缓存、不入库——仅成功
-        （有效译文 + 未中止 + 无异常）写 screenshot.db，与手动截图翻译同
-        一落库规则（先上屏后入库；落库失败只记日志，不影响上屏与回执）。
-
-        共用互斥槽 ``_translating`` 的释放与回执路由无关：只按世代号判定
-        （当前世代的成功/失败/中止回执都必须释放；过期结果可能已被新一轮
-        请求接管，绝不能误释放）。单瞄准器路径曾漏此复位，导致首轮成功后
-        宿主 ``is_busy`` 恒为真、自动化永久停在 ``change_hold``。
+        轮次 generation 不符的回执直接丢弃（不显示/不落库/不回调控制器）；
+        中止回执必须回传控制器清除在途标记（否则自动化停在「在途」态
+        不再比较变化）。中止/失败不回填缓存、不入库——仅成功（有效译文 +
+        未中止 + 无异常）写 screenshot.db，与手动截图翻译同一落库规则。
 
         多瞄准器批量轮（消息携带 region_index）：显示由控制器 wave 编排，
         宿主仅按区域落库并带 region_index 回执。
         """
+        ticket = item.get("ticket")
+        generation = item.get("generation")
         seq = item.get("seq")
-        current = seq == self._translation_seq
         region_index = item.get("region_index")
         aborted = bool(item.get("aborted"))
         text = str(item.get("text") or "").strip()
         record_id: int | None = None  # 成功落库的记录 id（持久化缓存溯源用）
-        if current:
-            # 当前世代回执持有互斥槽：成功/失败/中止一律释放（单/多瞄准器同规则）
-            self._translating = False
-        if region_index is not None:
-            if not current and not aborted:
-                logger.info(
-                    "自动化批量区域结果已过期（seq=%s，当前=%s），仅回传控制器",
-                    seq,
-                    self._translation_seq,
+        finish_lane = getattr(self, "_finish_lane", None)
+        if finish_lane is not None and isinstance(ticket, LaneTicket):
+            finish_lane(ticket)
+        current = generation is None or generation == self._remote_automation.generation
+        if not current:
+            logger.info(
+                "自动化结果所属轮次已过期（gen=%s，当前=%s），丢弃",
+                generation,
+                self._remote_automation.generation,
+            )
+            return
+        if aborted:
+            # 中止回执：清控制器在途标记（不显示、不落库、不污染缓存）
+            logger.info("自动化截图翻译已中止（seq=%s），回传控制器清在途", seq)
+            if region_index is not None:
+                self._remote_automation.on_translation_result(
+                    item.get("signature"), None, region_index=region_index
                 )
-            if not aborted and current and text:
+            else:
+                self._remote_automation.on_translation_result(item.get("signature"), None)
+            return
+        if region_index is not None:
+            if text:
                 record_id = self._store_remote_auto_record(item, text)
-            elif not aborted and current:
+            else:
                 logger.warning("自动化批量区域翻译失败：%s", item.get("error") or "返回空文本")
-            # 在途回执无条件回传（含过期，清控制器在途标记）；显示由 wave 编排
+            # 在途回执无条件回传（含群组内失败）；显示由 wave 编排
             self._remote_automation.on_translation_result(
                 item.get("signature"),
-                text if not aborted and text else None,
+                text if text else None,
                 screenshot_id=record_id,
                 region_index=region_index,
             )
             return
-        if not aborted and current and text:
-            self._display_text(text + "\n")
-            self._update_title("翻译完成")
-            logger.info("自动化截图翻译完成（seq=%d，译文 %d 字），已显示在正文窗", seq, len(text))
+        epoch = int(item.get("epoch", getattr(self, "_content_epoch", 0)))
+        display_current = epoch >= int(getattr(self, "_content_epoch", 0))
+        if text:
+            if display_current:
+                display_api_text(
+                    self,
+                    DOMAIN_REMOTE_AUTO,
+                    ticket if isinstance(ticket, LaneTicket) else int(seq or 0),
+                    epoch,
+                    text + "\n",
+                    "翻译完成",
+                )
+                logger.info(
+                    "自动化截图翻译完成（seq=%s，译文 %d 字），已进入上屏队列",
+                    seq,
+                    len(text),
+                )
+            else:
+                logger.info(
+                    "自动化截图翻译完成（seq=%s），内容世代已过期：仅落库/缓存不上屏",
+                    seq,
+                )
             record_id = self._store_remote_auto_record(item, text)
-        elif not aborted and current:
+        else:
             logger.warning("自动化截图翻译失败：%s", item.get("error") or "返回空文本")
-            self._update_title("翻译失败")
+            if display_current:
+                self._update_title("翻译失败")
         # 在途回执无条件回传（成功才回填缓存；中止/失败传 None 不污染缓存）；
         # record_id 随回执透传：持久化缓存条目用它溯源来源截图记录
         self._remote_automation.on_translation_result(
             item.get("signature"),
-            text if not aborted and text else None,
-            screenshot_id=record_id if not aborted and text else None,
+            text if text else None,
+            screenshot_id=record_id if text else None,
         )
 
     def _store_remote_auto_record(self, item: dict, text: str) -> int | None:

@@ -318,7 +318,7 @@ class MouseInteractionMixin:
     # ------------------------------------------------------------ 双击锁定与单击翻译
 
     def on_window_double_click(self, window: QWidget, event) -> None:
-        """双击：中止在途翻译并切换位置锁定。"""
+        """双击：中止与正文相关的在途域并切换位置锁定。"""
         if self._closed:
             return
         self._cancel_pending_click()
@@ -330,8 +330,12 @@ class MouseInteractionMixin:
         # 它的 release 产生尺寸副作用）；锁定切换后边缘不再响应拉伸
         self._resizing = False
         self._resize_edge = None
-        self._abort_translation("双击")
-        self._abort_song_recognition("双击")
+        abort_content = getattr(self, "_abort_content_lanes", None)
+        if abort_content is not None:
+            abort_content("双击")
+        else:  # 离线 stub：旧行为
+            self._abort_translation("双击")
+            self._abort_song_recognition("双击")
         self._toggle_lock()
 
     def _toggle_lock(self) -> None:

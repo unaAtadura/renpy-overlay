@@ -23,9 +23,9 @@ class VideoFlowMixin:
         """打开视频剪辑窗口（关闭即销毁的单例；PyAV/SDL2 缺失时降级提示）。
 
         集成约定：配置注入宿主 Config（config.json 单一来源）；制作字幕
-        的 ASR/翻译请求经 api_acquire/api_release 占用「同时仅一个 API
-        请求」互斥槽；资源面板默认目录与录制视频输出目录同源；asr.db
-        实例注入剪辑窗口供「语音识别」按钮落库（None 时仅日志输出）。
+        的 ASR/翻译请求经 api_acquire/api_release 占用剪辑域局部槽（不再
+        阻塞前台翻译/截图/对话/识曲）；资源面板默认目录与录制视频输出
+        目录同源；asr.db 实例注入剪辑窗口供「语音识别」按钮落库。
         """
         if self._closed:
             return
@@ -39,8 +39,8 @@ class VideoFlowMixin:
                 return
             window = EditorWindow(
                 config=self._config,
-                api_acquire=self._acquire_chat_slot,
-                api_release=self._release_chat_slot,
+                api_acquire=self._acquire_clip_slot,
+                api_release=self._release_clip_slot,
                 video_dir=default_video_dir(self._game_dir or None),
                 asr_store=self._asr_store,
             )

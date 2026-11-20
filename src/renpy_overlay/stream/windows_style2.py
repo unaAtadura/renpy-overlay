@@ -96,6 +96,11 @@ class Style2BodyWindow(BodyWindow):
 
     # ---- 对外接口（上屏方式与 style=1 的差异点） ---------------------------
 
+    @property
+    def is_typing(self) -> bool:
+        """style=2 无逐字节拍：待显示队列常空，上屏队列无需等待打字完成。"""
+        return False
+
     def feed_text(self, text: str) -> None:
         """整段追加并立即排版上屏（无逐字节拍、无出现动画）。
 

@@ -52,6 +52,7 @@ from renpy_overlay.screenshot.remote_automation import (
     signatures_similar,
 )
 from renpy_overlay.stream import screenshot_flow as flow_module
+from renpy_overlay.stream.api_lanes import DOMAIN_REMOTE_AUTO, ApiLaneRegistry, LaneTicket
 from renpy_overlay.stream.screenshot_flow import ScreenshotFlowMixin
 
 # ---- 图像替身：确定性生成的测试画面 -------------------------------------------------
@@ -820,6 +821,11 @@ class _StubAutomation:
         self.results: list[tuple[object, str | None]] = []
         self.screenshot_ids: list[int | None] = []
         self.region_indices: list[int | None] = []
+        self.generation = 0
+        self.multi_active = False
+
+    def region_index_for(self, window):
+        return None
 
     def on_translation_result(
         self,
@@ -827,6 +833,8 @@ class _StubAutomation:
         text: str | None,
         screenshot_id: int | None = None,
         region_index: int | None = None,
+        display_text: str | None = None,
+        ok: bool | None = None,
     ) -> None:
         self.results.append((signature, text))
         self.screenshot_ids.append(screenshot_id)
@@ -838,10 +846,10 @@ class _AutoHost(ScreenshotFlowMixin):
 
     def __init__(self, store: _StubStore | None) -> None:
         self._closed = False
-        self._translating = False
-        self._recognizing = False
-        self._chat_busy = False
-        self._translation_seq = 1
+        self._lanes = ApiLaneRegistry(capacities={DOMAIN_REMOTE_AUTO: 3})
+        self._lane_stops: dict = {}
+        self._content_epoch = 0
+        self._capture_in_progress = False
         self._config = SimpleNamespace(
             screenshot_compress_percent=50, remote_auto_store_enable=False
         )
@@ -850,6 +858,18 @@ class _AutoHost(ScreenshotFlowMixin):
         self._remote_automation = _StubAutomation()
         self.displayed: list[str] = []
         self.titles: list[str] = []
+
+    def _start_lane(self, domain):
+        ticket = self._lanes.acquire(domain)
+        if ticket is None:
+            return None
+        stop = threading.Event()
+        self._lane_stops[ticket] = stop
+        return ticket, stop
+
+    def _finish_lane(self, ticket) -> None:
+        self._lane_stops.pop(ticket, None)
+        self._lanes.release(ticket)
 
     def _display_text(self, text: str) -> None:
         self.displayed.append(text)
@@ -892,7 +912,7 @@ def test_auto_success_does_not_store_by_default():
     assert store.inserts == []  # game_screenshot 零写入(原图/缩略图不入库)
     assert host.displayed == ["自动化译文\n"]  # 译文上屏不回归
     assert host.titles == ["翻译完成"]
-    assert host._translating is False  # 在途标记清除
+    assert host._lanes.busy(DOMAIN_REMOTE_AUTO) is False  # 域槽释放
     assert host._remote_automation.results == [(_AUTO_SIG, "自动化译文")]  # 回执送达
     assert host._remote_automation.screenshot_ids == [None]  # 无记录 id 可溯源
 
@@ -914,7 +934,7 @@ def test_auto_success_stores_when_enabled():
     assert 1_000_000_000_000 <= record["ts"] < 10_000_000_000_000  # 13 位毫秒
     assert host.displayed == ["自动化译文\n"]
     assert host.titles == ["翻译完成"]
-    assert host._translating is False
+    assert host._lanes.busy(DOMAIN_REMOTE_AUTO) is False
     assert host._remote_automation.screenshot_ids == [1]  # record_id 溯源恢复
 
 
@@ -978,30 +998,22 @@ def test_auto_failure_and_abort_write_nothing():
     assert host_aborted._remote_automation.results == [(_AUTO_SIG, None)]
 
 
-def test_auto_stale_seq_writes_nothing():
-    """seq 过期：零写入、不上屏；仅存结果在途回执仍送达控制器。"""
+def test_auto_stale_generation_writes_nothing():
+    """轮次 generation 过期：零写入、不上屏、不回传控制器（旧轮不回污染新轮）。"""
     store = _StubStore()
     host = _AutoHost(store)
-    host._translation_seq = 2
-    host._translating = True  # 互斥槽已被新一轮请求占用
-    host._handle_remote_auto_done(_done_item())
+    host._remote_automation.generation = 2
+    host._handle_remote_auto_done(_done_item(generation=1))
     assert store.inserts == []
     assert host.displayed == []
-    assert host._translating is True  # 过期结果不复位他人占用的互斥槽
-    assert host._remote_automation.results == [(_AUTO_SIG, "自动化译文")]
+    assert host._remote_automation.results == []  # 旧轮不回传
 
 
-def test_auto_success_receipt_releases_host_busy_and_next_change_resubmits():
-    """回归（fix/remote-automation-blocked）：首轮成功回执必须释放宿主互斥槽。
-
-    日志实证：单瞄准器收尾只上屏/落库/回传控制器，漏复位 ``_translating``，
-    自动化此后每 tick ``busy=1 change_hold=1``（seq=9..107），画面持续变化
-    也再无 ``api=submitted``。本用例用宿主真实互斥函数接线控制器：修复后
-    回执即恢复空闲，下一次画面变化能提交第二轮。
-    """
+def test_auto_success_receipt_releases_domain_slot_and_next_change_resubmits():
+    """回归：首轮成功回执必须释放自动化域槽，下一次画面变化能提交第二轮。"""
     host = _AutoHost(_StubStore())
     frames = {"image": _gradient_image()}
-    submitted: list[tuple[object, int]] = []
+    submitted: list[tuple[object, LaneTicket]] = []
     timer = _StubTimer()
 
     def _make_timer(interval_ms: int, on_tick) -> _StubTimer:
@@ -1009,19 +1021,21 @@ def test_auto_success_receipt_releases_host_busy_and_next_change_resubmits():
         return timer
 
     def _submit(window, image, signature) -> bool:
-        # 与真实宿主同语义：互斥槽被占则拒绝；受理则占用 _translating
-        if host._is_translation_busy():
+        # 与真实宿主同语义：域容量满则拒绝；受理则占用一个域 ticket
+        if host._is_remote_auto_busy():
             return False
-        host._translating = True
-        host._translation_seq += 1
-        submitted.append((signature, host._translation_seq))
+        started = host._start_lane(DOMAIN_REMOTE_AUTO)
+        if started is None:
+            return False
+        ticket, _stop = started
+        submitted.append((signature, ticket))
         return True
 
     controller = RemoteAutomationController(
         interval=0.5,
         cache_size=3,
         has_windows=lambda: True,
-        is_busy=host._is_translation_busy,
+        is_busy=host._is_remote_auto_busy,
         display=host._display_remote_auto_text,
         submit=_submit,
         notify=host._update_title,
@@ -1037,12 +1051,19 @@ def test_auto_success_receipt_releases_host_busy_and_next_change_resubmits():
     controller.toggle_automation()
     controller.on_trigger_clicked(_StubWindow("w"))
     assert len(submitted) == 1
-    assert host._translating is True  # 首轮受理后互斥槽被本请求占用
+    assert host._lanes.busy(DOMAIN_REMOTE_AUTO) is True  # 首轮受理后域槽被占用
 
-    signature, seq = submitted[0]
-    host._handle_remote_auto_done(_done_item(seq=seq, signature=signature))
-    assert host._translating is False  # 修复前恒为 True → is_busy 永久为真
-    assert host._is_translation_busy() is False
+    signature, ticket = submitted[0]
+    host._handle_remote_auto_done(
+        _done_item(
+            seq=ticket.seq,
+            signature=signature,
+            ticket=ticket,
+            generation=controller.generation,
+        )
+    )
+    assert host._lanes.busy(DOMAIN_REMOTE_AUTO) is False  # 域槽释放
+    assert host._is_remote_auto_busy() is False
     assert host.displayed == ["自动化译文\n"]
     assert controller._in_flight is False  # 控制器在途标记同步清除
 
@@ -1052,32 +1073,36 @@ def test_auto_success_receipt_releases_host_busy_and_next_change_resubmits():
     assert submitted[1][0] == exact_signature(frames["image"])
 
 
-def test_auto_failure_and_abort_receipts_release_host_busy():
-    """失败（空文本）与中止（text=None）回执同样释放宿主互斥槽。"""
+def test_auto_failure_and_abort_receipts_release_domain_slot():
+    """失败（空文本）与中止（text=None）回执同样释放自动化域槽。"""
     for overrides in ({"text": "", "error": "空译文"}, {"aborted": True, "text": None}):
         host = _AutoHost(_StubStore())
-        host._translating = True  # 本世代请求占用互斥槽
-        host._handle_remote_auto_done(_done_item(**overrides))
-        assert host._translating is False
-        assert host._is_translation_busy() is False
+        started = host._start_lane(DOMAIN_REMOTE_AUTO)
+        assert started is not None
+        ticket = started[0]
+        host._handle_remote_auto_done(_done_item(ticket=ticket, **overrides))
+        assert host._lanes.busy(DOMAIN_REMOTE_AUTO) is False
+        assert host._is_remote_auto_busy() is False
         assert host._remote_automation.results == [(_AUTO_SIG, None)]
 
 
-def test_auto_multi_region_receipt_releases_host_busy():
-    """多瞄准器分流：区域回执同样按世代号释放互斥槽（单/多共用同一判定）。"""
+def test_auto_multi_region_receipt_releases_domain_slot():
+    """多瞄准器分流：区域回执同样释放域槽（单/多共用同一判定）。"""
     host = _AutoHost(_StubStore())
-    host._translating = True
-    host._handle_remote_auto_done(_done_item(region_index=1))
-    assert host._translating is False
+    started = host._start_lane(DOMAIN_REMOTE_AUTO)
+    assert started is not None
+    ticket = started[0]
+    host._handle_remote_auto_done(_done_item(ticket=ticket, region_index=1))
+    assert host._lanes.busy(DOMAIN_REMOTE_AUTO) is False
     assert host._remote_automation.region_indices == [1]  # 区域路由信息保留
     assert host.displayed == []  # 显示由控制器 wave 编排
 
 
-def test_auto_submit_rejected_when_busy_writes_nothing():
-    """忙碌被拒：提交不受理（不起 worker），store 零写入。"""
+def test_auto_submit_rejected_when_capture_lock_writes_nothing():
+    """抓屏时序进行中：提交不受理（不起 worker），store 零写入。"""
     store = _StubStore()
     host = _AutoHost(store)
-    host._translating = True  # 任意在途翻译（互斥槽占用）
+    host._capture_in_progress = True  # 手动截图隐藏周期进行中
     accepted = host._submit_remote_auto_translation(_StubWindow("w"), _gradient_image(), _AUTO_SIG)
     assert accepted is False
     assert store.inserts == []
@@ -1611,7 +1636,16 @@ def test_auto_worker_success_encodes_original_and_thumbnail(monkeypatch):
         flow_module, "translate_image_verified", lambda *args, **kwargs: "worker 译文"
     )
     host = _AutoHost(_StubStore())
-    host._remote_auto_worker(1, _gradient_image(size=(200, 100)), _AUTO_SIG, threading.Event(), {})
+    host._remote_auto_worker(
+        LaneTicket(DOMAIN_REMOTE_AUTO, 1),
+        0,
+        0,
+        1,
+        _gradient_image(size=(200, 100)),
+        _AUTO_SIG,
+        threading.Event(),
+        {},
+    )
     item = host.worker_result()
     assert item["text"] == "worker 译文"
     assert item["aborted"] is False
@@ -1629,7 +1663,16 @@ def test_auto_worker_aborted_skips_encoding(monkeypatch):
     host = _AutoHost(_StubStore())
     stop = threading.Event()
     stop.set()
-    host._remote_auto_worker(1, _gradient_image(), _AUTO_SIG, stop, {})
+    host._remote_auto_worker(
+        LaneTicket(DOMAIN_REMOTE_AUTO, 1),
+        0,
+        0,
+        1,
+        _gradient_image(),
+        _AUTO_SIG,
+        stop,
+        {},
+    )
     item = host.worker_result()
     assert item["aborted"] is True
     assert item["text"] is None
@@ -1645,7 +1688,16 @@ def test_auto_worker_failure_reports_error_without_images(monkeypatch):
 
     monkeypatch.setattr(flow_module, "translate_image_verified", _fail)
     host = _AutoHost(_StubStore())
-    host._remote_auto_worker(1, _gradient_image(), _AUTO_SIG, threading.Event(), {})
+    host._remote_auto_worker(
+        LaneTicket(DOMAIN_REMOTE_AUTO, 1),
+        0,
+        0,
+        1,
+        _gradient_image(),
+        _AUTO_SIG,
+        threading.Event(),
+        {},
+    )
     item = host.worker_result()
     assert item["aborted"] is False
     assert item["error"] == "网络错误"

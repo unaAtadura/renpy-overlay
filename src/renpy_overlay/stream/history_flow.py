@@ -22,6 +22,8 @@ from ..screenshot import (
 from ..song_recognition import SongHistoryWindow
 from ..translation_history_window import TranslationHistoryWindow
 from ..video import AsrHistoryWindow
+from .api_display import display_api_text
+from .api_lanes import DOMAIN_CHAT
 
 logger = logging.getLogger("renpy_overlay.stream_window")
 
@@ -152,14 +154,30 @@ class HistoryFlowMixin:
         logger.info("已打开 AI 对话窗口")
 
     def _chat_api_available(self) -> bool:
-        """互斥出口：翻译/识曲/对话任一在途即不可发起新的 API 请求。"""
-        return not (self._translating or self._recognizing or self._chat_busy)
+        """对话域互斥出口：仅对话域自身在途时不可发起（不再被翻译/识曲阻塞）。"""
+        lanes = getattr(self, "_lanes", None)
+        if lanes is None:
+            return not self._chat_busy
+        return not lanes.busy(DOMAIN_CHAT)
 
     def _acquire_chat_slot(self) -> None:
-        """对话侧占用互斥槽（占用后翻译/识曲的既有入口同样被拦截）。"""
-        self._chat_busy = True
+        """对话侧占用对话域槽（发送与 OCR 共用，域内单飞）。"""
+        lanes = getattr(self, "_lanes", None)
+        if lanes is None:
+            self._chat_busy = True
+            return
+        ticket = lanes.acquire(DOMAIN_CHAT)
+        self._chat_ticket = ticket
+        self._chat_busy = ticket is not None
+        if ticket is None:
+            logger.info("对话域容量已满，忽略本次请求")
 
     def _release_chat_slot(self) -> None:
+        lanes = getattr(self, "_lanes", None)
+        ticket = getattr(self, "_chat_ticket", None)
+        if lanes is not None and ticket is not None:
+            lanes.release(ticket)
+        self._chat_ticket = None
         self._chat_busy = False
 
     def _game_window_rect(self) -> tuple[int, int, int, int] | None:
@@ -179,5 +197,15 @@ class HistoryFlowMixin:
             return None
 
     def _display_chat_reply(self, text: str) -> None:
-        """AI 回复上屏：整段替换正文窗内容（打字机呈现，与识曲结果同路径）。"""
-        self._display_text(text + "\n")
+        """AI 回复上屏：经上屏队列整段替换正文（用户主动请求，不随世代作废）。"""
+        lanes = getattr(self, "_lanes", None)
+        ticket = lanes.latest(DOMAIN_CHAT) if lanes is not None else 0
+        display_api_text(
+            self,
+            DOMAIN_CHAT,
+            ticket,
+            int(getattr(self, "_content_epoch", 0)),
+            text + "\n",
+            None,
+            content_coupled=False,
+        )

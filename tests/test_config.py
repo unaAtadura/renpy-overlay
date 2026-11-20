@@ -97,6 +97,8 @@ def test_missing_file_creates_defaults(tmp_path):
         "tl_langs": [],
         "last_game_dir": "",
         "quick_menu_anchor_diameter": 40,
+        "screenshot_api_concurrency": 3,
+        "display_hold_seconds": 1.2,
     }
 
 
@@ -185,6 +187,8 @@ def test_default_file_key_order_matches_target(tmp_path):
         "tl_langs",
         "last_game_dir",
         "quick_menu_anchor_diameter",
+        "screenshot_api_concurrency",
+        "display_hold_seconds",
     ]
 
 
@@ -1335,3 +1339,34 @@ def test_quick_menu_anchor_diameter_missing_means_default(tmp_path):
     target = tmp_path / "config.json"
     target.write_text(json.dumps({"auto_translate": True}), encoding="utf-8")
     assert config.load_config(target).quick_menu_anchor_diameter == 40
+
+
+# ------------------------------------------------ 前台 API 并发与上屏仲裁
+
+
+def test_foreground_api_defaults_loaded(tmp_path):
+    loaded = config.load_config(tmp_path / "config.json")
+    assert loaded.screenshot_api_concurrency == 3
+    assert loaded.display_hold_seconds == 1.2
+
+
+def test_screenshot_api_concurrency_loaded_and_fall_back(tmp_path):
+    target = tmp_path / "config.json"
+    target.write_text(json.dumps({"screenshot_api_concurrency": 8}), encoding="utf-8")
+    assert config.load_config(target).screenshot_api_concurrency == 8
+    for bad in (0, 9, -1, 2.5, "3", None, True):
+        target.write_text(json.dumps({"screenshot_api_concurrency": bad}), encoding="utf-8")
+        loaded = config.load_config(target)
+        assert loaded.screenshot_api_concurrency == 3, bad
+
+
+def test_display_hold_seconds_loaded_and_fall_back(tmp_path):
+    target = tmp_path / "config.json"
+    target.write_text(json.dumps({"display_hold_seconds": 0}), encoding="utf-8")
+    assert config.load_config(target).display_hold_seconds == 0.0
+    target.write_text(json.dumps({"display_hold_seconds": 3.5}), encoding="utf-8")
+    assert config.load_config(target).display_hold_seconds == 3.5
+    for bad in (-0.1, 10.1, "1.2", None, True):
+        target.write_text(json.dumps({"display_hold_seconds": bad}), encoding="utf-8")
+        loaded = config.load_config(target)
+        assert loaded.display_hold_seconds == 1.2, bad

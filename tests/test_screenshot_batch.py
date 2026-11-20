@@ -1,9 +1,10 @@
 """遥控截图批量链路的离线验证（宿主替身，不构造真实 QWidget/不调真实 API）。
 
-覆盖：单装填零变化委托（len==1 → 既有单窗口入口）、批量互斥与 seq 语义、
-一次隐藏周期内全区域抓屏与统一恢复、后台线程按创建序串行翻译（严格单
-请求；任一中止丢弃整批）、区域级错误/空文本占位不中断、汇总上屏段结构、
-逐区域落库容错（单条失败继续）。视觉链路函数经 monkeypatch 替身，无网络。
+覆盖：单装填零变化委托（len==1 → 既有单窗口入口）、抓屏时序锁与批次域
+单飞、一次隐藏周期内全区域抓屏与统一恢复、后台线程按创建序串行翻译
+（阶段一；阶段三改为并发）、区域级错误/空文本占位不中断、汇总上屏段
+结构、逐区域落库容错（单条失败继续）。视觉链路函数经 monkeypatch 替身，
+无网络。
 """
 
 from __future__ import annotations
@@ -12,6 +13,7 @@ import threading
 from types import SimpleNamespace
 
 from renpy_overlay.stream import screenshot_flow as flow_module
+from renpy_overlay.stream.api_lanes import DOMAIN_SCREENSHOT_BATCH, ApiLaneRegistry, LaneTicket
 from renpy_overlay.stream.screenshot_flow import (
     BATCH_EMPTY_TEXT_PLACEHOLDER,
     BATCH_ERROR_PREFIX,
@@ -51,10 +53,10 @@ class _BatchHost(ScreenshotFlowMixin):
 
     def __init__(self, store=None) -> None:
         self._closed = False
-        self._translating = False
-        self._recognizing = False
-        self._chat_busy = False
-        self._translation_seq = 1
+        self._lanes = ApiLaneRegistry()
+        self._lane_stops: dict = {}
+        self._content_epoch = 0
+        self._capture_in_progress = False
         self._config = SimpleNamespace(
             screenshot_compress_percent=10,
             api_base_url_vision="",
@@ -89,6 +91,22 @@ class _BatchHost(ScreenshotFlowMixin):
         self.delegated_single: list[object] = []
         self.translated: list[object] = []
 
+    # ---- 域通道替身（真实实现见 host_core） --------------------------------
+
+    def _start_lane(self, domain):
+        ticket = self._lanes.acquire(domain)
+        if ticket is None:
+            return None
+        stop = threading.Event()
+        self._lane_stops[ticket] = stop
+        return ticket, stop
+
+    def _finish_lane(self, ticket) -> None:
+        self._lane_stops.pop(ticket, None)
+        self._lanes.release(ticket)
+
+    # ---- 显示/提示替身 -------------------------------------------------------
+
     def _set_visible(self, visible: bool) -> None:
         self._visible = visible
         self._set_visible_calls.append(visible)
@@ -105,11 +123,24 @@ class _BatchHost(ScreenshotFlowMixin):
     def request_screenshot_translation(self, window) -> None:
         self.delegated_single.append(window)
 
-    def _start_batch_worker(self, seq, images, colors, stop) -> None:
-        self.batch_workers.append({"seq": seq, "images": images, "colors": colors, "stop": stop})
+    def _start_batch_worker(self, ticket, epoch, seq, images, colors, stop) -> None:
+        self.batch_workers.append(
+            {
+                "ticket": ticket,
+                "epoch": epoch,
+                "seq": seq,
+                "images": images,
+                "colors": colors,
+                "stop": stop,
+            }
+        )
 
 
-# ---- 单装填委托与互斥 ------------------------------------------------------------
+def _current_ticket(host) -> LaneTicket:
+    return LaneTicket(DOMAIN_SCREENSHOT_BATCH, host._lanes.latest(DOMAIN_SCREENSHOT_BATCH))
+
+
+# ---- 单装填委托与抓屏锁 ----------------------------------------------------------
 
 
 def test_batch_single_target_delegates_to_existing_entry():
@@ -119,7 +150,7 @@ def test_batch_single_target_delegates_to_existing_entry():
     host.request_screenshot_translation_batch([window])
     assert host.delegated_single == [window]
     assert host.batch_workers == []
-    assert not host._translating
+    assert host._lanes.busy(DOMAIN_SCREENSHOT_BATCH) is False
 
 
 def test_batch_single_empty_list_noop():
@@ -129,14 +160,22 @@ def test_batch_single_empty_list_noop():
     assert host.batch_workers == []
 
 
-def test_batch_busy_rejected_without_state_change():
-    """在途互斥（翻译/识曲/对话任一忙碌）→ 忽略批量，不改互斥与 seq。"""
+def test_batch_capture_lock_rejected_without_state_change():
+    """抓屏时序进行中 → 忽略批量，不占用批次域。"""
     host = _BatchHost()
-    host._translating = True
+    host._capture_in_progress = True
     host.request_screenshot_translation_batch([object(), object()])
-    assert host._translating is True
-    assert host._translation_seq == 1
+    assert host._lanes.busy(DOMAIN_SCREENSHOT_BATCH) is False
     assert host.batch_workers == []
+
+
+def test_batch_not_blocked_by_text_translation_domain(monkeypatch):
+    """文本翻译域在途不阻塞批量截图（feat/api-concurrency 核心诉求）。"""
+    host = _BatchHost()
+    assert host._lanes.acquire("translate") is not None
+    monkeypatch.setattr(flow_module.QTimer, "singleShot", lambda _ms, cb: cb())
+    host.request_screenshot_translation_batch([object(), object()])
+    assert len(host.batch_workers) == 1, "不同域互不阻塞"
 
 
 def test_batch_closed_host_rejected():
@@ -150,9 +189,7 @@ def test_batch_closed_host_rejected():
 
 
 def test_batch_orchestration_captures_all_regions_in_one_hide_cycle(monkeypatch):
-    """多装填：互斥全程占用、seq 仅自增一次、单次 hide 周期抓全部区域。"""
-    import threading
-
+    """多装填：批次域占用、单次 hide 周期抓全部区域、恢复后起 worker。"""
     host = _BatchHost()
     wins = [
         SimpleNamespace(hwnd=1, border_color="RED"),
@@ -172,18 +209,20 @@ def test_batch_orchestration_captures_all_regions_in_one_hide_cycle(monkeypatch)
     monkeypatch.setattr(flow_module, "capture_region", lambda bbox: images[bboxes.index(bbox)])
 
     host.request_screenshot_translation_batch(wins)
-    # 提交即占用互斥、seq 一次自增、隐藏时序（menu + remote + 流式窗）
-    assert host._translating is True
-    assert host._translation_seq == 2
+    # 提交即占用批次域与抓屏锁、隐藏时序（menu + remote + 流式窗）
+    assert host._lanes.busy(DOMAIN_SCREENSHOT_BATCH) is True
+    assert host._capture_in_progress is True
     assert host.hides == ["menu", "remote"]
     assert host._set_visible_calls == [False]
-    # 定时器回调（主线程终点）：全区域抓屏 + 统一恢复 + 串行线程启动
+    # 定时器回调（主线程终点）：全区域抓屏 + 统一恢复 + worker 启动
     captured["callback"]()
     assert host.shows == ["menu", "remote"]
     assert host._set_visible_calls == [False, True]
+    assert host._capture_in_progress is False
     assert len(host.batch_workers) == 1
     worker = host.batch_workers[0]
-    assert worker["seq"] == 2
+    assert worker["ticket"].domain == DOMAIN_SCREENSHOT_BATCH
+    assert worker["epoch"] == 0
     assert worker["images"] == ["IMG1", "IMG2"]  # 创建序
     assert worker["colors"] == ["RED", "BLUE"]  # 边框色快照
     assert isinstance(worker["stop"], threading.Event)
@@ -213,24 +252,27 @@ def test_batch_orchestration_bbox_failure_becomes_placeholder_slot(monkeypatch):
     assert worker["images"] == [None, "IMG2"]  # 槽位保留（错误占位），其余照常
 
 
-# ---- 后台串行 worker --------------------------------------------------------------
+# ---- 后台串行 worker（阶段一） ----------------------------------------------------
 
 
 def test_batch_worker_serial_order_and_queue_message(monkeypatch):
-    """串行翻译按创建序推进（严格单请求）；完成投递 screenshot_batch_done。"""
+    """串行翻译按创建序推进；完成投递 screenshot_batch_done（含 ticket/epoch）。"""
     host = _BatchHost()
     stop = threading.Event()
+    ticket = LaneTicket(DOMAIN_SCREENSHOT_BATCH, 7)
 
     def fake_region(image, _stop, _options):
         host.translated.append(image)  # 记录实际进入翻译的区域顺序
         return {"text": f"译文-{image}", "error": None, "original_jpeg": b"j", "thumb_jpeg": b"t"}
 
     host._translate_batch_region = fake_region  # 实例级替身（影子方法）
-    host._screenshot_batch_worker(7, ["A", "B"], ["RED", "BLUE"], stop, {})
+    host._screenshot_batch_worker(ticket, 3, 7, ["A", "B"], ["RED", "BLUE"], stop, {})
     assert host.translated == ["A", "B"]  # 创建序串行
     assert len(host._queue.items) == 1
     kind, payload = host._queue.items[0]
     assert kind == "screenshot_batch_done"
+    assert payload["ticket"] == ticket
+    assert payload["epoch"] == 3
     assert payload["seq"] == 7
     assert payload["colors"] == ["RED", "BLUE"]
     assert [r["text"] for r in payload["results"]] == ["译文-A", "译文-B"]
@@ -241,6 +283,7 @@ def test_batch_worker_abort_discards_whole_batch(monkeypatch):
     """任一区域中止（stop 置位）：放弃剩余并丢弃整批（不投递）。"""
     host = _BatchHost()
     stop = threading.Event()
+    ticket = LaneTicket(DOMAIN_SCREENSHOT_BATCH, 7)
     monkeypatch.setattr(flow_module, "constrain_aspect_ratio", lambda image: image)
     monkeypatch.setattr(flow_module, "scale_to_percent", lambda image, _p: image)
     monkeypatch.setattr(flow_module, "encode_jpeg_base64", lambda image: b"jpeg")
@@ -250,7 +293,7 @@ def test_batch_worker_abort_discards_whole_batch(monkeypatch):
         return "不该上屏"
 
     monkeypatch.setattr(flow_module, "translate_image_verified", fake_translate)
-    host._screenshot_batch_worker(7, ["A", "B"], ["RED", "BLUE"], stop, {})
+    host._screenshot_batch_worker(ticket, 0, 7, ["A", "B"], ["RED", "BLUE"], stop, {})
     assert host._queue.items == []
 
 
@@ -287,17 +330,27 @@ def test_translate_batch_region_none_image_error_slot():
 # ---- 批量收尾：汇总上屏与逐区域落库 -------------------------------------------------
 
 
-def _handle(host, results, colors, seq=2):
+def _handle(host, results, colors, seq=None, ticket=None, epoch=0):
+    if ticket is None:
+        ticket = _current_ticket(host)
+    if seq is None:
+        seq = ticket.seq
     ScreenshotFlowMixin._handle_screenshot_batch_done(
-        host, {"seq": seq, "results": results, "colors": colors}
+        host,
+        {
+            "ticket": ticket,
+            "epoch": epoch,
+            "seq": seq,
+            "results": results,
+            "colors": colors,
+        },
     )
 
 
 def test_batch_done_aggregates_with_block_segments_and_partial_failure():
     """汇总上屏：行首色块 + 文本/错误占位，按创建序逐区域占行；部分失败标题。"""
     host = _BatchHost()
-    host._translation_seq = 2
-    host._translating = True
+    ticket, _stop = host._start_lane(DOMAIN_SCREENSHOT_BATCH)
     store = _StubStore()
     host._screenshot_store = store
     results = [
@@ -305,7 +358,7 @@ def test_batch_done_aggregates_with_block_segments_and_partial_failure():
         {"text": None, "error": "balance low", "original_jpeg": None, "thumb_jpeg": None},
         {"text": "   ", "error": None, "original_jpeg": None, "thumb_jpeg": None},
     ]
-    _handle(host, results, ["RED", "BLUE", "GREEN"])
+    _handle(host, results, ["RED", "BLUE", "GREEN"], ticket=ticket)
     assert host.displayed == [
         [
             ("RED", "译文甲"),
@@ -314,7 +367,7 @@ def test_batch_done_aggregates_with_block_segments_and_partial_failure():
         ]
     ]
     assert host.titles == ["翻译失败"]  # 含失败区域
-    assert host._translating is False
+    assert host._lanes.busy(DOMAIN_SCREENSHOT_BATCH) is False
     # 仅成功区域落库（失败/空文本不入库）
     assert len(store.inserts) == 1
     assert store.inserts[0]["ocr_text"] == "译文甲"
@@ -322,26 +375,35 @@ def test_batch_done_aggregates_with_block_segments_and_partial_failure():
 
 def test_batch_done_all_success_title_and_ordered_store():
     host = _BatchHost(store=_StubStore())
-    host._translation_seq = 2
-    host._translating = True
+    ticket, _stop = host._start_lane(DOMAIN_SCREENSHOT_BATCH)
     results = [
         {"text": "甲", "error": None, "original_jpeg": b"j1", "thumb_jpeg": b"t1"},
         {"text": "乙", "error": None, "original_jpeg": b"j2", "thumb_jpeg": b"t2"},
     ]
-    _handle(host, results, ["RED", "BLUE"])
+    _handle(host, results, ["RED", "BLUE"], ticket=ticket)
     assert host.titles == ["翻译完成"]
     assert [r["ocr_text"] for r in host._screenshot_store.inserts] == ["甲", "乙"]  # 创建序
 
 
-def test_batch_done_stale_seq_discards_whole_batch():
-    """seq 过期（批量期间有更新请求接管）：整批丢弃，不释放他人互斥。"""
+def test_batch_done_stale_ticket_discards_whole_batch():
+    """ticket 过期（批量期间有更新请求接管）：整批丢弃，不释放他人域槽。"""
     host = _BatchHost(store=_StubStore())
-    host._translation_seq = 5
-    host._translating = False  # 已被新请求接管置位，此处保持
-    _handle(host, [{"text": "旧", "error": None}], ["RED"], seq=2)
+    stale = LaneTicket(DOMAIN_SCREENSHOT_BATCH, 2)  # 比 latest 更新 → 不可能是当前
+    _handle(host, [{"text": "旧", "error": None}], ["RED"], ticket=stale, seq=2)
     assert host.displayed == []
     assert host.titles == []
-    assert host._translating is False  # 未误释放新请求的互斥
+    assert host._lanes.busy(DOMAIN_SCREENSHOT_BATCH) is False
+    assert host._screenshot_store.inserts == []
+
+
+def test_batch_done_stale_epoch_discards_display_and_store():
+    """内容世代过期（新 say/choice 已抢占）：不上屏、不落库。"""
+    host = _BatchHost(store=_StubStore())
+    ticket, _stop = host._start_lane(DOMAIN_SCREENSHOT_BATCH)
+    host._content_epoch = 3
+    results = [{"text": "旧画面", "error": None, "original_jpeg": b"j", "thumb_jpeg": b"t"}]
+    _handle(host, results, ["RED"], ticket=ticket, epoch=2)
+    assert host.displayed == []
     assert host._screenshot_store.inserts == []
 
 
@@ -349,26 +411,24 @@ def test_batch_done_store_insert_failure_continues_next_region():
     """单条入库异常：记日志继续下一区域（不中断逐区域落库）。"""
     store = _StubStore(explode=True)
     host = _BatchHost(store=store)
-    host._translation_seq = 2
+    ticket, _stop = host._start_lane(DOMAIN_SCREENSHOT_BATCH)
     results = [
         {"text": "甲", "error": None, "original_jpeg": b"j1", "thumb_jpeg": b"t1"},
         {"text": "乙", "error": None, "original_jpeg": b"j2", "thumb_jpeg": b"t2"},
     ]
-    _handle(host, results, ["RED", "BLUE"])
+    _handle(host, results, ["RED", "BLUE"], ticket=ticket)
     assert len(store.inserts) == 2  # 两条都尝试（异常被吞掉继续）
 
 
 def test_batch_done_store_none_or_degraded_display_only():
-    """store 不可用 / 降级 None：仅显示不入库，不影响上屏与互斥释放。"""
+    """store 不可用 / 降级 None：仅显示不入库，不影响上屏与域槽释放。"""
     host = _BatchHost(store=None)
-    host._translation_seq = 2
-    host._translating = True
+    ticket, _stop = host._start_lane(DOMAIN_SCREENSHOT_BATCH)
     results = [{"text": "甲", "error": None, "original_jpeg": b"j", "thumb_jpeg": b"t"}]
-    _handle(host, results, ["RED"])
-    assert host.displayed and host._translating is False
+    _handle(host, results, ["RED"], ticket=ticket)
+    assert host.displayed and host._lanes.busy(DOMAIN_SCREENSHOT_BATCH) is False
 
     host2 = _BatchHost(store=_StubStore(return_none=True))
-    host2._translation_seq = 2
-    host2._translating = True
-    _handle(host2, results, ["RED"])
-    assert host2.displayed and host2._translating is False
+    ticket2, _stop2 = host2._start_lane(DOMAIN_SCREENSHOT_BATCH)
+    _handle(host2, results, ["RED"], ticket=ticket2)
+    assert host2.displayed and host2._lanes.busy(DOMAIN_SCREENSHOT_BATCH) is False

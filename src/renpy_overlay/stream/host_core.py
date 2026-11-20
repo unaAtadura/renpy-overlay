@@ -58,6 +58,17 @@ from ..video import (
     open_asr_store,
     resolve_asr_rt_options,
 )
+from .api_lanes import (
+    DOMAIN_ASR_RT,
+    DOMAIN_CLIP,
+    DOMAIN_REMOTE_AUTO,
+    DOMAIN_SCREENSHOT,
+    DOMAIN_SCREENSHOT_BATCH,
+    DOMAIN_SONG,
+    DOMAIN_TRANSLATE,
+    ApiLaneRegistry,
+    LaneTicket,
+)
 from .choice_log import ChoiceEffectLog
 from .constants import (
     CLICK_DELAY_MS,
@@ -65,6 +76,7 @@ from .constants import (
     FOLLOW_INTERVAL_MS,
     RECORD_TICK_INTERVAL_MS,
 )
+from .display_queue import DisplayFrame, DisplayQueue
 from .geometry import DOCK_CHOICES
 from .visual import TITLE_GLOW_FACTOR
 from .windows_style2 import resolve_window_classes
@@ -100,6 +112,21 @@ class StreamOverlayCore:
         self.on_quit = on_quit
         self._config = app_config or config.AppConfig()
         self._title_gap = max(0, self._config.stream_window_title_gap)
+        # 前台 API 并发（feat/api-concurrency）：域级在途计数替代全局互斥槽；
+        # 仅 remote_auto 允许多在途，其余域默认单飞（局部锁，不阻塞其他域）。
+        screenshot_concurrency = max(1, int(self._config.screenshot_api_concurrency))
+        self._lanes = ApiLaneRegistry(
+            capacities={DOMAIN_REMOTE_AUTO: screenshot_concurrency},
+            # 防失控总上限：正常配置下不会触发（各域容量之和 < 该值）
+            global_limit=max(12, 2 * screenshot_concurrency + 8),
+        )
+        self._lane_stops: dict[LaneTicket, threading.Event] = {}
+        self._clip_ticket: LaneTicket | None = None  # 剪辑域槽（跨线程 acquire/release）
+        self._asr_rt_ticket: LaneTicket | None = None  # 实时识别会话域槽
+        # 正文窗上屏仲裁：并发结果按域合并、有序、停留可读后上屏
+        self._display_queue = DisplayQueue(self._config.display_hold_seconds)
+        self._content_epoch = 0  # 游戏内容（say/choice）世代号：作废旧 API 显示
+        self._capture_in_progress = False  # 抓屏时序锁（隐藏-抓屏-恢复期间）
 
         # QApplication 必须先于任何 QWidget；进程此前可能已创建（复用之）
         self._app = QApplication.instance() or QApplication([])
@@ -182,7 +209,6 @@ class StreamOverlayCore:
         self._record_deadline = 0.0
         self._translation_seq = 0
         self._stream_seq = 0  # 正文窗正在流式呈现的翻译世代号（0 = 非翻译内容）
-        self._current_stop: threading.Event | None = None
         # 提示词 profile：默认提示词 → 空串（哈希与历史完全一致，旧缓存继续命中）
         self._translation_profile = translation_profile_id(
             self._config.system_prompt, DEFAULT_SYSTEM_PROMPT
@@ -216,6 +242,7 @@ class StreamOverlayCore:
         # AI 对话（OCR/发送）与翻译/识曲共用「同时只允许一个 API 调用」互斥：
         # 对话侧经 _acquire/_release_chat_slot 占用，三个既有入口同样检查它
         self._chat_busy = False
+        self._chat_ticket: LaneTicket | None = None  # 对话域槽（发送/OCR 共用）
         self._chat_window: AIChatWindow | None = None
         self._quick_menu = QuickMenu(
             on_capture_click=self.request_screenshot_translation,
@@ -270,7 +297,7 @@ class StreamOverlayCore:
             # config 层与 scheme 工厂双重校验,降级回退精确哈希并记 WARNING)
             scheme=signature_scheme_for_algo(self._config.remote_signature_algo),
             has_windows=lambda: self._remote_screenshot.windows_created,
-            is_busy=self._is_translation_busy,
+            is_busy=self._is_remote_auto_busy,
             display=self._display_remote_auto_text,
             submit=self._submit_remote_auto_translation,
             notify=self._update_title,
@@ -313,7 +340,7 @@ class StreamOverlayCore:
             submit=lambda kind, payload: self._queue.put((kind, payload)),
             notify=self._update_title,
             is_busy=lambda: (
-                self._is_translation_busy()
+                self._is_any_api_busy()
                 or (self._prebuild_window is not None and self._prebuild_window.is_running)
             ),
             acquire=self._acquire_chat_slot,
@@ -933,13 +960,11 @@ class StreamOverlayCore:
         # 的窗口照常记录几何与锁定，恢复侧一律直接显示
         self._persist_layout()
         self._tray.shutdown()  # 先移除托盘图标，避免退出过程中用户再点托盘
-        self._translation_seq += 1  # 在途翻译的结果作废
-        if self._translating:
-            self._abort_translation("窗口关闭")
+        self._translation_seq += 1  # 文本域旧结果作废（兼容既有世代号）
+        self._abort_all_lanes("窗口关闭")
         stop = self._menu_prompt_stop
         if stop is not None:
             stop.set()  # Menu 提问独立翻译线程尽快结束（daemon，结果已作废）
-        self._abort_song_recognition("窗口关闭")
         self._cancel_pending_click()
         for timer in (
             self._drain_timer,
@@ -1105,7 +1130,7 @@ class StreamOverlayCore:
                     self._handle_choice_pick(payload)
                 elif kind == "hint":
                     # 正文只保留最新一条内容：提示语同样整段替换显示
-                    self._display_text(payload)
+                    self._display_live_text(payload)
                 elif kind == "status":
                     self._update_title(payload)
                 elif kind == "chunk":
@@ -1142,6 +1167,10 @@ class StreamOverlayCore:
             pass
         except Exception:  # pragma: no cover - UI 异常不应终止循环
             logger.exception("处理界面消息时出错")
+        try:
+            self._pump_display_queue()
+        except Exception:  # pragma: no cover - 上屏异常不终止轮询
+            logger.exception("上屏队列消费出错")
 
     def _handle_command(self, command: str) -> None:
         if command == "toggle":
@@ -1179,10 +1208,18 @@ class StreamOverlayCore:
             # 实时识别开启期间抑制预览（P3）：标题保持「实时语音识别中…」提示
             self._update_title(preview)
         if self._config.show_original_text:
-            self._display_text((who + "\n" if who.strip() else "") + what + "\n")
+            display_live = getattr(self, "_display_live_text", None)
+            if display_live is not None:
+                display_live((who + "\n" if who.strip() else "") + what + "\n")
+            else:  # 离线 stub
+                self._display_text((who + "\n" if who.strip() else "") + what + "\n")
             logger.debug("显示对话：[%s] %s", who or "-", what[:60])
         else:
-            # 正文区不刷新，但原文已记录，翻译/自动翻译链路不受影响
+            # 正文区不刷新，但原文已记录，翻译/自动翻译链路不受影响；
+            # 新台词仍推进内容世代，作废旧 API 结果的待上屏帧
+            advance = getattr(self, "_advance_content_epoch", None)
+            if advance is not None:
+                advance(live_render=False)
             # 诊断：上报延迟 = 工具端处理时刻 - 代理发布时刻（ts 同一时钟源），
             # 用于定量区分「捕获晚 / 传输晚 / 触发晚」；异常或越界时降级为未知
             try:
@@ -1231,6 +1268,275 @@ class StreamOverlayCore:
         self._body_window.begin_stream()
         self._body_window.feed_segments(segments)
 
+    # ------------------------------------------------------------ 域通道与上屏仲裁
+
+    def _start_lane(self, domain: str) -> tuple[LaneTicket, threading.Event] | None:
+        """占用域内槽位并生成独立 stop 事件；容量满返回 None（局部锁）。"""
+        ticket = self._lanes.acquire(domain)
+        if ticket is None:
+            logger.info("功能域 %s 已满，忽略本次请求（局部锁，不阻塞其他域）", domain)
+            return None
+        stop = threading.Event()
+        self._lane_stops[ticket] = stop
+        return ticket, stop
+
+    def _finish_lane(self, ticket: LaneTicket | None) -> None:
+        """正常完成：释放域槽位并清理 stop 表（幂等）。"""
+        if ticket is None:
+            return
+        self._lane_stops.pop(ticket, None)
+        self._lanes.release(ticket)
+
+    def _abort_lane(self, ticket: LaneTicket | None, reason: str) -> None:
+        """中止域请求：置 stop、推进 latest、丢弃该 ticket 的流上屏。"""
+        if ticket is None:
+            return
+        stop = self._lane_stops.pop(ticket, None)
+        if stop is not None:
+            stop.set()
+        self._lanes.abort(ticket)
+        self._display_queue.abort_stream(ticket.domain, ticket.seq)
+        if ticket.domain == DOMAIN_TRANSLATE:
+            self._translating = False
+        elif ticket.domain == DOMAIN_SONG:
+            self._recognizing = False
+        logger.info("已中止功能域请求（%s#%d，%s）：结果作废", ticket.domain, ticket.seq, reason)
+
+    def _active_lane(self, domain: str) -> LaneTicket | None:
+        """域内当前在途 ticket（容量 1 的域最多一个）。"""
+        for ticket in self._lanes.active():
+            if ticket.domain == domain:
+                return ticket
+        return None
+
+    def _abort_content_lanes(self, reason: str) -> None:
+        """中止与游戏正文相关的未完成域（双击/退出）。
+
+        覆盖文本翻译、手动截图、批量截图、遥控自动化、听歌识曲；对话/
+        剪辑不随正文交互打断。同时丢弃这些域的待上屏帧。
+        """
+        domains = (
+            DOMAIN_TRANSLATE,
+            DOMAIN_SCREENSHOT,
+            DOMAIN_SCREENSHOT_BATCH,
+            DOMAIN_REMOTE_AUTO,
+            DOMAIN_SONG,
+        )
+        for ticket in [t for t in self._lanes.active() if t.domain in domains]:
+            self._abort_lane(ticket, reason)
+        for domain in domains:
+            self._display_queue.cancel_lane(domain)
+
+    def _abort_all_lanes(self, reason: str) -> None:
+        """退出收尾：置全部 stop、清空域通道与上屏队列。"""
+        for ticket in self._lanes.active():
+            stop = self._lane_stops.pop(ticket, None)
+            if stop is not None:
+                stop.set()
+        self._lanes.reset()
+        self._translating = False
+        self._recognizing = False
+        self._chat_busy = False
+        self._display_queue.clear()
+        logger.info("已中止全部功能域请求（%s）", reason)
+
+    def _is_any_api_busy(self) -> bool:
+        """兼容查询（仅供实时识别开启校验）：任意域或旧标志在途即为真。"""
+        return bool(
+            self._translating or self._recognizing or self._chat_busy or self._lanes.total()
+        )
+
+    def _acquire_clip_slot(self) -> None:
+        """剪辑域槽（QThread 调用）：不阻塞前台；重复调用幂等。"""
+        if self._clip_ticket is not None:
+            return
+        self._clip_ticket = self._lanes.acquire(DOMAIN_CLIP)
+        if self._clip_ticket is None:
+            logger.info("剪辑域槽位已满：窗口内任务继续，但不登记在途")
+
+    def _release_clip_slot(self) -> None:
+        ticket = self._clip_ticket
+        if ticket is not None:
+            self._lanes.release(ticket)
+            self._clip_ticket = None
+
+    def _acquire_asr_rt_slot(self) -> None:
+        """实时识别会话域槽（阶段二启用）：仅登记生命周期，不阻塞其他域。"""
+        if self._asr_rt_ticket is not None:
+            return
+        self._asr_rt_ticket = self._lanes.acquire(DOMAIN_ASR_RT)
+
+    def _release_asr_rt_slot(self) -> None:
+        ticket = self._asr_rt_ticket
+        if ticket is not None:
+            self._lanes.release(ticket)
+            self._asr_rt_ticket = None
+
+    def _advance_content_epoch(self, *, live_render: bool) -> None:
+        """推进游戏内容世代：作废旧 API 显示；live 上屏同时重置停留计时。"""
+        self._content_epoch += 1
+        self._display_queue.drop_epoch_before(self._content_epoch)
+        self._display_queue.cancel_all_streams()
+        self._stream_seq = 0
+        if live_render:
+            self._display_queue.mark_live_render()
+
+    def _display_live_text(self, text: str) -> None:
+        """游戏原文/选项/提示等 live 内容：立即上屏并抢占 API 待显示帧。"""
+        self._advance_content_epoch(live_render=True)
+        self._display_text(text)
+
+    def _body_is_typing(self) -> bool:
+        return bool(getattr(self._body_window, "is_typing", False))
+
+    def _body_is_reviewing(self) -> bool:
+        return not bool(getattr(self._body_window, "is_following", True))
+
+    @staticmethod
+    def _ticket_seq(ticket: LaneTicket | int) -> int:
+        return ticket.seq if isinstance(ticket, LaneTicket) else int(ticket)
+
+    def _enqueue_api_text(
+        self,
+        lane: str,
+        ticket: LaneTicket | int,
+        epoch: int,
+        text: str,
+        title: str | None = None,
+        *,
+        content_coupled: bool = True,
+    ) -> bool:
+        """API 文本结果入上屏队列；内容世代过期则丢弃显示（不改标题）。"""
+        if not text:
+            return False
+        if content_coupled and epoch < self._content_epoch:
+            logger.info(
+                "API 文本结果已过期（%s#%s，epoch=%s，当前=%s），跳过上屏",
+                lane,
+                self._ticket_seq(ticket),
+                epoch,
+                self._content_epoch,
+            )
+            return False
+        self._display_queue.enqueue(
+            DisplayFrame(
+                lane=lane,
+                ticket=self._ticket_seq(ticket),
+                epoch=epoch,
+                text=text,
+                title=title,
+                content_coupled=content_coupled,
+            )
+        )
+        return True
+
+    def _enqueue_api_segments(
+        self,
+        lane: str,
+        ticket: LaneTicket | int,
+        epoch: int,
+        segments,
+        title: str | None = None,
+    ) -> bool:
+        """API 分段（带色块）结果入上屏队列；世代过期则丢弃。"""
+        if not segments:
+            return False
+        if epoch < self._content_epoch:
+            logger.info(
+                "API 分段结果已过期（%s#%s，epoch=%s，当前=%s），跳过上屏",
+                lane,
+                self._ticket_seq(ticket),
+                epoch,
+                self._content_epoch,
+            )
+            return False
+        self._display_queue.enqueue(
+            DisplayFrame(
+                lane=lane,
+                ticket=self._ticket_seq(ticket),
+                epoch=epoch,
+                segments=list(segments),
+                title=title,
+            )
+        )
+        return True
+
+    def _feed_api_stream(
+        self,
+        lane: str,
+        ticket: LaneTicket | int,
+        epoch: int,
+        text: str,
+    ) -> None:
+        """流式增量：获得正文所有权后逐块直出，否则由队列缓存。"""
+        if not text or epoch < self._content_epoch:
+            return
+        seq = self._ticket_seq(ticket)
+        now_text = self._display_queue.feed_stream(lane, seq, text, epoch=epoch)
+        if now_text is None:
+            return
+        if self._stream_seq != seq:
+            self._stream_seq = seq
+            self._body_window.begin_stream()
+        self._body_window.feed_text(now_text)
+
+    def _finish_api_stream(
+        self,
+        lane: str,
+        ticket: LaneTicket | int,
+        text: str,
+        title: str | None = None,
+    ) -> None:
+        """流结束：正在显示则立即更新终态标题；仍在排队则随帧上屏。"""
+        seq = self._ticket_seq(ticket)
+        displayed = self._display_queue.finish_stream(lane, seq, text, title)
+        if displayed and title:
+            self._update_title(title)
+
+    def _fail_api_stream(
+        self, lane: str, ticket: LaneTicket | int, title: str = "翻译失败"
+    ) -> None:
+        """流失败：释放正文所有权/丢弃排队帧，并按既有文案提示。"""
+        self._display_queue.abort_stream(lane, self._ticket_seq(ticket))
+        self._update_title(title)
+
+    def _pump_display_queue(self) -> None:
+        """上屏队列消费（主线程，_drain 每 tick 一次）：取一帧渲染。"""
+        if self._closed:
+            return
+        self._display_queue.set_hold(self._config.display_hold_seconds)
+        frame = self._display_queue.pop_ready(
+            time.monotonic(),
+            typing=self._body_is_typing(),
+            reviewing=self._body_is_reviewing(),
+            visible=self._visible,
+            suppressed=self._screenshot_suppress,
+        )
+        if frame is None:
+            return
+        if frame.segments:
+            self._render_segments(frame.segments)
+        else:
+            self._render_text(frame.text, stream_ticket=frame.ticket if frame.stream else None)
+        if frame.title:
+            self._update_title(frame.title)
+        logger.debug(
+            "上屏队列消费：lane=%s ticket=%s stream=%s",
+            frame.lane,
+            frame.ticket,
+            frame.stream,
+        )
+
+    def _render_text(self, text: str, *, stream_ticket: int | None = None) -> None:
+        self._stream_seq = stream_ticket or 0
+        self._body_window.begin_stream()
+        self._body_window.feed_text(text)
+
+    def _render_segments(self, segments) -> None:
+        self._stream_seq = 0
+        self._body_window.begin_stream()
+        self._body_window.feed_segments(segments)
+
     def _handle_choice(self, payload: dict) -> None:
         """分支选项出现：标题显示选项预览，翻译目标切换为选项文本本身。
 
@@ -1260,11 +1566,18 @@ class StreamOverlayCore:
         self._menu_prompt_state = "idle"
         self._menu_prompt_translated = None
         self._menu_choice_translated = None
+        # 新选项菜单同样是新游戏内容：推进世代，作废旧 API 待上屏帧
+        advance = getattr(self, "_advance_content_epoch", None)
+        if advance is not None:
+            advance(live_render=False)
         if self._config.show_original_text:
             lines = ([what] if what else []) + [
                 f"{number}. {item}" for number, item in enumerate(items, 1)
             ]
             if any(line.strip() for line in lines):
+                queue = getattr(self, "_display_queue", None)
+                if queue is not None:
+                    queue.mark_live_render()
                 self._display_text("\n".join(lines) + "\n")
         if not self._asr_rt.enabled:  # 实时识别开启期间抑制标题预览（P3）
             if items:
@@ -1325,10 +1638,6 @@ class StreamOverlayCore:
             self._choice_log_window.refresh()
 
     def _handle_chunk(self, payload: dict) -> None:
-        seq = payload.get("seq")
-        if seq != self._translation_seq:
-            logger.debug("翻译增量已过期（seq=%s，当前=%s），丢弃", seq, self._translation_seq)
-            return
         if self._menu_prompt_input is not None:
             # Menu 合并期间增量不入正文：选项译文随 _handle_translation 与
             # 提问译文整合后一次性整替上屏
@@ -1338,10 +1647,27 @@ class StreamOverlayCore:
             # 收完后由 _handle_translation 整段替换显示（翻译期间正文
             # 保持上一条内容不变）
             return
+        ticket = payload.get("ticket")
+        lanes = getattr(self, "_lanes", None)
+        if lanes is not None and isinstance(ticket, LaneTicket):
+            if not lanes.is_latest(ticket):
+                logger.debug("翻译增量已过期（%s#%d），丢弃", ticket.domain, ticket.seq)
+                return
+            epoch = int(payload.get("epoch", self._content_epoch))
+            self._feed_api_stream(DOMAIN_TRANSLATE, ticket, epoch, str(payload.get("text") or ""))
+            return
+        # 兼容旧 stub / 旧 payload：按文本域世代号判定，直接喂正文
+        seq = payload.get("seq")
+        if seq != self._translation_seq:
+            logger.debug("翻译增量已过期（seq=%s，当前=%s），丢弃", seq, self._translation_seq)
+            return
+        body = getattr(self, "_body_window", None)
+        if body is None:
+            return
         if self._stream_seq != seq:  # 该轮译文的第一个增量：清屏开新流
             self._stream_seq = seq
-            self._body_window.begin_stream()
-        self._body_window.feed_text(str(payload.get("text") or ""))
+            body.begin_stream()
+        body.feed_text(str(payload.get("text") or ""))
 
     def _update_title(self, text: str) -> None:
         """标题窗状态文案的唯一出口：随交互状态动态更新，变化时写入日志。"""
