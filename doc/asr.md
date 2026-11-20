@@ -6,7 +6,7 @@
 
 OpenAI 兼容 `chat/completions` + `input_audio`（**qwen-omni 等全模态 chat 模型形态**，而非独立 `/audio/transcriptions` 端点）。主要使用场景：视频剪辑「制作字幕」（逐切片转写 + 翻译，见 [video.md](video.md)）与「语音识别」按钮（播放指针所在单片的 ASR + 翻译 + 落库）。
 
-- **三键回退链** `resolve_asr_options`：`api_base_url_asr`/`model_asr`/`api_key_asr` 空值分别回退主链路 `api_base_url`/`model`/`api_key`（与 vision 同构）；**无备选模型自动发现**（留空即直接用主链路模型）；
+- **三键解析** `resolve_asr_options`：`api_base_url_asr`/`api_key_asr` 空值分别回退主链路 `api_base_url`/`api_key`；**模型固定为 `qwen3-asr-flash`**（`DEFAULT_MODEL_ASR`，config 缺键/空串回退，不再跟随主链路 model）；
 - **音频载荷** `audio_content`：wav 字节 → `input_audio` 段，`data` 必须用 **Data URL**（`data:audio/wav;base64,...`）而非纯 base64——DashScope compatible-mode 把 data 当音频 URL 解析，纯 base64 会被判 "The provided URL does not appear to be valid"（HTTP 400 实测）；
 - **专用 ASR 模型形态** `is_dedicated_asr_model`：模型名含 "asr"（不区分大小写，如 qwen3-asr-flash / qwen-audio-3.x-asr-flash）时，只发**单条 user 消息且 content 仅含 input_audio 段**——text 指令段与思考方言字段会被其判 "The dedicated task `asr` does not support this input"（HTTP 400 实测）；通用全模态模型则按标准多模态形态附指令文本（`DEFAULT_INSTRUCTION`："请把这段音频中的语音内容逐字转写为文本……"）与 `temperature: 0`；
 - **提示词固定**：转写指令为模块常量 `DEFAULT_INSTRUCTION`，**无配置键**（转写不锁定目标语言；专用 ASR 模型根本不发文本段）；可配置的是 ASR 三键（链路/模型/密钥）；
@@ -61,7 +61,7 @@ CREATE TABLE IF NOT EXISTS asr (
 - **采集常量**：`CHUNK_MS = 100`（阻塞式 `record` 天然形成实时节奏）、`CAPTURE_SR = 48000`（按设备原生采样率采集避免内部重采样丢帧）、`TARGET_SR = 16000`、采集线程 join 超时 2s；
 - **协议转换层** `OpenAICompatRealtimeASR`：请求映射 `connect → Recognition.start`、`append_input_audio → send_audio_frame`、`close → Recognition.stop`、`session_update` 声明 pcm16/16kHz 并构造识别实例；响应映射：中间增量（从句首累积的全量文本）→ `response.audio_transcript.delta`、句结束 → `conversation.item.input_audio_transcription.completed`、错误 → `error`。`dashscope.base_websocket_api_url` 由 `openai_base_url_to_ws_url` 转换（`https://{host}/compatible-mode/v1 → wss://{host}/api-ws/v1/inference`；已是 ws/wss 形态则原样用）；dashscope 延迟导入，依赖缺失时构造即抛 RuntimeError；
 - **开关控制器** `AsrRtController`：构造注入 `submit`（事件入宿主队列）/ `notify`（标题窗提示）/ `is_busy`+`acquire`+`release`（互斥槽）/ `options`（三键提供者）/ `on_state`（宿主重置显示状态与锚点）。`toggle`/`shutdown` 仅 Qt 主线程调用；
-- **开启校验链**（任一失败回退为关并提示原因，**不占用互斥槽**）：已有请求在途 → 缺 dashscope 依赖 → 三键任一为空（`api_base_url_asr_rt`/`model_asr_rt`/`api_key_asr_rt` **独立不回退其它链路，留空即不可用**）→ 无可用环回设备 → 连接失败；
+- **开启校验链**（任一失败回退为关并提示原因，**不占用互斥槽**）：已有请求在途 → 缺 dashscope 依赖 → 基址/密钥任一为空（`api_base_url_asr_rt`/`api_key_asr_rt` **独立不回退其它链路，留空即不可用**；`model_asr_rt` 由固定默认值兜底）→ 无可用环回设备 → 连接失败；
 - **关闭**：立即停止（不等尾部 flush）并保留已上屏文本，释放互斥槽，恢复允许新的请求；
 - **不落库**：识别结果不入 asr.db（防止数据库过度膨胀）；
 - **上屏逻辑**（`stream/text_logic.py` 纯函数 + 宿主消费）：
@@ -75,8 +75,8 @@ CREATE TABLE IF NOT EXISTS asr (
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `api_base_url_asr` / `model_asr` / `api_key_asr` | `""` | 非实时三键；空值回退主链路（模型空 = 跟随主链路 model，需全模态 audio 能力如 qwen-omni 系列）。`model_asr` **必须是 HTTP `chat/completions` 同步可用模型**（推荐 `qwen3-asr-flash`）；`*-streaming` / `*-realtime` / `*-message` 仅支持 WebSocket/AOQ，`*-filetrans` 仅异步，误填会触发 `url error`（见下方排障） |
-| `api_base_url_asr_rt` / `model_asr_rt` / `api_key_asr_rt` | `""` | 实时三键；**不回退其它链路，任一为空即实时识别不可用**（模型需支持 DashScope 实时流式识别，如 qwen-audio-3.0-asr-flash-streaming）；一键字幕同样复用这三键 |
+| `api_base_url_asr` / `model_asr` / `api_key_asr` | `""` / `"qwen3-asr-flash"` / `""` | 非实时三键；基址/密钥空值回退主链路，**模型固定为 `qwen3-asr-flash`**（缺键/空串回退，不建议修改）。ASR 仅支持阿里云 DashScope compatible-mode 端点；`*-streaming` / `*-realtime` / `*-message` / `*-filetrans` 等仅支持 WebSocket/异步，误填会被预检拦截（见下方排障） |
+| `api_base_url_asr_rt` / `model_asr_rt` / `api_key_asr_rt` | `""` / `"qwen-audio-3.0-asr-flash-streaming"` / `""` | 实时三键；基址/密钥**不回退其它链路，留空即实时识别不可用**；**模型固定为 `qwen-audio-3.0-asr-flash-streaming`**（缺键/空串回退，不建议修改）；一键字幕同样复用这三键 |
 
 **排障：HTTP 400「url error, please check url！」** 官方定义为模型与 API 端点不匹配。典型误配是把实时流式模型（如 `qwen-audio-3.0-asr-flash-streaming`）填入 `model_asr`，再由非实时 HTTP `chat/completions` 发出（实测 logs/renpy_overlay_20261119_224834.log）。修正：`model_asr` 改为 `qwen3-asr-flash`；`model_asr_rt` 保持实时流式模型不变；`api_base_url_asr` 保持 `.../compatible-mode/v1`（工作空间专属域名 `ws-{...}.maas.aliyuncs.com` 中的 `ws-` 是 WorkspaceId，不是 WebSocket）。剪辑「语音识别」与「制作字幕」入口均会在发请求前预检并在日志区域给出同一可操作提示。
 

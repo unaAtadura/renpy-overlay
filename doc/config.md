@@ -28,8 +28,8 @@
 | `enable_thinking` | `false` | — | 思考模式开关；关闭时三方言同发（见 [translation.md](translation.md) §1） |
 | `reasoning_effort` | `"none"` | — | 关闭思考时的取值；置空不发送 |
 | `api_base_url_vision` / `model_vision` / `api_key_vision` | `""` | — | 视觉三键；基址空跟随主链路、模型空自动发现（需 vision 能力）、密钥空不带鉴权头 |
-| `api_base_url_asr` / `model_asr` / `api_key_asr` | `""` | — | 非实时 ASR 三键；基址空跟随主链路、模型空跟随主链路 model、密钥空跟随主链路 api_key；无备选模型 |
-| `api_base_url_asr_rt` / `model_asr_rt` / `api_key_asr_rt` | `""` | — | 实时 ASR 三键；**不回退其它链路，任一为空即不可用** |
+| `api_base_url_asr` / `model_asr` / `api_key_asr` | `""` / `"qwen3-asr-flash"` / `""` | — | 非实时 ASR 三键；基址空跟随主链路、密钥空跟随主链路 api_key；**模型固定为 `qwen3-asr-flash`**（缺键/空串回退，不建议修改）；仅支持 DashScope compatible-mode 端点 |
+| `api_base_url_asr_rt` / `model_asr_rt` / `api_key_asr_rt` | `""` / `"qwen-audio-3.0-asr-flash-streaming"` / `""` | — | 实时 ASR 三键；基址/密钥**不回退其它链路，留空即不可用**；**模型固定为 `qwen-audio-3.0-asr-flash-streaming`**（缺键/空串回退，不建议修改） |
 
 ### 提示词与目标语言（默认简体中文）
 
