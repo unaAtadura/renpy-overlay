@@ -123,13 +123,13 @@ def test_injection_mode_unresolvable_falls_back_to_original(stub_prebuild_window
     assert stub_prebuild_window[0].initial_game_dir == str(flat)
 
 
-def test_asr_rt_blocking_rule_unchanged(stub_prebuild_window):
-    """实时语音识别开启期间阻塞预构建的既有规则维持原样。"""
+def test_asr_rt_enabled_does_not_block_prebuild(stub_prebuild_window):
+    """feat/api-concurrency：实时识别开启不再阻塞预构建入口。"""
     host = _StubHost(game_dir="D:/Games/Sample")
     host._asr_rt = _StubAsrRt(enabled=True)
     _make_flow(host)()
-    assert stub_prebuild_window == [], "实时识别开启期间仍应阻塞"
-    assert host._prebuild_window is None
+    assert len(stub_prebuild_window) == 1, "预构建应正常打开"
+    assert host._prebuild_window is stub_prebuild_window[0]
 
 
 def test_existing_window_is_activated_not_recreated(stub_prebuild_window):

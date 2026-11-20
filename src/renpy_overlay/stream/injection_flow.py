@@ -73,13 +73,8 @@ class InjectionFlowMixin:
         原值，窗口内提示目录无效后由用户改选。
         跳过注入模式：不在入口处拦截——窗口目录行留空占位，由用户在窗口内
         「选择目录…」指定游戏根目录；可处理性完全由扫描结果决定。
-        实时语音识别开启期间沿用 P5 决议阻塞预构建请求。
         """
         if self._closed:
-            return
-        if self._asr_rt.enabled:
-            # P5 决议：实时识别开启期间阻塞预构建，正文窗仅显示实时识别内容
-            logger.info("实时语音识别开启期间忽略预构建请求")
             return
         from ..prebuild_window import PrebuildWindow  # 局部导入：仅入口时加载
 

@@ -2,16 +2,14 @@
 
 宿主依赖（经 ``self`` 访问，由 :class:`StreamOverlayCore.__init__` 初始化）：
 ``_closed`` / ``_video_recorder`` / ``_video_clip_window`` / ``_game_dir`` /
-``_config`` / ``_asr_rt`` / ``_asr_rt_finals`` / ``_asr_rt_current`` /
-``_body_window`` / ``_asr_store``，以及 ``_update_title`` / ``hint`` /
-``_acquire_chat_slot`` / ``_release_chat_slot``。
+``_config`` / ``_asr_rt`` / ``_asr_rt_context`` / ``_body_window`` /
+``_asr_store``，以及 ``_update_title`` / ``hint`` /
+``_acquire_clip_slot`` / ``_release_clip_slot``。
 """
 
 from __future__ import annotations
 
 import logging
-
-from .text_logic import compose_live_text
 
 logger = logging.getLogger("renpy_overlay.stream_window")
 
@@ -67,38 +65,30 @@ class VideoFlowMixin:
             return
         self._video_recorder.toggle()
 
-    # -- 实时语音识别（快捷菜单开关；占用互斥槽阻塞其余 API 请求；不入 asr.db） --
+    # -- 实时语音识别（快捷菜单开关；结果写入后台缓冲，不占用正文上屏通道） --
 
     def _on_asr_rt_state(self, enabled: bool) -> None:
-        """控制器状态回调（主线程）：重置显示状态并切换正文窗锚点。
+        """控制器状态回调（主线程）：开启时重置后台转写缓冲。
 
-        开启：清空识别显示状态与正文窗（识别文本从零开始），锚点切为尾部
-        跟随（倒数第2字符可见，需求）；关闭：恢复「固定显示第一行」既定
-        锚点（P2 决议），已上屏的识别文本保留在正文窗。
+        feat/api-concurrency：不再清空正文窗、不再切换 tail 锚点；识别结果
+        只进 ``AsrRtContextBuffer``，正文窗保持原有内容与锚点。关闭时保留
+        已转写内容，供后续汇总任务读取。
         """
-        self._asr_rt_finals = []
-        self._asr_rt_current = ""
         if enabled:
-            self._body_window.clear()
-            self._body_window.set_anchor("tail")
-        else:
-            self._body_window.set_anchor("start")
+            self._asr_rt_context.reset()
         logger.debug("实时语音识别状态：%s", "开启" if enabled else "关闭")
 
     def _handle_asr_rt_delta(self, payload: dict) -> None:
-        """实时识别中间结果（主线程）：替换当前句全文并重算上屏。"""
+        """实时识别中间结果（主线程）：只更新后台缓冲的当前句，不上屏。"""
         if self._closed or not self._asr_rt.enabled:
             return
-        self._asr_rt_current = str(payload.get("text") or "")
-        self._refresh_asr_rt_display()
+        self._asr_rt_context.set_partial(str(payload.get("text") or ""))
 
     def _handle_asr_rt_completed(self, payload: dict) -> None:
-        """实时识别句定稿（主线程）：当前句入定稿列表，另起一句。"""
+        """实时识别句定稿（主线程）：追加到后台缓冲，不上屏。"""
         if self._closed or not self._asr_rt.enabled:
             return
-        self._asr_rt_finals.append(str(payload.get("text") or ""))
-        self._asr_rt_current = ""
-        self._refresh_asr_rt_display()
+        self._asr_rt_context.append_final(str(payload.get("text") or ""))
 
     def _handle_asr_rt_error(self, payload: dict) -> None:
         """实时识别错误（主线程）：过期错误忽略；在途错误提示并回退为关。"""
@@ -109,9 +99,4 @@ class VideoFlowMixin:
         message = str(payload.get("message") or "未知错误")
         logger.warning("实时语音识别错误（code=%s）：%s", payload.get("code"), message)
         self._update_title(f"实时语音识别错误：{message}")
-        self._asr_rt.shutdown()  # 回退为关并释放互斥（静默，不覆盖错误提示）
-
-    def _refresh_asr_rt_display(self) -> None:
-        """组合实时识别显示全文并差分上屏（主线程；实时结果不入 asr.db）。"""
-        text = compose_live_text(self._asr_rt_finals, self._asr_rt_current)
-        self._body_window.replace_stream(text)
+        self._asr_rt.shutdown()  # 回退为关并结束会话（静默，不覆盖错误提示）

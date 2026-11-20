@@ -53,6 +53,7 @@ from ..translation_history_window import TranslationHistoryWindow
 from ..translator import DEFAULT_SYSTEM_PROMPT
 from ..tray_icon import ManagedItem, TrayIconController
 from ..video import (
+    AsrRtContextBuffer,
     AsrRtController,
     VideoRecorder,
     open_asr_store,
@@ -339,12 +340,9 @@ class StreamOverlayCore:
         self._asr_rt = AsrRtController(
             submit=lambda kind, payload: self._queue.put((kind, payload)),
             notify=self._update_title,
-            is_busy=lambda: (
-                self._is_any_api_busy()
-                or (self._prebuild_window is not None and self._prebuild_window.is_running)
-            ),
-            acquire=self._acquire_chat_slot,
-            release=self._release_chat_slot,
+            is_busy=lambda: False,  # feat/api-concurrency：识别不再阻塞其他 API
+            acquire=self._acquire_asr_rt_slot,
+            release=self._release_asr_rt_slot,
             options=lambda: resolve_asr_rt_options(self._config),
             on_state=self._on_asr_rt_state,
         )
@@ -365,10 +363,8 @@ class StreamOverlayCore:
             initial_pos=anchor_pos,
         )
         self._menu_anchor.show()
-        # 实时识别显示状态：已定稿句列表 + 当前句全文（同参考实现，
-        # 每次事件全量重算显示文本后差分上屏）
-        self._asr_rt_finals: list[str] = []
-        self._asr_rt_current = ""
+        # 实时识别后台转写缓冲（不再上屏；feat/api-concurrency）
+        self._asr_rt_context = AsrRtContextBuffer()
         self._history_window: ScreenshotHistoryWindow | None = None
         self._song_history_window: SongHistoryWindow | None = None
         self._asr_history_window = None  # 语音识别历史窗口单例（惰性创建）
@@ -1203,9 +1199,8 @@ class StreamOverlayCore:
         what = str(payload.get("what") or "")
         self._last_say = {"who": who, "what": what}
         preview = what.strip()[:20]
-        if preview and not self._asr_rt.enabled:
-            # 标题提醒：这条对话就是翻译时将发送的文本（不受显示开关影响）；
-            # 实时识别开启期间抑制预览（P3）：标题保持「实时语音识别中…」提示
+        if preview:
+            # 标题提醒：这条对话就是翻译时将发送的文本（不受显示开关影响）
             self._update_title(preview)
         if self._config.show_original_text:
             display_live = getattr(self, "_display_live_text", None)
@@ -1244,12 +1239,8 @@ class StreamOverlayCore:
     def _display_text(self, text: str) -> None:
         """用打字机方式整段替换正文内容（窗口只保留最新一条，不累积历史）。
 
-        实时语音识别开启期间抑制改写（P3 决议）：识别文本是正文唯一写者，
-        对话原文/提示/选项/自动化缓存命中等非 API 内容不得覆盖实时识别画面。
+        feat/api-concurrency：实时识别不再占用正文，本出口不再检查 ASR 开关。
         """
-        if self._asr_rt.enabled:
-            logger.debug("实时语音识别开启期间抑制正文改写")
-            return
         self._stream_seq = 0
         self._body_window.begin_stream()
         self._body_window.feed_text(text)
@@ -1257,13 +1248,9 @@ class StreamOverlayCore:
     def _display_segmented(self, segments) -> None:
         """按（色块, 文本）段落整段替换正文内容（多瞄准器汇总上屏出口）。
 
-        ASR 抑制守卫与 :meth:`_display_text` 一致（实时识别开启期间不改写，
-        同时避免色块 token 与 ``replace_stream`` 差分基准冲突）；清屏后经
-        ``feed_segments`` 逐段入队（打字机节拍消费 token，区域各占新行）。
+        清屏后经 ``feed_segments`` 逐段入队（打字机节拍消费 token，
+        区域各占新行）。实时识别已不再占用正文，无需 ASR 抑制守卫。
         """
-        if self._asr_rt.enabled:
-            logger.debug("实时语音识别开启期间抑制正文改写")
-            return
         self._stream_seq = 0
         self._body_window.begin_stream()
         self._body_window.feed_segments(segments)
@@ -1341,7 +1328,7 @@ class StreamOverlayCore:
         logger.info("已中止全部功能域请求（%s）", reason)
 
     def _is_any_api_busy(self) -> bool:
-        """兼容查询（仅供实时识别开启校验）：任意域或旧标志在途即为真。"""
+        """兼容查询（旧接线/诊断）：任意域或旧标志在途即为真。"""
         return bool(
             self._translating or self._recognizing or self._chat_busy or self._lanes.total()
         )
@@ -1579,11 +1566,10 @@ class StreamOverlayCore:
                 if queue is not None:
                     queue.mark_live_render()
                 self._display_text("\n".join(lines) + "\n")
-        if not self._asr_rt.enabled:  # 实时识别开启期间抑制标题预览（P3）
-            if items:
-                self._update_title("选项：" + " / ".join(items))
-            else:
-                self._update_title("出现选项")
+        if items:
+            self._update_title("选项：" + " / ".join(items))
+        else:
+            self._update_title("出现选项")
         if not self._config.show_original_text:
             logger.debug(
                 "已捕获分支选项（show_original_text=false，正文区不更新）：%s",
@@ -1626,9 +1612,8 @@ class StreamOverlayCore:
             index = -1
         caption = str(payload.get("caption") or "").strip()
         label = f"{index}. {caption}" if index >= 0 and caption else (caption or "未知选项")
-        if not self._asr_rt.enabled:  # 实时识别开启期间抑制正文追加与标题预览（P3）
-            self._body_window.feed_text(f"→ 已选择：{label}\n")
-            self._update_title(f"已选择：{label}")
+        self._body_window.feed_text(f"→ 已选择：{label}\n")
+        self._update_title(f"已选择：{label}")
         logger.info(
             "玩家做出选择：%s；预测翻转=%s",
             label,

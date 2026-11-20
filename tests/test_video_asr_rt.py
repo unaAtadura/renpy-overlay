@@ -1,9 +1,9 @@
 """实时语音识别（video/asr_rt）的离线验证：纯函数与控制器状态机。
 
 不导入 dashscope / 不采集真实音频：控制器经 ``client_factory``/``mic_finder``
-注入替身，``DASHSCOPE_AVAILABLE`` 由 monkeypatch 切换，覆盖开启成功、在途
-忽略、依赖/配置/设备/连接失败回退、关闭释放与事件投递（需求：开关式后台
-功能，提示走标题窗，开启阻塞其余 API 请求）。
+注入替身，``DASHSCOPE_AVAILABLE`` 由 monkeypatch 切换，覆盖开启成功、其他域
+在途时仍可开启（feat/api-concurrency：不再全局阻塞）、依赖/配置/设备/连接
+失败回退、关闭释放与事件投递。
 """
 
 from __future__ import annotations
@@ -181,14 +181,16 @@ def test_toggle_on_acquires_slot_and_notifies(monkeypatch):
     assert client.api_key == "sk-rt"
 
 
-def test_toggle_ignored_while_busy():
-    """在途（翻译/识曲/对话/预构建由宿主合并查询）时点击被静默忽略。"""
+def test_toggle_on_ignores_other_domains_busy(monkeypatch):
+    """其他域在途（翻译/识曲/对话/预构建）不再阻止实时识别开启。"""
+    monkeypatch.setattr(asr_rt, "DASHSCOPE_AVAILABLE", True)
     harness = _Harness()
     harness.busy = True
     harness.controller.toggle()
-    assert harness.controller.enabled is False
-    assert harness.acquires == 0
-    assert harness.notes == [], "在途被忽略不应更新提示"
+    assert harness.controller.enabled is True
+    assert harness.acquires == 1
+    assert harness.notes == [ASR_RT_ON_HINT]
+    assert harness.states == [True]
 
 
 def test_toggle_on_fails_without_dashscope(monkeypatch):

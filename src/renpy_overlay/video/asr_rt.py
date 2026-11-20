@@ -1,14 +1,15 @@
 """实时语音识别（ASR-RT）：DashScope 实时流式识别客户端与开关控制器。
 
 移植自参考项目 ``.reference_projects/asr_rt``（asr_rt.py +
-openai_dashscope_adapter.py），并适配本项目的注入回调与互斥模式：
+openai_dashscope_adapter.py），并适配本项目的注入回调与后台缓冲模式
+（feat/api-concurrency）：
 
     扬声器播放的声音 -> soundcard WASAPI loopback 采集（100ms 分片）
                      -> 重采样 16kHz 单声道 PCM16
                      -> DashScope Recognition（经 OpenAI Realtime 事件语义
                         转换层 :class:`OpenAICompatRealtimeASR`）
-                     -> 事件仅经 ``submit`` 回调入宿主队列，Qt 主线程消费
-                        上屏（增加、修正观感由宿主实现）
+                     -> 事件仅经 ``submit`` 回调入宿主队列，宿主写入
+                        ``AsrRtContextBuffer``（不再占用正文上屏通道）
 
 线程模型：采集在守护线程（100ms 一片，阻塞式 ``record`` 天然形成实时节奏）；
 dashscope 回调线程仅把事件 dict 交 ``on_server_event``（控制器转投队列）；
@@ -54,9 +55,9 @@ __all__ = [
 #: 菜单开关文案（需求：实时语音识别: 关/开）
 ASR_RT_ON_TEXT = "实时语音识别: 开"
 ASR_RT_OFF_TEXT = "实时语音识别: 关"
-#: 标题窗提示（需求原文文案：开启阻塞其余 API 请求 / 关闭恢复）
-ASR_RT_ON_HINT = "实时语音识别中，阻塞其余API请求"
-ASR_RT_OFF_HINT = "实时语音识别关闭，允许新的API请求"
+#: 标题窗提示（feat/api-concurrency：识别结果转入后台，不再阻塞/上屏）
+ASR_RT_ON_HINT = "实时语音识别中，识别结果转入后台"
+ASR_RT_OFF_HINT = "实时语音识别已关闭"
 #: 开启失败提示前缀（需求未覆盖失败场景；确认决议：状态回退为关并提示原因）
 ASR_RT_UNAVAILABLE_PREFIX = "实时语音识别不可用："
 
@@ -269,13 +270,13 @@ class AsrRtController:
 
     注入回调：``submit(kind, payload)`` 识别事件入宿主队列（跨线程安全）、
     ``notify`` 标题窗提示（仅在主线程的 toggle/shutdown 路径触达）、
-    ``is_busy`` 在途互斥查询（宿主合并翻译/识曲/对话/预构建）、
-    ``acquire``/``release`` 互斥槽占用与释放、``options`` 三键提供者、
-    ``on_state`` 开关状态变更回调（宿主重置显示状态与锚点）。
+    ``is_busy`` 保留兼容但不再使用（识别不再阻塞其他 API）、
+    ``acquire``/``release`` 会话生命周期钩子（宿主只登记 asr_rt 域，
+    不影响其他域）、``options`` 三键提供者、``on_state`` 开关状态变更回调。
     ``client_factory``/``mic_finder`` 仅供离线测试注入替身。
 
     开启失败（缺依赖/未配置/无环回设备/连接失败）回退为关并提示原因，
-    不占用互斥槽（确认决议）；关闭立即停止并保留已上屏文本（确认决议）。
+    不占用会话域；关闭立即停止并保留后台已转写内容（确认决议）。
     """
 
     def __init__(
@@ -332,9 +333,6 @@ class AsrRtController:
     def _start(self) -> None:
         if self._enabled:  # 防御：重复开启
             return
-        if self._is_busy():
-            logger.info("已有请求在途（翻译/识曲/对话/预构建），忽略本次实时语音识别")
-            return
         if not DASHSCOPE_AVAILABLE:
             logger.warning("实时语音识别依赖缺失：dashscope（pip install dashscope）")
             self._notify(ASR_RT_UNAVAILABLE_PREFIX + "缺少 dashscope 依赖")
@@ -375,7 +373,7 @@ class AsrRtController:
         self._thread.start()
         self._emit_state(True)
         self._notify(ASR_RT_ON_HINT)
-        logger.info("实时语音识别已开启（model=%s），阻塞其余 API 请求", model)
+        logger.info("实时语音识别已开启（model=%s），识别结果转入后台缓冲", model)
 
     # ---- 停止（立即结束，不等待尾部 flush；保留已上屏文本） ------------
 
@@ -384,10 +382,10 @@ class AsrRtController:
         self._teardown()
         self._emit_state(False)
         self._notify(ASR_RT_OFF_HINT)
-        logger.info("实时语音识别已关闭，允许新的 API 请求")
+        logger.info("实时语音识别已关闭")
 
     def _teardown(self) -> None:
-        """回收采集线程与识别会话并释放互斥槽（enabled 已置 False 后调用）。"""
+        """回收采集线程与识别会话并释放会话域钩子（enabled 已置 False 后调用）。"""
         running = self._running
         if running is not None:
             running.clear()

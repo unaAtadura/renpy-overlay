@@ -647,12 +647,9 @@ class ScreenshotFlowMixin:
         """自动化多瞄准器 wave 汇总上屏（主线程，控制器回调；不发 API）。
 
         阶段一保持 wave 语义但经上屏队列：按轮累积结果并整帧入队（队列按
-        域合并，后到帧携带完整累积列表）；ASR-RT 抑制守卫与 _display_text
-        一致；标题在 wave 收拢时由控制器经 notify 统一置「翻译完成」。
+        域合并，后到帧携带完整累积列表）；标题在 wave 收拢时由控制器经 notify
+        统一置「翻译完成」。
         """
-        if self._asr_rt.enabled:
-            logger.debug("实时语音识别开启期间抑制正文改写")
-            return
         if not segments:
             return
         if first or not hasattr(self, "_remote_auto_wave_segments"):
