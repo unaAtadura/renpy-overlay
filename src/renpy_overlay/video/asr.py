@@ -17,7 +17,7 @@ import base64
 import logging
 from urllib.parse import urlparse
 
-from ..config import DEFAULT_MODEL_ASR
+from ..config import DEFAULT_API_BASE_URL_ASR, DEFAULT_MODEL_ASR
 from ..translator import (
     DEFAULT_BASE_URL,
     DEFAULT_REASONING_EFFORT,
@@ -34,6 +34,7 @@ __all__ = [
     "DEFAULT_INSTRUCTION",
     "EndpointUnavailable",
     "TranslationError",
+    "asr_api_key_fallback_hint",
     "asr_http_config_hint",
     "audio_content",
     "is_dedicated_asr_model",
@@ -49,18 +50,42 @@ DEFAULT_INSTRUCTION = (
 
 
 def resolve_asr_options(app_config) -> tuple[str, str, str]:
-    """ASR 三键解析（纯函数，离线测试用）：基址/密钥空值回退主链路，模型固定。
+    """ASR 三键解析（纯函数，离线测试用）：基址/模型固定，密钥可回退主链路。
 
-    模型固定为 :data:`config.DEFAULT_MODEL_ASR`（``qwen3-asr-flash``）：
-    config 缺键或空串已由 ``load_config`` 回退固定值，此处 ``or`` 仅兜底
-    手工构造的 AppConfig。模型不再跟随主链路 ``model``（主链路可能不是
-    DashScope 兼容音频模型），避免把本地/其他厂商模型名发给 DashScope。
+    基址固定为 :data:`config.DEFAULT_API_BASE_URL_ASR`（DashScope
+    compatible-mode），模型固定为 :data:`config.DEFAULT_MODEL_ASR`
+    （``qwen3-asr-flash``）：两者缺键/空串已由 ``load_config`` 回退固定值，
+    此处 ``or`` 仅兜底手工构造的 AppConfig。**不再回退主链路
+    ``api_base_url`` / ``model``**——主链路通常是纯文本模型（如本地 LM
+    Studio），回退后必然无法识别音频，只会得到难懂的报错。
+
+    ``api_key_asr`` 为空时仍回退主链路 ``api_key``；调用方应经
+    :func:`asr_api_key_fallback_hint` 在入口提示 Key 归属风险。
     """
     return (
-        app_config.api_base_url_asr or app_config.api_base_url,
+        app_config.api_base_url_asr or DEFAULT_API_BASE_URL_ASR,
         app_config.model_asr or DEFAULT_MODEL_ASR,
         app_config.api_key_asr or app_config.api_key,
     )
+
+
+def asr_api_key_fallback_hint(app_config) -> str | None:
+    """未单独配置 ASR Key 时的可操作提示（纯函数）；已配置返回 None。
+
+    ``api_key_asr`` 留空会回退主链路 ``api_key``：若主链路是 DeepSeek /
+    本地服务等非 DashScope Key，请求会返回 401（不能静默）；两者都空时
+    DashScope 同样无法鉴权，一并明确提示。
+    """
+    asr_key = str(getattr(app_config, "api_key_asr", "") or "").strip()
+    if asr_key:
+        return None
+    main_key = str(getattr(app_config, "api_key", "") or "").strip()
+    if main_key:
+        return (
+            "未单独配置 api_key_asr，已回退主链路 api_key；若该 Key 不属于 "
+            "DashScope，识别将返回 401，请在设置中填写 DashScope API Key"
+        )
+    return "api_key_asr 与主链路 api_key 均为空；DashScope 需要 API Key，请在设置中填写 api_key_asr"
 
 
 def is_dedicated_asr_model(model: str) -> bool:

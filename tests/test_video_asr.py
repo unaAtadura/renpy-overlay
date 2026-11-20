@@ -61,18 +61,21 @@ def stub_server():
 _WAV = b"RIFF\x24\x00\x00\x00WAVEfmt fake-audio-bytes"
 
 
-def test_resolve_asr_options_base_key_fallback_and_fixed_model():
-    """基址/密钥空值回退主链路；模型固定为 qwen3-asr-flash（不跟随主链路）。"""
+def test_resolve_asr_options_base_model_fixed_and_key_fallback():
+    """基址/模型固定 DashScope 默认值（不回退主链路）；密钥空值回退主链路。"""
     cfg = config.AppConfig(
-        api_base_url="http://main:1234",
-        model="main-model",
+        api_base_url="http://127.0.0.1:1234",
+        model="local-text-model",
         api_key="sk-main",
     )
-    assert asr.resolve_asr_options(cfg) == (
-        "http://main:1234",
+    resolved = asr.resolve_asr_options(cfg)
+    assert resolved == (
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
         "qwen3-asr-flash",
         "sk-main",
     )
+    assert resolved[0] != cfg.api_base_url, "不得回退主链路纯文本端点"
+    assert resolved[1] != cfg.model, "不得回退主链路纯文本模型"
     cfg = config.AppConfig(
         api_base_url="http://main:1234",
         model="main-model",
@@ -82,8 +85,23 @@ def test_resolve_asr_options_base_key_fallback_and_fixed_model():
         api_key_asr="sk-asr",
     )
     assert asr.resolve_asr_options(cfg) == ("http://asr:9999", "asr-model", "sk-asr")
-    cfg = config.AppConfig(api_base_url_asr="http://asr:9999", model_asr="")
-    assert asr.resolve_asr_options(cfg)[1] == "qwen3-asr-flash", "空串兜底固定模型"
+    cfg = config.AppConfig(api_base_url_asr="", model_asr="")
+    assert asr.resolve_asr_options(cfg)[:2] == (
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "qwen3-asr-flash",
+    ), "空串兜底 DashScope 固定基址/模型"
+
+
+def test_asr_api_key_fallback_hint_warns_when_using_main_key_or_empty():
+    """Key 回退主链路或两者都空时给出可操作提示；已单填 ASR Key 不提示。"""
+    cfg = config.AppConfig(api_key_asr="sk-asr", api_key="sk-main")
+    assert asr.asr_api_key_fallback_hint(cfg) is None
+    cfg = config.AppConfig(api_key_asr="", api_key="sk-main")
+    hint = asr.asr_api_key_fallback_hint(cfg)
+    assert hint is not None and "401" in hint and "api_key_asr" in hint
+    cfg = config.AppConfig(api_key_asr="", api_key="")
+    hint = asr.asr_api_key_fallback_hint(cfg)
+    assert hint is not None and "均为空" in hint
 
 
 def test_audio_content_embeds_base64_as_data_url():

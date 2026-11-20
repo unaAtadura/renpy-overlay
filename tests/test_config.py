@@ -34,7 +34,7 @@ def test_missing_file_creates_defaults(tmp_path):
         "screenshot_prompt": prompts.DEFAULT_SCREENSHOT_PROMPT,
         "screenshot_retry_prompt": prompts.RETRY_SCREENSHOT_PROMPT,
         "screenshot_verify_translation": True,
-        "api_base_url_asr": "",
+        "api_base_url_asr": "https://dashscope.aliyuncs.com/compatible-mode/v1",
         "model_asr": "qwen3-asr-flash",
         "api_key_asr": "",
         "api_base_url_asr_rt": "",
@@ -495,15 +495,31 @@ def test_api_key_vision_loaded_and_fallback(tmp_path):
 # ---------------------------------------------------------------- 语音识别（ASR）
 
 
-def test_api_base_url_asr_loaded_and_fallback(tmp_path):
+def test_api_base_url_asr_loaded_and_fixed_default(tmp_path):
     target = tmp_path / "config.json"
-    target.write_text(json.dumps({"api_base_url_asr": "http://127.0.0.1:9999"}), encoding="utf-8")
-    assert config.load_config(target).api_base_url_asr == "http://127.0.0.1:9999"
-    target.write_text("{}", encoding="utf-8")  # 缺键：回退空串（空 = 跟随主链路 api_base_url）
-    assert config.load_config(target).api_base_url_asr == ""
+    target.write_text(
+        json.dumps({"api_base_url_asr": "http://workspace.example/compatible-mode/v1"}),
+        encoding="utf-8",
+    )
+    assert (
+        config.load_config(target).api_base_url_asr == "http://workspace.example/compatible-mode/v1"
+    )
+    target.write_text("{}", encoding="utf-8")  # 缺键：回退 DashScope 默认端点（不再跟随主链路）
+    assert (
+        config.load_config(target).api_base_url_asr
+        == "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    )
+    target.write_text(json.dumps({"api_base_url_asr": ""}), encoding="utf-8")
+    assert (
+        config.load_config(target).api_base_url_asr
+        == "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    )
     for bad in (123, None, ["url"]):
         target.write_text(json.dumps({"api_base_url_asr": bad}), encoding="utf-8")
-        assert config.load_config(target).api_base_url_asr == "", f"{bad!r}"
+        assert (
+            config.load_config(target).api_base_url_asr
+            == "https://dashscope.aliyuncs.com/compatible-mode/v1"
+        ), f"{bad!r}"
 
 
 def test_model_asr_loaded_and_fixed_default(tmp_path):

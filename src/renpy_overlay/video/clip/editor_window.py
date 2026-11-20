@@ -48,7 +48,12 @@ from PyQt6.QtWidgets import (
 )
 
 from ...translator import TranslationError, translate_text
-from ..asr import asr_http_config_hint, recognize_audio, resolve_asr_options
+from ..asr import (
+    asr_api_key_fallback_hint,
+    asr_http_config_hint,
+    recognize_audio,
+    resolve_asr_options,
+)
 from ..asr_rt import DASHSCOPE_AVAILABLE, resolve_asr_rt_options
 from ..av_media import extract_wav
 from ..one_click_subtitle import (
@@ -1077,6 +1082,9 @@ class EditorWindow(QMainWindow):
         if hint is not None:
             self._log_panel.append_warning(hint, category="字幕")
             return
+        key_hint = asr_api_key_fallback_hint(cfg)
+        if key_hint is not None:
+            self._log_panel.append_warning(key_hint, category="字幕")
         subtitle_path = self._subtitle_path_for(video_path)
         sub_path = Path(subtitle_path)
         if sub_path.exists():  # 制作前删除同名字幕，无法删除则中止
@@ -1343,6 +1351,9 @@ class EditorWindow(QMainWindow):
         if hint is not None:
             self._log_panel.append_warning(hint, category="语音识别")
             return
+        key_hint = asr_api_key_fallback_hint(cfg)
+        if key_hint is not None:
+            self._log_panel.append_warning(key_hint, category="语音识别")
         # 生命周期同字幕 worker：不设 parent（窗口销毁不连带销毁线程），
         # finished → deleteLater 自回收；信号接窗口绑定方法
         worker = ClipAsrWorker(

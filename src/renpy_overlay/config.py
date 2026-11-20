@@ -53,9 +53,9 @@ JSON 非法、字段类型不对时逐项回退默认值并记录日志（不回
       "screenshot_prompt": "...",         # 截图翻译首轮指令（默认见 prompts.DEFAULT_SCREENSHOT_PROMPT）
       "screenshot_retry_prompt": "...",   # 译文疑似未翻译时的强化重试指令（默认见 prompts.RETRY_SCREENSHOT_PROMPT）
       "screenshot_verify_translation": true, # 译文校验（CJK 占比）；目标语言非中文时建议关闭
-      "api_base_url_asr": "",             # 非实时 ASR API 基址（需 DashScope compatible-mode）；空 = 跟随主链路
-      "model_asr": "qwen3-asr-flash",     # 非实时 ASR 模型（固定；改错会被预检拦截/请求失败）
-      "api_key_asr": "",                  # 非实时 ASR API Key（留空则跟随主链路 api_key）
+      "api_base_url_asr": "https://dashscope.aliyuncs.com/compatible-mode/v1",  # 非实时 ASR 固定默认 DashScope 兼容端点
+      "model_asr": "qwen3-asr-flash",     # 非实时 ASR 固定模型（留空/缺键自动落到该值）
+      "api_key_asr": "",                  # 非实时 ASR API Key（留空则跟随主链路 api_key，入口会提示）
       "api_base_url_asr_rt": "",         # 实时 ASR API 基址（需 DashScope；不回退其它链路，留空即不可用）
       "model_asr_rt": "qwen-audio-3.0-asr-flash-streaming",  # 实时 ASR 模型（固定；DashScope WS 专用）
       "api_key_asr_rt": "",              # 实时语音识别的 API Key（不回退其它链路，留空即不可用）
@@ -156,10 +156,10 @@ DEFAULT_API_KEY_VISION = ""  # 空：不携带 Authorization 头
 DEFAULT_SCREENSHOT_RETRY_PROMPT = RETRY_SCREENSHOT_PROMPT
 #: 截图译文校验默认开启（按 CJK 占比判定；目标语言非中文时应关闭）
 DEFAULT_SCREENSHOT_VERIFY_TRANSLATION = True
-#: 语音识别（ASR）链路：基址/模型/密钥三键与视觉同构（紧跟 vision 三键便于编辑）；
-#: 基址空 = 跟随主链路 api_base_url，密钥空 = 跟随主链路 api_key；
-#: 模型固定为 DashScope HTTP 同步模型（缺键/空串均回退固定值，不支持用户随意更换）
-DEFAULT_API_BASE_URL_ASR = ""
+#: 语音识别（ASR）链路：仅支持阿里云 DashScope compatible-mode 端点；
+#: 基址/模型缺键/空串均回退固定值（不再回退主链路：主链路通常是纯文本模型，
+#: 回退后必然无法识别音频）；密钥空 = 跟随主链路 api_key（入口会提示风险）
+DEFAULT_API_BASE_URL_ASR = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 DEFAULT_MODEL_ASR = "qwen3-asr-flash"
 DEFAULT_API_KEY_ASR = ""
 #: 实时语音识别（ASR-RT）链路：基址/密钥不回退（需求确认：留空即不可用），
@@ -870,7 +870,9 @@ def load_config(path: Path | None = None) -> AppConfig:
         screenshot_verify_translation=_read_bool(
             raw, "screenshot_verify_translation", DEFAULT_SCREENSHOT_VERIFY_TRANSLATION
         ),
-        api_base_url_asr=_read_str(raw, "api_base_url_asr", DEFAULT_API_BASE_URL_ASR),
+        api_base_url_asr=_read_str(
+            raw, "api_base_url_asr", DEFAULT_API_BASE_URL_ASR, allow_empty=False
+        ),
         model_asr=_read_str(raw, "model_asr", DEFAULT_MODEL_ASR, allow_empty=False),
         api_key_asr=_read_str(raw, "api_key_asr", DEFAULT_API_KEY_ASR),
         api_base_url_asr_rt=_read_str(raw, "api_base_url_asr_rt", DEFAULT_API_BASE_URL_ASR_RT),
