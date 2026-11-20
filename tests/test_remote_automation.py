@@ -574,6 +574,22 @@ def test_tick_change_submits_and_updates_baseline():
     assert len(h.submitted) == 2
 
 
+def test_single_aimer_waits_for_receipt_even_if_host_has_capacity():
+    """单瞄准器路径只允许一个在途：宿主按容量判定空闲时也不得重复提交。"""
+    h = _Harness()
+    h.busy = False  # 模拟宿主 screenshot_api_concurrency > 1
+    h.controller.toggle_automation()
+    h.controller.on_trigger_clicked(_StubWindow("w"))
+    assert len(h.submitted) == 1
+    h.image = _gradient_image(offset=40)
+    h.tick()  # 在途期间画面继续变化
+    assert len(h.submitted) == 1, "回执前不得重复提交"
+    h.finish_flight()
+    h.image = _gradient_image(offset=80)
+    h.tick()
+    assert len(h.submitted) == 2, "回执后恢复提交"
+
+
 def test_cache_hit_on_return_to_previous_content():
     h = _Harness()
     h.controller.toggle_automation()

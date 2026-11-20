@@ -16,17 +16,17 @@
   1 = 精确哈希(原始像素 SHA-256,仅像素完全一致判同,默认);
   2 = 感知签名(32x16 灰度均值网格 + 阈值相似,容忍屏幕噪点与像素偏移);
   两套算法的行为差异与实机对照结论见 :class:`SignatureScheme` 与各算法节;
-- API 忙碌（任意在途翻译/识曲/对话）期间保持截图变化状态、继续周期截图
-  但不再比较；线路通畅后把新的截图先查缓存、未命中才提交（用户决议 A7），
-  同时只允许一个在途 API 请求（经宿主互斥槽）；
+- 自动化域达到并发上限（`screenshot_api_concurrency`）或抓屏时序锁被占
+  期间保持截图变化状态、继续周期截图但不再比较；线路通畅后把新的截图
+  先查缓存、未命中才提交（用户决议 A7），域内最多 `max_inflight` 个在途；
 - 【多瞄准器】（remote_screenshot_aimer_count > 1）：A 单击携带按区域
   创建序排序的装填目标列表进入批量轮——统一轮询（每 tick 一次抓取全部
-  区域）+ 独立判变（各瞄准器自有基准/稳定观察/变化状态）+ 严格串行提交
-  （同一时刻仅一个在途，按创建序投递与回执续投）+ wave 渐进汇总（首个
-  结果清屏上屏，同窗口内后续结果追加为带色块新行；无在途/无就绪/无待判
-  变时收拢，下一变化重新清屏）；任一瞄准器装填变化/目标销毁 → 停止周期
-  复位（roster 由下一次 A 单击重建）。单装填（len==1）走既有单值机制，
-  行为逐行不变；单值机制与多瞄准器机制并存，互不干扰；
+  区域）+ 独立判变（各瞄准器自有基准/稳定观察/变化状态）+ 并发提交
+  （上限 `max_inflight`，按创建序投递与回执续投）+ 整轮汇总一次上屏
+  （所有区域回执到齐或看门狗超时后，按创建序带色块一次上屏；失败/空
+  文本占位）；任一瞄准器装填变化/目标销毁 → 停止周期复位（roster 由
+  下一次 A 单击重建）。单装填（len==1）走既有单值机制，行为逐行不变；
+  单值机制与多瞄准器机制并存，互不干扰；
 - 自动化每轮截图开始前隐藏瞄准器 B（仅 B；触发器 A 保持可见作缓存错误
   命中时用户单击 A 的手动兜底）——修订原 A4「全程不隐藏」决议：手动拖动
   B 引起的画面变化会污染判变与缓存命中判定;隐藏后不得自动恢复
@@ -495,7 +495,8 @@ class RemoteAutomationController:
     能力注入约定，不依赖宿主类型）：
 
     - ``has_windows``：A/B 是否已生成（自动化开启前提）；
-    - ``is_busy``：宿主互斥查询（存在任意在途翻译/识曲/对话）；
+    - ``is_busy``：宿主自动化域忙碌查询（容量满/抓屏时序锁被占；不再合并
+      翻译/识曲/对话等无关域）；
     - ``display``：译文上屏回调（缓存命中直接显示，不发 API）；
     - ``submit``：翻译提交回调 ``(window, image, signature) -> bool``，返回
       True 表示宿主已受理（进入在途，结果经 :meth:`on_translation_result`
@@ -814,7 +815,7 @@ class RemoteAutomationController:
         计数(与基准无关),画面持续变化则刷新候选。
 
         多瞄准器批量轮分流至 :meth:`_on_tick_multi`（统一轮询 + 独立判变
-        + 严格串行投递 + wave 汇总）；单瞄准器走既有标量状态机。
+        + 并发投递 + 整轮汇总）；单瞄准器走既有标量状态机。
         """
         if self._aimers is not None:
             self._on_tick_multi()
@@ -833,6 +834,11 @@ class RemoteAutomationController:
             return  # 本轮抓屏失败：保持周期，下一 tick 重试
         image, current = capture
         tag = self._exp_tag(image, current)
+        if self._in_flight:
+            # 单瞄准器路径只跟踪一个在途：继续周期抓图/隐藏 B，但不比较/不提交
+            # （并发容量仅用于多瞄准器批量轮）
+            logger.debug("[hash-exp] tick seq=%d skip=in_flight(单瞄准器) %s", self._exp_seq, tag)
+            return
         if self._is_busy():
             # 需求：API 阻塞期间保持截图变化状态，继续周期性截图，不再比较。
             # 本控制器自己提交的在途请求不置挂起（结果回执后正常与基准比较，
@@ -973,8 +979,9 @@ class RemoteAutomationController:
         use_cache=True（默认）先查缓存（决议 A7：命中直接上屏不发 API）；
         use_cache=False 用于重启轮人工兜底（决议 A5 的自然延伸：auto 态
         再次单击 A = 用户判定缓存命中错误，跳过两级缓存与回填强制翻译）。
-        未命中且宿主空闲则提交 API（成功进入请求流程即重置变化状态，需求）；
-        宿主恰好在途则保持变化状态等待恢复分支重试（同时只允许一个在途）。
+        未命中且宿主有空闲槽位则提交 API（成功进入请求流程即重置变化状态，需求）；
+        宿主恰好在途则保持变化状态等待恢复分支重试（自动化域最多 max_inflight
+        个在途，单瞄准器路径恒为 1）。
         """
         self._baseline = current
         self._pending_change = False
@@ -1139,7 +1146,7 @@ class RemoteAutomationController:
         self._submit_ready_aimers()
 
     def _on_tick_multi(self) -> None:
-        """多瞄准器周期 tick：统一轮询 + 独立判变/settle + 严格串行投递。"""
+        """多瞄准器周期 tick：统一轮询 + 独立判变/settle + 并发投递。"""
         if not self._enabled or not self._running:
             self._stop_cycle()
             return
