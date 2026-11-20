@@ -36,6 +36,7 @@
 ## 3. SDL2 播放引擎（clip/player/）
 
 - `engine.py` 编排 + `decoder.py`（PyAV 解码）+ `queues.py`（双缓冲包/帧队列）+ `audio_output.py`（SDL2 音频输出）+ `renderer_sdl2.py`（SDL2 视频渲染）+ `sync_clock.py`（**音频主时钟**）+ `keyframe_index.py`（关键帧索引）+ `source_filter.py`（流选择）+ `stats.py`；
+- **音频输出参数统一**（`video/audio_params.py`）：解码重采样与 SDL 设备均为 **s16 / 48kHz / stereo**，音量 0-100 → 0.0-1.0 线性曲线；语音识别历史窗口复用同一 `AudioRingBuffer` + `SdlAudioOutput` 链路（`video/asr_audio_player.py`），残余差异仅为 ASR wav 本身的 16k 单声道带宽/声场；
 - 特性：异步 seek **合并节流**（连续拖拽不花屏不卡死）、关键帧索引加速定位、音频主时钟驱动同步；`probe.py` 轻量探测媒体元数据（不启引擎）；
 - **全屏**（fullscreen_player.py）：「全屏」按钮进入 SDL 独立顶层窗口（`fullscreen_mode: "sdl"`，默认；Esc 退出，悬浮面板控制播放）；`"qt"` 为 Qt 顶层画布重绑保底回退路径（存在窗口不显示风险，故非默认；非法值回退 qt）。**两条全屏路径均叠加 ASS 字幕**（subtitle_overlay.py）：SDL 路径由主线程 Qt 光栅化文字为不可变 RGBA8888 快照，渲染线程在 `_upload_and_present` 内（仅全屏态）惰性创建 ABGR8888 纹理 RenderCopy 叠加——SDL 对象仍全部限定渲染线程，仅快照跨线程只读传递；`request_repaint` 供暂停态控制条让位/快照更新时重上屏最后一帧；叠加失败一次性降级为无字幕（不影响播放与音频时钟）；attach 路径由画布上的 Qt 原生子控件标签自绘（鼠标穿透不挡控制条唤醒）。
 

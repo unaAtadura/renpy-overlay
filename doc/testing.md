@@ -95,6 +95,7 @@ exclude 双重排除）。新代码建议在 IDE 开启保存时自动格式化�
 | `test_video_asr.py` | 通用/专用 ASR 模型两种请求形态、Data URL 载荷、三键回退链、HTTP 配置形态预检（流式模型/WS 端点提前拦截） |
 | `test_video_asr_rt.py` | 事件映射（delta/completed/error）、WS 端点转换、重采样、开启校验链、互斥槽占用与释放 |
 | `test_video_asr_store.py` / `test_video_asr_history.py` | asr.db 建库/旧库补列/写入与大字段按需读取、历史窗口装配、音频导出纯函数与分片导出 |
+| `test_asr_audio_player.py` | 历史窗口播放后端选择（PyAV+SDL2 才走剪辑同链路）、共享音量曲线、wav → s16/48kHz/stereo 重采样目标与单声道等幅上混 |
 | `test_chat_store.py` / `test_chat_window.py` / `test_chat_history.py` | chat.db 成对写入/删除、对话窗口状态、历史装配 |
 
 ### 视频（→ [video.md](video.md)）

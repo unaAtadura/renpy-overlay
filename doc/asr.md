@@ -47,6 +47,8 @@ CREATE TABLE IF NOT EXISTS asr (
 
 支持逐条删除（同步删库、原位回选）、选中条目 Ctrl+C **同时复制原文与译文**（制表符分隔，译文为空时只复制原文；不复制时长/音频）。**导出**：把选中/全部记录的音频原始字节写入与 asr.db 同级的 `renpy_overlay_cache/asr/`（文件名 `<asr_id>.<ext>`，按 BLOB 魔数定扩展名，本库为 `.wav`，不转码不重编码）；重名一律跳过绝不覆盖，前台静默仅记日志；全部导出分片执行（每轮让出事件循环）且进行中禁用按钮防重入，完成汇总成功/跳过/失败计数。
 
+**播放链路（与剪辑窗口对齐）**：`asr_audio_player.py` 优先把 asr.db 的 wav 经 FFmpeg `AudioResampler(s16/48kHz/stereo)` 转成与剪辑解码器相同的 PCM，再写入同款 `AudioRingBuffer` + `SdlAudioOutput`（1024 样本回调块、audioop 线性音量、系统默认 SDL 设备）；PyAV/SDL2 不可用或 SDL 设备打开失败时回退 Qt Multimedia。两窗口共用 `video/audio_params.py` 的 48kHz/stereo 参数与 0-100 → 0.0-1.0 线性音量曲线。播放启动日志记录实际采样率/声道/回调块/音量/驱动/设备，便于核对。**残余差异**：asr.db 只保存 16k 单声道截取，原视频通常是 48kHz 立体声全频带；因此高频细节与立体声声场无法完全一致（不修改音频内容的前提下不可消除），但重采样、声道上混、音量曲线、设备与回调粒度已统一。启动缓冲策略仍有差异：历史窗口把短片段整体预载后立即起播，剪辑引擎流式播放维持约 1.2s 水位；稳态听感不受影响。
+
 ## 4. 实时链路（asr_rt.py）
 
 移植自参考项目 `.reference_projects/asr_rt`，适配本项目的注入回调与互斥模式。数据通路：
