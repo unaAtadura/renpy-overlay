@@ -6,7 +6,7 @@
 
 OpenAI 兼容 `chat/completions` + `input_audio`（**qwen-omni 等全模态 chat 模型形态**，而非独立 `/audio/transcriptions` 端点）。主要使用场景：视频剪辑「制作字幕」（逐切片转写 + 翻译，见 [video.md](video.md)）与「语音识别」按钮（播放指针所在单片的 ASR + 翻译 + 落库）。
 
-- **三键解析** `resolve_asr_options`：`api_base_url_asr`/`api_key_asr` 空值分别回退主链路 `api_base_url`/`api_key`；**模型固定为 `qwen3-asr-flash`**（`DEFAULT_MODEL_ASR`，config 缺键/空串回退，不再跟随主链路 model）；
+- **三键解析** `resolve_asr_options`：**基址/模型固定为 DashScope 默认值**（`DEFAULT_API_BASE_URL_ASR` = `https://dashscope.aliyuncs.com/compatible-mode/v1`，`DEFAULT_MODEL_ASR` = `qwen3-asr-flash`；config 缺键/空串回退），不再回退主链路 `api_base_url`/`model`——主链路通常是纯文本模型，回退必然无法识别音频；`api_key_asr` 空值仍回退主链路 `api_key`，入口经 `asr_api_key_fallback_hint` 提示 401 风险；
 - **音频载荷** `audio_content`：wav 字节 → `input_audio` 段，`data` 必须用 **Data URL**（`data:audio/wav;base64,...`）而非纯 base64——DashScope compatible-mode 把 data 当音频 URL 解析，纯 base64 会被判 "The provided URL does not appear to be valid"（HTTP 400 实测）；
 - **专用 ASR 模型形态** `is_dedicated_asr_model`：模型名含 "asr"（不区分大小写，如 qwen3-asr-flash / qwen-audio-3.x-asr-flash）时，只发**单条 user 消息且 content 仅含 input_audio 段**——text 指令段与思考方言字段会被其判 "The dedicated task `asr` does not support this input"（HTTP 400 实测）；通用全模态模型则按标准多模态形态附指令文本（`DEFAULT_INSTRUCTION`："请把这段音频中的语音内容逐字转写为文本……"）与 `temperature: 0`；
 - **提示词固定**：转写指令为模块常量 `DEFAULT_INSTRUCTION`，**无配置键**（转写不锁定目标语言；专用 ASR 模型根本不发文本段）；可配置的是 ASR 三键（链路/模型/密钥）；
@@ -75,7 +75,7 @@ CREATE TABLE IF NOT EXISTS asr (
 
 | 键 | 默认 | 说明 |
 | --- | --- | --- |
-| `api_base_url_asr` / `model_asr` / `api_key_asr` | `""` / `"qwen3-asr-flash"` / `""` | 非实时三键；基址/密钥空值回退主链路，**模型固定为 `qwen3-asr-flash`**（缺键/空串回退，不建议修改）。ASR 仅支持阿里云 DashScope compatible-mode 端点；`*-streaming` / `*-realtime` / `*-message` / `*-filetrans` 等仅支持 WebSocket/异步，误填会被预检拦截（见下方排障） |
+| `api_base_url_asr` / `model_asr` / `api_key_asr` | `"https://dashscope.aliyuncs.com/compatible-mode/v1"` / `"qwen3-asr-flash"` / `""` | 非实时三键；**基址/模型固定为 DashScope 默认值（缺键/空串回退，不再回退主链路）**；`api_key_asr` 空值回退主链路 `api_key`（入口提示非 DashScope Key 会 401）。ASR 仅支持阿里云 DashScope compatible-mode 端点；`*-streaming` / `*-realtime` / `*-message` / `*-filetrans` 等仅支持 WebSocket/异步，误填会被预检拦截（见下方排障） |
 | `api_base_url_asr_rt` / `model_asr_rt` / `api_key_asr_rt` | `""` / `"qwen-audio-3.0-asr-flash-streaming"` / `""` | 实时三键；基址/密钥**不回退其它链路，留空即实时识别不可用**；**模型固定为 `qwen-audio-3.0-asr-flash-streaming`**（缺键/空串回退，不建议修改）；一键字幕同样复用这三键 |
 
 **排障：HTTP 400「url error, please check url！」** 官方定义为模型与 API 端点不匹配。典型误配是把实时流式模型（如 `qwen-audio-3.0-asr-flash-streaming`）填入 `model_asr`，再由非实时 HTTP `chat/completions` 发出（实测 logs/renpy_overlay_20261119_224834.log）。修正：`model_asr` 改为 `qwen3-asr-flash`；`model_asr_rt` 保持实时流式模型不变；`api_base_url_asr` 保持 `.../compatible-mode/v1`（工作空间专属域名 `ws-{...}.maas.aliyuncs.com` 中的 `ws-` 是 WorkspaceId，不是 WebSocket）。剪辑「语音识别」与「制作字幕」入口均会在发请求前预检并在日志区域给出同一可操作提示。

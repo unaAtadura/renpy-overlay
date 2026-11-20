@@ -189,9 +189,9 @@ uv run renpy-overlay
   "screenshot_prompt": "",           // 截图翻译指令；留空=内置中文；改为外文时关闭下方校验
   "screenshot_retry_prompt": "",     // 疑似未翻译时的重试指令；留空=内置
   "screenshot_verify_translation": true, // 按中文字符占比校验；目标非中文时改 false
-  "api_base_url_asr": "",            // 非实时 ASR 地址（DashScope compatible-mode）；留空跟随主 API
+  "api_base_url_asr": "https://dashscope.aliyuncs.com/compatible-mode/v1", // 非实时 ASR 固定默认 DashScope 端点
   "model_asr": "qwen3-asr-flash",     // 固定值：非实时 HTTP 同步模型（不建议修改）
-  "api_key_asr": "",                  // 非实时 ASR API Key；留空跟随主链路
+  "api_key_asr": "",                  // 非实时 ASR API Key；留空回退主链路 Key（入口会提示风险）
   "api_base_url_asr_rt": "",         // 实时 ASR 地址（DashScope；不回退，留空即不可用）
   "model_asr_rt": "qwen-audio-3.0-asr-flash-streaming", // 固定值：实时 WS 模型（不建议修改）
   "api_key_asr_rt": "",              // 实时 ASR API Key（不回退，留空即不可用）
@@ -216,11 +216,12 @@ uv run renpy-overlay
 
 几个使用要点：
 
-- **翻译 API 分三条独立链路**：文字翻译（主链路）、截图翻译（vision 三键）、语音识别（asr / asr_rt 各三键）。留空的键自动"跟随"主链路；唯独实时识别（asr_rt）的基址/密钥**必须填写**才可用；
-- **语音识别（ASR）仅支持阿里云 DashScope**：非实时与实时链路都需使用 DashScope compatible-mode 兼容端点（工作空间专属域名如 `https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`）。**模型名已固定，不支持用户自行更换**：
+- **翻译 API 分三条独立链路**：文字翻译（主链路）、截图翻译（vision 三键）、语音识别（asr / asr_rt 各三键）。文字/视觉链路的留空键自动"跟随"主链路；语音识别的基址/模型固定（见下条），仅 `api_key_asr` 可回退主链路；实时识别（asr_rt）的基址/密钥**必须填写**才可用；
+- **语音识别（ASR）仅支持阿里云 DashScope**：非实时与实时链路都需使用 DashScope compatible-mode 兼容端点。**非实时 ASR 的基址与模型已固定默认值，不再回退主链路**（主链路通常是纯文本模型，回退后必然无法识别音频）：
+  - `api_base_url_asr` 默认 `https://dashscope.aliyuncs.com/compatible-mode/v1`；改用工作空间专属端点时填 `https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`；
   - `model_asr` = `qwen3-asr-flash`（HTTP 同步；用于「制作字幕」/剪辑「语音识别」）；
   - `model_asr_rt` = `qwen-audio-3.0-asr-flash-streaming`（WebSocket 流式；用于实时识别/一键字幕）。
-  随意改写会导致识别不可用：`*-streaming` / `*-realtime` / `*-message` / `*-filetrans` 等仅支持 WebSocket/异步的模型会被预检拦截并提示。用户只需填写接口地址与 API Key（`api_base_url_asr` / `api_key_asr`、`api_base_url_asr_rt` / `api_key_asr_rt`）；两个模型键缺键或留空会自动落到上述固定值。实时三键的基址/密钥**不回退其它链路，留空即实时识别不可用**；
+  两个模型键**已固定、不支持自行更换**；随意改写会被预检拦截（`*-streaming` / `*-realtime` / `*-message` / `*-filetrans` 等仅支持 WebSocket/异步）。用户通常只需填写 API Key（`api_key_asr`、`api_key_asr_rt`）；`api_key_asr` 留空会回退主链路 `api_key`，入口会提示“非 DashScope Key 将返回 401”，建议单独填写。实时三键的基址/密钥**不回退其它链路，留空即实时识别不可用**；
 - **自定义外文参考译文**：把 `system_prompt` / `screenshot_prompt` / `subtitle_system_prompt` 里的目标语种改成外文（如英文）。截图目标非中文时把 `screenshot_verify_translation` 置 `false`（否则每次都会多请求一次重试）；字幕同时把 `subtitle_max_line_chars` 调到 32–42（中文 16）。提示词变更后翻译缓存按提示词指纹隔离，旧中文缓存不会继续命中；切回默认提示词仍可复用旧缓存；
 - `enable_thinking: false` 时工具会按各平台的方言自动声明关闭思考（LM Studio 需要额外的 `reasoning_effort: "none"`，工具已代劳）；关闭后单句翻译约半秒，开启思考可能要 30 秒以上；
 - **遥控器自动化持久化缓存（可选，默认关）**：`remote_cache_persist_enable` 开启后，自动化截图翻译命中顺序为「内存 → 数据库 → API」，同一画面跨会话直接复用译文（命中直接上屏、不发 API 也不入历史）；缓存译文不对时再次单击触发器 A 即强制重新翻译；手动单击截图窗与快捷键截图翻译始终走 API 不查缓存，不受影响；
@@ -268,7 +269,7 @@ uv run renpy-overlay
 | 翻译一直失败 | 确认 LM Studio 已启动并加载模型、本地服务已开启；用在线平台则检查 `api_base_url`/`api_key`/网络 |
 | 含 Ctrl 的快捷键让游戏一直快进 | 这是 Ren'Py 自身行为（Ctrl 是快进键），换用不含 Ctrl 的键（如 `alt+f9`）；工具在开启快捷键模式时也会提示 |
 | 听歌识曲总失败 | 关闭游戏音效再试；多次失败通常是该曲目未被 Shazam 收录；蓝牙耳机可能不支持声音环回 |
-| 语音识别报 400 `url error` | ASR 仅支持阿里云 DashScope compatible-mode 端点（如 `https://{WorkspaceId}.cn-beijing.maas.aliyuncs.com/compatible-mode/v1`）；确认 `api_base_url_asr`/`api_base_url_asr_rt` 与 API Key 正确，模型保持默认（`qwen3-asr-flash` / `qwen-audio-3.0-asr-flash-streaming`），不要把 `*-streaming` 填进非实时 `model_asr` |
+| 语音识别报 400 `url error` | ASR 仅支持阿里云 DashScope compatible-mode 端点；`api_base_url_asr` 缺省已是 `https://dashscope.aliyuncs.com/compatible-mode/v1`（也可填工作空间专属端点）；确认 ASR API Key 正确，模型保持默认（`qwen3-asr-flash` / `qwen-audio-3.0-asr-flash-streaming`），不要把 `*-streaming` 填进非实时 `model_asr` |
 | 视频功能提示不可用 | 视频组件（PyAV）需要较新 Python（≥3.12）；升级后重装依赖 |
 
 日志位置：`logs/renpy_overlay_<时间戳>.log`（DEBUG 全量细节都在里面，提问时请附上它；`renpy-overlay-nolog.exe` 静默形态不产生日志，排查问题时请改用 `renpy-overlay.exe`）。

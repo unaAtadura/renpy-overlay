@@ -147,12 +147,15 @@ EPILOG = """\
               默认简洁模式恒可见，「调试」按钮切换诊断通道显示）
   ASR 配置    config.json 的 api_base_url_asr / model_asr / api_key_asr（三键排在
               视觉三键之后）：ASR 仅支持阿里云 DashScope compatible-mode 端点；
-              基址/密钥空值分别回退主链路 api_base_url / api_key；模型固定为
-              qwen3-asr-flash（缺键/空串自动回退，不建议修改）。转写请求为
-              chat/completions + input_audio。*-streaming / *-realtime /
-              *-message 仅支持 WebSocket，*-filetrans 仅异步，误填会在请求前
-              被预检拦截并在日志区域提示（HTTP 400 url error 的常见原因）。
-              实时识别三键 api_base_url_asr_rt / model_asr_rt / api_key_asr_rt
+              基址/模型固定为 DashScope 默认值
+              （https://dashscope.aliyuncs.com/compatible-mode/v1 /
+              qwen3-asr-flash，缺键/空串自动回退，不回退主链路）；
+              api_key_asr 空值回退主链路 api_key（入口提示非 DashScope
+              Key 会 401）。转写请求为 chat/completions + input_audio。
+              *-streaming / *-realtime / *-message 仅支持 WebSocket，
+              *-filetrans 仅异步，误填会在请求前被预检拦截并在日志区域
+              提示（HTTP 400 url error 的常见原因）。实时识别三键
+              api_base_url_asr_rt / model_asr_rt / api_key_asr_rt
               紧随其后：基址/密钥不回退其它链路（留空即不可用），模型固定为
               qwen-audio-3.0-asr-flash-streaming（缺键/空串回退），一键字幕
               同样复用这三键
