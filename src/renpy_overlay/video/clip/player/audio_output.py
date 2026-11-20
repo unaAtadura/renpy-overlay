@@ -24,11 +24,13 @@ import threading
 
 import sdl2
 
+from ...audio_params import AUDIO_CHANNELS, AUDIO_RATE
+
 logger = logging.getLogger("renpy_overlay.video.clip.player.audio_output")
 
-#: 音频输出标准参数（与 decoder 重采样目标一致）
-DEFAULT_RATE = 48_000
-DEFAULT_CHANNELS = 2
+#: 音频输出标准参数（与 decoder 重采样目标一致；统一取自 audio_params）
+DEFAULT_RATE = AUDIO_RATE
+DEFAULT_CHANNELS = AUDIO_CHANNELS
 #: callback 请求块（样本数/声道）：1024 ≈ 21.3ms，粒度够细、频率不密
 DEFAULT_SAMPLES = 1024
 SDL_MIX_MAXVOLUME = 128

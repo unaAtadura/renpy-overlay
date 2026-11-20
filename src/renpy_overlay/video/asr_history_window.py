@@ -33,8 +33,6 @@ from pathlib import Path
 
 from PyQt6.QtCore import (
     QAbstractTableModel,
-    QBuffer,
-    QByteArray,
     QModelIndex,
     Qt,
     QTimer,
@@ -54,7 +52,9 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from .asr_audio_player import create_audio_player
 from .asr_store import AsrStore
+from .audio_params import clamp_volume as clamp_volume  # 兼容既有导入路径
 
 logger = logging.getLogger("renpy_overlay.video.asr_history_window")
 
@@ -112,11 +112,6 @@ def volume_from_wheel(delta_y: int, current: int, step: int = VOLUME_WHEEL_STEP)
     """
     direction = 1 if delta_y > 0 else -1
     return max(0, min(100, current + direction * step))
-
-
-def clamp_volume(value: int) -> int:
-    """音量刻度钳制到 0..100（纯函数，适配器 set_volume 用）。"""
-    return max(0, min(100, int(value)))
 
 
 def next_match(row_texts: list[tuple[str, ...]], query: str, start: int, forward: bool) -> int:
@@ -398,41 +393,6 @@ class _VolumeSlider(QSlider):
         event.accept()
 
 
-class _QtPlayerAdapter:
-    """QMediaPlayer 封装：播放内存 wav 字节（真实实现；离线测试注入 stub）。"""
-
-    def __init__(self, parent: QWidget | None = None) -> None:
-        from PyQt6.QtMultimedia import QAudioOutput, QMediaPlayer
-
-        self._player = QMediaPlayer(parent)
-        self._audio = QAudioOutput(parent)
-        self._player.setAudioOutput(self._audio)
-        self._buffer = QBuffer(parent)
-        #: 播放自然结束（EndOfMedia）回调（由窗口注入，倒计时复位用）
-        self.on_finished = None
-        self._player.mediaStatusChanged.connect(self._on_status)
-
-    def _on_status(self, status) -> None:
-        from PyQt6.QtMultimedia import QMediaPlayer
-
-        if status == QMediaPlayer.MediaStatus.EndOfMedia and self.on_finished:
-            self.on_finished()
-
-    def play_bytes(self, blob: bytes) -> None:
-        self._buffer.close()
-        self._buffer.setData(QByteArray(blob))
-        self._buffer.open(QBuffer.OpenModeFlag.ReadOnly)
-        self._player.setSourceDevice(self._buffer)
-        self._player.play()
-
-    def stop(self) -> None:
-        self._player.stop()
-
-    def set_volume(self, value: int) -> None:
-        """设置播放音量（0-100，与音量控制条刻度一致）：所有条目共用。"""
-        self._audio.setVolume(clamp_volume(value) / 100.0)
-
-
 class AsrHistoryWindow(QWidget):
     """语音识别历史窗口（单例复用：close = hide，refresh 重建数据）。"""
 
@@ -444,9 +404,11 @@ class AsrHistoryWindow(QWidget):
         self.setPalette(self._dark_palette())
         self.setAutoFillBackground(True)
 
-        #: 播放适配器（鸭子接口 play_bytes/stop；离线测试注入 stub）
-        self._player = player if player is not None else _QtPlayerAdapter(self)
+        #: 播放适配器（鸭子接口 play_bytes/stop/set_volume；离线测试注入 stub）；
+        #: 优先使用剪辑窗口同款 FFmpeg 重采样 + SDL2 输出，失败回退 Qt Multimedia
+        self._player = player if player is not None else create_audio_player(self)
         self._player.on_finished = self._finish_playback
+        self._player.on_failed = self._on_playback_failed
         self._playing_row = -1  # 当前播放行（-1 = 无）
         self._remaining = 0
 
@@ -576,9 +538,10 @@ class AsrHistoryWindow(QWidget):
         """每次打开（含隐藏后再显示）音量重置为静音 0（需求）。
 
         显式同步适配器（不走 valueChanged 信号）：Qt 信号仅在数值变化时
-        触发，滑块已为 0 时重复 setValue(0) 不会发出信号——不同步则适配器
-        保持 QAudioOutput 默认最大音量，出现「滑块显示静音、实际播放最大」
-        的脱节（实测 logs/renpy_overlay_20261011_211608.log）。
+        触发，滑块已为 0 时重复 setValue(0) 不会发出信号——不同步则播放
+        适配器可能保持默认最大音量（Qt QAudioOutput 默认 1.0），出现
+        「滑块显示静音、实际播放最大」的脱节（实测
+        logs/renpy_overlay_20261011_211608.log）。
         """
         self._volume_slider.blockSignals(True)
         self._volume_slider.setValue(0)
@@ -618,7 +581,11 @@ class AsrHistoryWindow(QWidget):
             return
         if self._playing_row >= 0:
             self._stop_playback()  # 单播放互斥：先停止前一条（需求）
-        self._player.play_bytes(blob)
+        try:
+            self._player.play_bytes(blob)
+        except Exception as exc:  # 播放后端同步失败：收敛为日志，不崩溃
+            logger.warning("启动播放失败（asr_id=%s）：%s", asr_id, exc)
+            return
         self._playing_row = row
         self._remaining = self._model.duration_at(row)
         self._model.set_playing_row(row)
@@ -632,6 +599,11 @@ class AsrHistoryWindow(QWidget):
         if self._playing_row < 0:
             return
         self._player.stop()
+        self._finish_playback()
+
+    def _on_playback_failed(self, message: str) -> None:
+        """播放后端失败（异步解码/设备错误）：记录日志并复位播放状态。"""
+        logger.warning("语音识别音频播放失败：%s", message)
         self._finish_playback()
 
     def _finish_playback(self) -> None:

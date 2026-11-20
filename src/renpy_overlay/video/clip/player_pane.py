@@ -27,6 +27,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from ..audio_params import volume_fraction
 from ..av_media import av_available
 from .player.engine import PlaybackState, VideoPlayer
 from .player.sync_clock import DEFAULT_FPS
@@ -267,7 +268,7 @@ class PlayerPane(QWidget):
         self._player.state_changed.connect(self._on_playback_state_changed)
         self._player.media_opened.connect(self._apply_media_info)
         # UI 初值显式同步到引擎（bug 修复：valueChanged 只在值变化时发射）
-        self._player.setVolume(self._volume_slider.value() / 100.0)
+        self._player.setVolume(volume_fraction(self._volume_slider.value()))
 
     # ---- 打开视频 ---------------------------------------------------------------
 
@@ -422,7 +423,7 @@ class PlayerPane(QWidget):
     # ---- 音量条 -----------------------------------------------------------------
 
     def _on_volume_changed(self, value: int) -> None:
-        self._player.setVolume(value / 100.0)
+        self._player.setVolume(volume_fraction(value))
 
     # ---- 诊断 -------------------------------------------------------------------
 

@@ -30,6 +30,11 @@ import threading
 import time
 from dataclasses import dataclass
 
+from ...audio_params import (
+    AUDIO_LAYOUT,
+    AUDIO_RATE,
+    AUDIO_SAMPLE_FORMAT,
+)
 from .keyframe_index import KeyframeIndex, build_index, load_cached, save
 from .queues import AudioRingBuffer, BoundedFrameQueue, QueueAborted
 from .source_filter import CachedSource, PageCache
@@ -37,8 +42,8 @@ from .sync_clock import frame_time_ms, media_duration_ms, stream_fps
 
 logger = logging.getLogger("renpy_overlay.video.clip.player.decoder")
 
-#: 音频输出标准参数：worker 重采样目标（16bit 交错双声道 48kHz）
-AUDIO_RATE = 48_000
+#: 音频输出标准参数：worker 重采样目标（16bit 交错双声道 48kHz，取自 audio_params）
+#: （AUDIO_RATE 由共享模块导出）
 #: 音频目标水位（毫秒）：低于该值 worker 持续预解码填充。取值需
 #: 远大于实时供给的临界平衡余量：播放态 worker 供给速率 ≈ 消费速率
 #:（1x 实时），水位过薄时任何抖动（GC/Qt 主线程忙）都会断供——
@@ -810,7 +815,7 @@ class DecoderWorker(threading.Thread):
 def _default_resampler():
     import av
 
-    return av.AudioResampler(format="s16", layout="stereo", rate=AUDIO_RATE)
+    return av.AudioResampler(format=AUDIO_SAMPLE_FORMAT, layout=AUDIO_LAYOUT, rate=AUDIO_RATE)
 
 
 def _plane_bytes(plane) -> bytes:
