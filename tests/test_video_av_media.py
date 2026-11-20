@@ -7,8 +7,11 @@ stub 验证调用契约（逐项断言）；另以 PyAV 进程内生成微型样
 
 from __future__ import annotations
 
+import io
 import math
+import struct
 import types
+import wave
 from fractions import Fraction
 
 from renpy_overlay.video import av_media
@@ -260,6 +263,99 @@ def test_extract_wav_real_pipeline_empty_range_returns_none(tmp_path):
     src = tmp_path / "src.wav"
     _make_tone_wav(src, seconds=1.0)
     assert av_media.extract_wav(video_path=str(src), start_s=5.0, end_s=6.0) is None
+
+
+def _make_constant_wav(path, *, value=1000, seconds=1.0, rate=44100):
+    """生成恒定幅值的双声道 s16 wav（便于验证 f32 归档样本值）。"""
+    import av
+
+    with av.open(str(path), "w", format="wav") as container:
+        stream = container.add_stream("pcm_s16le", rate=rate, layout="stereo")
+        total, chunk, t = int(seconds * rate), 1024, 0
+        raw = value.to_bytes(2, "little", signed=True) * 2
+        while t < total:
+            n = min(chunk, total - t)
+            frame = av.AudioFrame(format="s16", layout="stereo", samples=n)
+            frame.sample_rate = rate
+            frame.pts = t
+            frame.planes[0].update(raw * n)
+            for packet in stream.encode(frame):
+                container.mux(packet)
+            t += n
+        for packet in stream.encode(None):
+            container.mux(packet)
+
+
+def test_extract_audio_archive_preserves_source_format_as_f32(tmp_path):
+    """归档音频保留源 44.1k/2ch，封装为 pcm_f32le；ASR 仍为 16k/1ch/s16。"""
+    import av
+
+    src = tmp_path / "src.wav"
+    _make_constant_wav(src)
+    extracted = av_media.extract_audio(
+        video_path=str(src), start_s=0.1, end_s=0.3, include_archive=True
+    )
+    assert extracted is not None
+    assert (extracted.sample_rate, extracted.channels) == (44100, 2)
+    assert extracted.archive_wav is not None
+    assert extracted.sample_format == "pcm_f32le"
+
+    with wave.open(io.BytesIO(extracted.asr_wav)) as asr_wav:
+        assert asr_wav.getframerate() == 16000
+        assert asr_wav.getnchannels() == 1
+        assert asr_wav.getsampwidth() == 2
+
+    with av.open(io.BytesIO(extracted.archive_wav)) as container:
+        stream = container.streams.audio[0]
+        assert stream.codec_context.name == "pcm_f32le"
+        assert stream.rate == 44100
+        assert stream.channels == 2
+        frame = next(container.decode(stream))
+        values = frame.to_ndarray().reshape(-1)
+        expected = 1000 / 32768.0
+        assert abs(float(values[0]) - expected) < 1e-4
+        assert abs(float(values[1]) - expected) < 1e-4
+
+
+def _make_constant_f32_wav(path, *, value=0.25, seconds=1.0, rate=48000):
+    """生成恒定幅值的双声道 f32 wav（验证 f32 源直通归档）。"""
+    import av
+
+    with av.open(str(path), "w", format="wav") as container:
+        stream = container.add_stream("pcm_f32le", rate=rate, layout="stereo")
+        total, chunk, t = int(seconds * rate), 1024, 0
+        raw = struct.pack("<f", value) * 2
+        while t < total:
+            n = min(chunk, total - t)
+            frame = av.AudioFrame(format="flt", layout="stereo", samples=n)
+            frame.sample_rate = rate
+            frame.pts = t
+            frame.planes[0].update(raw * n)
+            for packet in stream.encode(frame):
+                container.mux(packet)
+            t += n
+        for packet in stream.encode(None):
+            container.mux(packet)
+
+
+def test_extract_audio_archive_f32_source_passthrough(tmp_path):
+    """源本身为 f32 时直通：归档仍为 f32，样本值保持不变。"""
+    import av
+
+    src = tmp_path / "src_f32.wav"
+    _make_constant_f32_wav(src)
+    extracted = av_media.extract_audio(
+        video_path=str(src), start_s=0.1, end_s=0.3, include_archive=True
+    )
+    assert extracted is not None and extracted.archive_wav is not None
+    assert (extracted.sample_rate, extracted.channels) == (48_000, 2)
+    with av.open(io.BytesIO(extracted.archive_wav)) as container:
+        stream = container.streams.audio[0]
+        assert stream.codec_context.name == "pcm_f32le"
+        frame = next(container.decode(stream))
+        values = frame.to_ndarray().reshape(-1)
+        assert abs(float(values[0]) - 0.25) < 1e-6
+        assert abs(float(values[1]) - 0.25) < 1e-6
 
 
 # ---------------------------------------------------------------- 双流合并（契约）

@@ -68,3 +68,34 @@ def test_decode_wav_to_pcm_targets_clip_format():
     right = values[1::AUDIO_CHANNELS]
     assert left == right, "单声道源应等幅上混到左右声道"
     assert any(left), "上混后不应为全静音"
+
+
+def _make_f32_wav(rate: int = 44_100, frames: int = 4410, value: float = 0.25) -> bytes:
+    """生成 44.1k 双声道 f32 WAV（归档格式），用于播放端回读验证。"""
+    import av
+
+    buf = io.BytesIO()
+    with av.open(buf, "w", format="wav") as container:
+        stream = container.add_stream("pcm_f32le", rate=rate, layout="stereo")
+        frame = av.AudioFrame(format="flt", layout="stereo", samples=frames)
+        frame.sample_rate = rate
+        frame.pts = 0
+        frame.planes[0].update(struct.pack("<f", value) * (AUDIO_CHANNELS * frames))
+        for packet in stream.encode(frame):
+            container.mux(packet)
+        for packet in stream.encode(None):
+            container.mux(packet)
+    return buf.getvalue()
+
+
+def test_decode_wav_to_pcm_reads_f32_archive():
+    """归档 f32 WAV 可回读，并统一转成 s16/48kHz/stereo 供历史窗口播放。"""
+    pytest.importorskip("av")
+    pcm = decode_wav_to_pcm(_make_f32_wav())
+    assert pcm and len(pcm) % AUDIO_FRAME_BYTES == 0
+    expected = int(0.1 * AUDIO_RATE) * AUDIO_FRAME_BYTES
+    assert abs(len(pcm) - expected) <= AUDIO_FRAME_BYTES * 1024
+    values = struct.unpack(f"<{len(pcm) // 2}h", pcm)
+    assert abs(values[0] - 8192) < 200, "0.25 幅度应还原为约 +8192"
+    assert abs(values[1] - 8192) < 200
+    assert values[0::AUDIO_CHANNELS] == values[1::AUDIO_CHANNELS]

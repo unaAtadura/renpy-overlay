@@ -1,4 +1,4 @@
-"""语音识别数据库（asr.db）：识别成功后音频片段与文本的持久化。
+"""语音识别数据库（asr.db）：识别成功后归档音频与文本的持久化。
 
 与 :mod:`renpy_overlay.song_recognition.store` 同一套模式：目录创建失败或
 数据库不可写时记录日志并返回 ``None``（调用方降级为"只上屏不入库"）；
@@ -12,11 +12,16 @@ text 文本 / INTEGER 时长；后续新增 translation 译文）::
 
     CREATE TABLE asr (
         asr_id INTEGER PRIMARY KEY AUTOINCREMENT,
-        audio BLOB NOT NULL,    -- 截取的 wav 音频片段（16k 单声道）
+        audio BLOB NOT NULL,    -- 归档音频：源规格 f32 WAV（旧记录为 16k mono s16）
         text TEXT NOT NULL,     -- 语音识别文本
         duration INTEGER NOT NULL,  -- 音频时长（秒）
         translation TEXT NOT NULL DEFAULT ''  -- 译文（旧库升级后旧记录为空串）
     );
+
+归档音频与送 ASR 的音频分离：送 API 的 16k/单声道/s16 WAV 只在内存中
+使用，不写入本库；本库 audio 列保存解码后源采样率/声道/**pcm_f32le**
+归档 WAV（逐样本一致，不做降采样/下混/量化降位）。旧记录仍可能是
+16k 单声道 s16，历史窗口统一按 WAV 容器魔数播放/导出。
 
 旧版库（无 translation 列）在打开时经 ``PRAGMA table_info`` 探测并
 ``ALTER TABLE ... ADD COLUMN`` 原地补列，旧记录该列留空；补列失败属于
@@ -78,10 +83,10 @@ class AsrStore:
         return self._db_path
 
     def insert(self, audio: bytes, text: str, duration: int, translation: str = "") -> int | None:
-        """写入一条成功识别结果（含译文），返回自增 asr_id；失败返回 None。
+        """写入一条成功识别结果（含归档音频与译文），返回自增 asr_id；失败返回 None。
 
-        译文可为空串（识别成功但翻译失败时仍保留原文记录）；已降级则直接
-        返回 None（既有降级语义不变）。
+        ``audio`` 为解码后源规格 f32 WAV（旧调用方可传任意 WAV）；译文可为
+        空串。已降级则直接返回 None（既有降级语义不变）。
         """
         if not audio or not text or self._broken:
             return None

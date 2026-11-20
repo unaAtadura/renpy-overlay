@@ -1373,7 +1373,8 @@ class EditorWindow(QMainWindow):
         self._refresh_clip_asr_button()
         worker.start()
         self._log_panel.append_info(
-            f"语音识别已启动：切片 [{segment.start_ms}-{segment.end_ms}ms] → ASR + 翻译 + asr.db",
+            f"语音识别已启动：切片 [{segment.start_ms}-{segment.end_ms}ms] → "
+            "ASR + 翻译 + 原始规格 f32 归档",
             category="语音识别",
         )
 
@@ -1393,8 +1394,14 @@ class EditorWindow(QMainWindow):
                 category="语音识别",
             )
             return
+        if not result.archive_wav:
+            self._log_panel.append_warning(
+                "归档音频不可用（源规格 f32 WAV 生成失败），本次结果未入库",
+                category="语音识别",
+            )
+            return
         record_id = self._asr_store.insert(
-            result.wav, result.text, result.duration_s, result.translation
+            result.archive_wav, result.text, result.duration_s, result.translation
         )
         if record_id is None:
             self._log_panel.append_warning(
@@ -1404,6 +1411,8 @@ class EditorWindow(QMainWindow):
             return
         self._log_panel.append_success(
             f"已写入 asr.db：asr_id={record_id}（{result.duration_s}s，"
+            f"归档 {result.archive_sample_rate}Hz/{result.archive_channels}ch/"
+            f"{result.archive_sample_format}，{len(result.archive_wav)} 字节，"
             f"文件 {self._asr_store.path}）",
             category="语音识别",
         )

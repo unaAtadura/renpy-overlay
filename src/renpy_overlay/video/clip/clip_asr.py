@@ -3,12 +3,16 @@
 流程（需求：剪辑窗口新增「语音识别」快捷按钮）：
 
 1. 播放指针所在切片（波形图标记，左闭右开命中）→ :func:`segment_at_position`；
-2. 后台线程截取该切片音轨为 16k 单声道 wav（:func:`av_media.extract_wav`）；
+2. 后台线程一次解码同时得到两种音频：送 ASR 的 16k 单声道 s16 WAV，
+   以及保留源采样率/声道/f32 的归档 WAV（:func:`av_media.extract_audio`）；
 3. 送 ``model_asr`` 对应模型转写（ASR 三键经 :func:`asr.resolve_asr_options`
    回退链解析）；
 4. 识别文本送主链路 ``model`` 翻译（目标语言由 ``system_prompt`` 决定）；
-5. 结果经 ``finished_ok`` 回主线程，由窗口写入 asr.db（SQLite 连接只在
-   Qt 主线程使用，与全局线程约束一致）。
+5. 仅当识别+翻译成功后，结果经 ``finished_ok`` 回主线程，由窗口把
+   **归档 WAV** 写入 asr.db（SQLite 连接只在 Qt 主线程使用）。
+
+送 API 与落库音频彻底分离：API 失败/空结果不落库；归档生成失败时仍
+完成识别与翻译，但窗口不会入库（只保留日志结果）。
 
 线程与互斥：``ClipAsrWorker`` 为 QThread，经宿主注入的 ``api_acquire`` /
 ``api_release`` 占用「同时仅一个 API 请求」互斥槽（与制作字幕同模式），
@@ -28,7 +32,7 @@ from PyQt6.QtCore import QThread, pyqtSignal
 
 from ...translator import TranslationError, translate_text
 from ..asr import recognize_audio, resolve_asr_options
-from ..av_media import extract_wav
+from ..av_media import extract_audio
 from .editing.interfaces import ClipSegment
 
 logger = logging.getLogger("renpy_overlay.video.clip.clip_asr")
@@ -40,10 +44,13 @@ class ClipAsrResult:
 
     start_ms: int
     end_ms: int
-    wav: bytes  # 截取的 16k 单声道 wav 原始字节
+    archive_wav: bytes | None  # 归档音频（源规格 f32 WAV；失败为 None）
     text: str  # ASR 原文
     translation: str  # 翻译文本
     duration_s: int  # 切片时长（秒，四舍五入且至少 1 秒）
+    archive_sample_rate: int = 0  # 归档采样率（源采样率）
+    archive_channels: int = 0  # 归档声道数（源声道数）
+    archive_sample_format: str = "pcm_f32le"  # 归档 WAV 编码
 
 
 def segment_at_position(segments: list[ClipSegment], position_ms: int) -> ClipSegment | None:
@@ -106,13 +113,17 @@ class ClipAsrWorker(QThread):
             cfg = self._config
             asr_base_url, asr_model, asr_api_key = resolve_asr_options(cfg)
             self.progress.emit(f"{span} 音频截取中…")
-            wav = extract_wav(
+            extracted = extract_audio(
                 video_path=self._video_path,
                 start_s=self._segment.start_ms / 1000.0,
                 end_s=self._segment.end_ms / 1000.0,
+                include_archive=True,
             )
-            if not wav:
+            if extracted is None or not extracted.asr_wav:
                 raise RuntimeError("切片音频截取失败（无音频轨或区间无效）")
+            wav = extracted.asr_wav
+            if extracted.archive_wav is None:
+                self.progress.emit(f"{span} 归档音频生成失败，本次结果将不入库")
             if self._stop:
                 self.progress.emit(f"{span} 已停止（未发起识别）")
                 return
@@ -145,10 +156,13 @@ class ClipAsrWorker(QThread):
                 ClipAsrResult(
                     start_ms=self._segment.start_ms,
                     end_ms=self._segment.end_ms,
-                    wav=wav,
+                    archive_wav=extracted.archive_wav,
                     text=text,
                     translation=translation,
                     duration_s=segment_duration_s(self._segment.start_ms, self._segment.end_ms),
+                    archive_sample_rate=extracted.sample_rate,
+                    archive_channels=extracted.channels,
+                    archive_sample_format=extracted.sample_format,
                 )
             )
         except (TranslationError, RuntimeError, ValueError) as exc:

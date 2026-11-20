@@ -171,11 +171,12 @@ def export_target_dir(db_path: Path) -> Path:
 
 
 def blob_extension(blob: bytes) -> str:
-    """按 BLOB 魔数推断扩展名（本库音频为 16k 单声道 wav → .wav）。
+    """按 BLOB 魔数推断扩展名（WAV 含 PCM s16 与 pcm_f32le 归档）。
 
-    当前落库链路只产生 wav（RIFF....WAVE）；额外识别 Ogg/MP3 魔数以便
-    旧库或手工导入数据导出时命名正确，未知格式按 wav 兜底。写入字节
-    始终是数据库原始 BLOB，不转码。
+    归档统一为 RIFF/WAVE 容器（32-bit float PCM），旧记录为 16k mono s16
+    WAV；两者魔数相同 → .wav。额外识别 Ogg/MP3 魔数以便旧库或手工导入
+    数据导出时命名正确，未知格式按 wav 兜底。写入字节始终是数据库原始
+    BLOB，不转码。
     """
     if len(blob) >= 12 and blob[:4] == b"RIFF" and blob[8:12] == b"WAVE":
         return ".wav"

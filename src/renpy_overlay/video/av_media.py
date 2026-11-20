@@ -22,6 +22,8 @@ from __future__ import annotations
 
 import io
 import logging
+from contextlib import ExitStack
+from dataclasses import dataclass
 from pathlib import Path
 
 logger = logging.getLogger("renpy_overlay.video.av_media")
@@ -31,6 +33,33 @@ DEFAULT_RECORD_FPS = 30
 #: 音轨截取输出规格：16k 单声道 s16le（ASR 够用且体积最小，~32KB/s）
 ASR_SAMPLE_RATE = 16000
 ASR_CHANNELS = 1
+#: 归档音频：32-bit float WAV（pcm_f32le），保留源采样率/声道布局/样本格式
+ARCHIVE_CODEC = "pcm_f32le"
+ARCHIVE_SAMPLE_FORMAT = "flt"
+
+
+@dataclass(frozen=True)
+class ExtractedAudio:
+    """一次解码产出的两种音频（送 API / 本地归档分离）。"""
+
+    asr_wav: bytes  # 16k 单声道 s16 WAV（送 ASR）
+    archive_wav: bytes | None  # 源规格 f32 WAV（归档；生成失败为 None）
+    sample_rate: int  # 归档采样率（源采样率）
+    channels: int  # 归档声道数（源声道数）
+    sample_format: str = ARCHIVE_CODEC
+
+
+def _clone_audio_frame(frame):
+    """克隆音频帧（两个重采样器各消费一份，避免帧被移动后 EINVAL）。"""
+    import av
+
+    clone = av.AudioFrame.from_ndarray(
+        frame.to_ndarray(), format=frame.format.name, layout=frame.layout.name
+    )
+    clone.sample_rate = frame.sample_rate
+    clone.pts = frame.pts
+    clone.time_base = frame.time_base
+    return clone
 
 
 def _import_av() -> None:
@@ -86,9 +115,31 @@ def extract_wav(
 ) -> bytes | None:
     """截取 ``[start_s, end_s]`` 音频轨为 16k 单声道 wav 字节；失败/空返回 ``None``。
 
-    ``open_fn`` 仅供离线测试注入（默认 :func:`av.open`）。区间终点早于起点
-    自动交换（需求）。seek 只到关键帧精度，起点经 pts 裁剪对齐；终点按
-    重采样输出样本数推进（对应原 ``-ss/-t`` 时长语义）。
+    兼容入口：只产出送 ASR 的规格，不生成归档音频；剪辑「语音识别」
+    需同时归档时调用 :func:`extract_audio`（``include_archive=True``）。
+    """
+    extracted = extract_audio(
+        video_path=video_path, start_s=start_s, end_s=end_s, include_archive=False, open_fn=open_fn
+    )
+    return extracted.asr_wav if extracted is not None else None
+
+
+def extract_audio(
+    *,
+    video_path: str | Path,
+    start_s: float,
+    end_s: float,
+    include_archive: bool = False,
+    open_fn=None,
+) -> ExtractedAudio | None:
+    """一次解码产出送 ASR 的 16k mono s16 WAV，可选源规格 f32 归档 WAV。
+
+    归档路径（``include_archive=True``）：解码后仅把样本格式转 f32（整数
+    源按 /32768 归一化，f32 源直通），**保留源采样率与源声道布局**，用 WAV
+    ``pcm_f32le`` 封装；不二次有损压缩、不做降采样/下混/量化降位。
+
+    同一帧同时喂两个重采样器，避免解码两次造成样本/时间轴偏差。归档
+    生成失败只记日志并令 ``archive_wav=None``，不影响 ASR 结果。
     """
     import av
 
@@ -100,7 +151,6 @@ def extract_wav(
     if open_fn is None:
         open_fn = av.open
     try:
-        buf = io.BytesIO()
         with open_fn(str(video_path)) as src:
             if not src.streams.audio:
                 logger.error("音频截取失败（无音频流）：%s", video_path)
@@ -108,30 +158,100 @@ def extract_wav(
             audio = src.streams.audio[0]
             # seek 只到关键帧：起点按流时基换算，解码循环内 pts 裁剪对齐
             src.seek(int(start / audio.time_base), stream=audio, backward=True)
-            resampler = av.AudioResampler(format="s16", layout="mono", rate=ASR_SAMPLE_RATE)
-            with open_fn(buf, "w", format="wav") as dst:
-                # av 19 的 add_stream 不再接受 layout 参数，须在 mux 前置属性
-                out = dst.add_stream("pcm_s16le", rate=ASR_SAMPLE_RATE)
-                out.layout = "mono"
+            source_rate = int(audio.rate)
+            source_layout = _native_layout(audio.layout)
+            source_channels = int(audio.layout.nb_channels)
+            asr_resampler = av.AudioResampler(format="s16", layout="mono", rate=ASR_SAMPLE_RATE)
+            archive_resampler = (
+                av.AudioResampler(
+                    format=ARCHIVE_SAMPLE_FORMAT,
+                    layout=source_layout,
+                    rate=source_rate,
+                )
+                if include_archive
+                else None
+            )
+            asr_buf = io.BytesIO()
+            archive_buf = io.BytesIO() if include_archive else None
+            with ExitStack() as stack:
+                asr_dst = stack.enter_context(open_fn(asr_buf, "w", format="wav"))
+                asr_out = asr_dst.add_stream("pcm_s16le", rate=ASR_SAMPLE_RATE)
+                asr_out.layout = "mono"
+                archive_ok = include_archive
+                archive_dst = archive_out = None
+                if archive_ok:
+                    try:
+                        archive_dst = stack.enter_context(open_fn(archive_buf, "w", format="wav"))
+                        archive_out = archive_dst.add_stream(ARCHIVE_CODEC, rate=source_rate)
+                        archive_out.layout = source_layout
+                    except Exception as exc:
+                        logger.warning(
+                            "归档音频初始化失败（%s），本次仅送 ASR：%s",
+                            video_path,
+                            exc,
+                        )
+                        archive_ok = False
+                        archive_buf = None
                 produced = 0
                 limit = int(duration * ASR_SAMPLE_RATE)
                 for frame in src.decode(audio):
                     if frame.time is not None and frame.time < start:
                         continue  # 关键帧提前量：丢弃起点之前的部分
-                    for piece in resampler.resample(frame):
+                    if archive_ok and archive_resampler is not None and archive_out is not None:
+                        try:
+                            # 归档与 ASR 各用一份克隆帧：重采样器会消费/移动帧，
+                            # 同一帧喂两次会 EINVAL；归档失败不影响 ASR。
+                            for piece in archive_resampler.resample(_clone_audio_frame(frame)):
+                                for packet in archive_out.encode(piece):
+                                    archive_dst.mux(packet)
+                        except Exception as exc:
+                            logger.warning(
+                                "归档音频编码失败（%s），本次仅送 ASR：%s",
+                                video_path,
+                                exc,
+                            )
+                            archive_ok = False
+                            archive_buf = None
+                    for piece in asr_resampler.resample(frame):
                         produced += piece.samples
-                        for packet in out.encode(piece):
-                            dst.mux(packet)
+                        for packet in asr_out.encode(piece):
+                            asr_dst.mux(packet)
                     if produced >= limit:
                         break
-                for packet in out.encode(None):  # flush 尾包（PCM 为空迭代）
-                    dst.mux(packet)
-        data = buf.getvalue()
-        if not data:
+                if archive_ok and archive_resampler is not None and archive_out is not None:
+                    for piece in archive_resampler.resample(None):  # flush 尾部缓存
+                        for packet in archive_out.encode(piece):
+                            archive_dst.mux(packet)
+                    for packet in archive_out.encode(None):
+                        archive_dst.mux(packet)
+                for piece in asr_resampler.resample(None):  # flush 尾部缓存
+                    for packet in asr_out.encode(piece):
+                        asr_dst.mux(packet)
+                for packet in asr_out.encode(None):
+                    asr_dst.mux(packet)
+        asr_data = asr_buf.getvalue()
+        if not asr_data:
             logger.error("音频截取失败（空输出）：%s", video_path)
             return None
-        logger.info("音频截取完成：%s [%s, %s] -> %d 字节", video_path, start_s, end_s, len(data))
-        return data
+        archive_data = archive_buf.getvalue() if (archive_ok and archive_buf is not None) else None
+        if include_archive and not archive_data:
+            logger.warning("归档音频为空（%s），本次仅送 ASR", video_path)
+            archive_data = None
+        logger.info(
+            "音频截取完成：%s [%s, %s] -> ASR %d 字节，归档 %s",
+            video_path,
+            start_s,
+            end_s,
+            len(asr_data),
+            f"{len(archive_data)} 字节" if archive_data else "未生成",
+        )
+        return ExtractedAudio(
+            asr_wav=asr_data,
+            archive_wav=archive_data,
+            sample_rate=source_rate,
+            channels=source_channels,
+            sample_format=ARCHIVE_CODEC,
+        )
     except Exception as exc:  # 解码/封装/IO 异常统一收敛为失败（行为同原版）
         logger.error("音频截取失败（%s）：%s", video_path, exc)
         return None

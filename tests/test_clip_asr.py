@@ -19,6 +19,7 @@ from PyQt6.QtCore import QCoreApplication
 
 from renpy_overlay.translator import TranslationError
 from renpy_overlay.video.asr_store import open_store
+from renpy_overlay.video.av_media import ExtractedAudio
 from renpy_overlay.video.clip import clip_asr as module
 from renpy_overlay.video.clip.clip_asr import (
     ClipAsrResult,
@@ -113,7 +114,12 @@ def test_worker_runs_asr_translate_and_reports_result(monkeypatch):
 
     def fake_extract(**kwargs):
         calls["extract"] = kwargs
-        return b"wav-bytes"
+        return ExtractedAudio(
+            asr_wav=b"wav-bytes",
+            archive_wav=b"archive-wav",
+            sample_rate=48_000,
+            channels=2,
+        )
 
     def fake_recognize(wav, **kwargs):
         calls["recognize_wav"] = wav
@@ -125,7 +131,7 @@ def test_worker_runs_asr_translate_and_reports_result(monkeypatch):
         calls["translate_kwargs"] = kwargs
         return "你好"
 
-    monkeypatch.setattr(module, "extract_wav", fake_extract)
+    monkeypatch.setattr(module, "extract_audio", fake_extract)
     monkeypatch.setattr(module, "recognize_audio", fake_recognize)
     monkeypatch.setattr(module, "translate_text", fake_translate)
 
@@ -141,7 +147,12 @@ def test_worker_runs_asr_translate_and_reports_result(monkeypatch):
 
     assert failed == []
     assert acquire == [1] and release == [1], "必须占用并释放 API 互斥槽"
-    assert calls["extract"] == {"video_path": "v.mp4", "start_s": 1.0, "end_s": 3.5}
+    assert calls["extract"] == {
+        "video_path": "v.mp4",
+        "start_s": 1.0,
+        "end_s": 3.5,
+        "include_archive": True,
+    }
     assert calls["recognize_wav"] == b"wav-bytes"
     assert calls["recognize_kwargs"]["model"] == "asr-model"
     assert calls["translate_text"] == "hello"
@@ -151,14 +162,24 @@ def test_worker_runs_asr_translate_and_reports_result(monkeypatch):
     result = ok[0]
     assert isinstance(result, ClipAsrResult)
     assert (result.start_ms, result.end_ms) == (1000, 3500)
-    assert (result.wav, result.text, result.translation) == (b"wav-bytes", "hello", "你好")
+    assert (result.archive_wav, result.text, result.translation) == (
+        b"archive-wav",
+        "hello",
+        "你好",
+    )
+    assert (result.archive_sample_rate, result.archive_channels) == (48_000, 2)
+    assert result.archive_sample_format == "pcm_f32le"
     assert result.duration_s == 3  # 2500ms 四舍五入
     assert progress and "ASR" in progress[1], "进度应覆盖截取→识别→翻译阶段"
 
 
 def test_worker_collapses_translation_error(monkeypatch):
     release: list[int] = []
-    monkeypatch.setattr(module, "extract_wav", lambda **kwargs: b"wav")
+    monkeypatch.setattr(
+        module,
+        "extract_audio",
+        lambda **kwargs: ExtractedAudio(b"wav", b"archive", 16_000, 1),
+    )
     monkeypatch.setattr(module, "recognize_audio", lambda wav, **kwargs: "hello")
 
     def boom(text, **kwargs):
@@ -179,7 +200,7 @@ def test_worker_collapses_translation_error(monkeypatch):
 
 
 def test_worker_fails_when_extract_returns_none(monkeypatch):
-    monkeypatch.setattr(module, "extract_wav", lambda **kwargs: None)
+    monkeypatch.setattr(module, "extract_audio", lambda **kwargs: None)
     worker = ClipAsrWorker(ClipSegment(0, 1000), "v.mp4", _Config())
     _progress, ok, failed = _collect(worker)
     worker.run()
@@ -189,7 +210,11 @@ def test_worker_fails_when_extract_returns_none(monkeypatch):
 
 def test_worker_stop_before_asr_skips_network(monkeypatch):
     called: list[int] = []
-    monkeypatch.setattr(module, "extract_wav", lambda **kwargs: b"wav")
+    monkeypatch.setattr(
+        module,
+        "extract_audio",
+        lambda **kwargs: ExtractedAudio(b"wav", b"archive", 16_000, 1),
+    )
     monkeypatch.setattr(module, "recognize_audio", lambda *a, **k: called.append(1) or "x")
     worker = ClipAsrWorker(ClipSegment(0, 1000), "v.mp4", _Config())
     progress, ok, failed = _collect(worker)
@@ -227,16 +252,29 @@ def _make_host(store):
 def test_on_clip_asr_ok_writes_asr_db(tmp_path):
     store = open_store(tmp_path)
     host = _make_host(store)
-    result = ClipAsrResult(0, 2000, b"wav", "你好", "Hello", 2)
+    result = ClipAsrResult(0, 2000, b"archive-wav", "你好", "Hello", 2, 48_000, 2, "pcm_f32le")
     EditorWindow._on_clip_asr_ok(host, result)
     assert store.entries() == [(1, 2, "你好", "Hello")]
-    assert any("已写入 asr.db" in text for _kind, text in host._log_panel.lines)
+    assert store.audio(1) == b"archive-wav", "落库应为归档音频而非 ASR 规格"
+    assert any("pcm_f32le" in text for _kind, text in host._log_panel.lines)
+    store.close()
+
+
+def test_on_clip_asr_ok_without_archive_skips_db(tmp_path):
+    """归档音频生成失败：仍完成识别/翻译，但不写库。"""
+    store = open_store(tmp_path)
+    host = _make_host(store)
+    result = ClipAsrResult(0, 1000, None, "你好", "Hello", 1)
+    EditorWindow._on_clip_asr_ok(host, result)
+    assert store.count() == 0, "无归档音频时不得写入 ASR 规格音频"
+    warnings = [text for kind, text in host._log_panel.lines if kind == "warning"]
+    assert warnings and "归档音频不可用" in warnings[0]
     store.close()
 
 
 def test_on_clip_asr_ok_without_store_logs_warning(tmp_path):
     host = _make_host(None)
-    EditorWindow._on_clip_asr_ok(host, ClipAsrResult(0, 1000, b"wav", "你好", "Hello", 1))
+    EditorWindow._on_clip_asr_ok(host, ClipAsrResult(0, 1000, b"archive-wav", "你好", "Hello", 1))
     kinds = [kind for kind, _text in host._log_panel.lines]
     assert "warning" in kinds, "asr.db 不可用时应提示未入库"
 
