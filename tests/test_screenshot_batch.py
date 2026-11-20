@@ -9,9 +9,11 @@
 
 from __future__ import annotations
 
+import queue
 import threading
 from types import SimpleNamespace
 
+from renpy_overlay.screenshot.batch_aggregator import BatchAggregator
 from renpy_overlay.stream import screenshot_flow as flow_module
 from renpy_overlay.stream.api_lanes import DOMAIN_SCREENSHOT_BATCH, ApiLaneRegistry, LaneTicket
 from renpy_overlay.stream.screenshot_flow import (
@@ -55,10 +57,12 @@ class _BatchHost(ScreenshotFlowMixin):
         self._closed = False
         self._lanes = ApiLaneRegistry()
         self._lane_stops: dict = {}
+        self._batch_aggregator = BatchAggregator()
         self._content_epoch = 0
         self._capture_in_progress = False
         self._config = SimpleNamespace(
             screenshot_compress_percent=10,
+            screenshot_api_concurrency=1,
             api_base_url_vision="",
             api_base_url="http://main",
             api_timeout=30.0,
@@ -432,3 +436,126 @@ def test_batch_done_store_none_or_degraded_display_only():
     ticket2, _stop2 = host2._start_lane(DOMAIN_SCREENSHOT_BATCH)
     _handle(host2, results, ["RED"], ticket=ticket2)
     assert host2.displayed and host2._lanes.busy(DOMAIN_SCREENSHOT_BATCH) is False
+
+
+# ---- 并发区域 worker 与本地汇总（feat/api-concurrency 阶段三） -------------------
+
+
+def test_region_worker_processes_work_queue(monkeypatch):
+    """单 worker 从工作队列取全部区域，逐个投递 screenshot_batch_region。"""
+    host = _BatchHost()
+    work: queue.Queue = queue.Queue()
+    work.put((0, "A"))
+    work.put((1, "B"))
+    ticket = LaneTicket(DOMAIN_SCREENSHOT_BATCH, 1)
+
+    def fake_region(image, stop, options):
+        return {"text": f"译文-{image}", "error": None, "original_jpeg": b"j", "thumb_jpeg": b"t"}
+
+    monkeypatch.setattr(host, "_translate_batch_region", fake_region)
+    host._screenshot_batch_region_worker(ticket, 0, 1, work, threading.Event(), {})
+    payloads = [item[1] for item in host._queue.items if item[0] == "screenshot_batch_region"]
+    assert {payload["index"] for payload in payloads} == {0, 1}
+
+
+def test_region_workers_run_concurrently(monkeypatch):
+    """两个 worker 必须同时在途（Barrier 超时即证明仍是串行）。"""
+    host = _BatchHost()
+    work: queue.Queue = queue.Queue()
+    work.put((0, "A"))
+    work.put((1, "B"))
+    ticket = LaneTicket(DOMAIN_SCREENSHOT_BATCH, 1)
+    barrier = threading.Barrier(2, timeout=2)
+
+    def fake_region(image, stop, options):
+        barrier.wait()
+        return {"text": image, "error": None, "original_jpeg": None, "thumb_jpeg": None}
+
+    monkeypatch.setattr(host, "_translate_batch_region", fake_region)
+    workers = [
+        threading.Thread(
+            target=host._screenshot_batch_region_worker,
+            args=(ticket, 0, 1, work, threading.Event(), {}),
+        )
+        for _ in range(2)
+    ]
+    for worker in workers:
+        worker.start()
+    for worker in workers:
+        worker.join(timeout=3)
+    payloads = [item[1] for item in host._queue.items if item[0] == "screenshot_batch_region"]
+    assert {payload["index"] for payload in payloads} == {0, 1}
+
+
+def test_start_batch_worker_spawns_configured_workers(monkeypatch):
+    """并发上限 3：起 3 个区域 worker，并启动汇总器跟踪 ticket。"""
+    host = _BatchHost()
+    host._config.screenshot_api_concurrency = 3
+    ticket, stop = host._start_lane(DOMAIN_SCREENSHOT_BATCH)
+    spawned: list[tuple] = []
+
+    class _FakeThread:
+        def __init__(self, target=None, args=(), name=None, daemon=None):
+            spawned.append((target, args, name))
+
+        def start(self):
+            pass
+
+    monkeypatch.setattr(flow_module.threading, "Thread", _FakeThread)
+    monkeypatch.setattr(flow_module.QTimer, "singleShot", lambda _ms, cb: None)
+    ScreenshotFlowMixin._start_batch_worker(
+        host, ticket, 0, ticket.seq, ["A", "B", "C"], ["RED", "BLUE", "GREEN"], stop
+    )
+    region_workers = [item for item in spawned if item[0] == host._screenshot_batch_region_worker]
+    assert len(region_workers) == 3
+    assert host._batch_aggregator.current_ticket == ticket
+
+
+def test_batch_region_aggregation_out_of_order_displays_once():
+    """乱序回执：本地汇总后按区域创建序带色块一次上屏，并按序落库。"""
+    host = _BatchHost(store=_StubStore())
+    ticket, _stop = host._start_lane(DOMAIN_SCREENSHOT_BATCH)
+    host._batch_aggregator.start(ticket, 2, ["RED", "BLUE"])
+    host._handle_screenshot_batch_region(
+        {
+            "ticket": ticket,
+            "epoch": 0,
+            "seq": ticket.seq,
+            "index": 1,
+            "result": {"text": "乙", "error": None, "original_jpeg": b"j2", "thumb_jpeg": b"t2"},
+        }
+    )
+    assert host.displayed == [], "未到齐不上屏"
+    host._handle_screenshot_batch_region(
+        {
+            "ticket": ticket,
+            "epoch": 0,
+            "seq": ticket.seq,
+            "index": 0,
+            "result": {"text": "甲", "error": None, "original_jpeg": b"j1", "thumb_jpeg": b"t1"},
+        }
+    )
+    assert host.displayed == [[("RED", "甲"), ("BLUE", "乙")]]
+    assert host.titles == ["翻译完成"]
+    assert host._lanes.busy(DOMAIN_SCREENSHOT_BATCH) is False
+    assert [record["ocr_text"] for record in host._screenshot_store.inserts] == ["甲", "乙"]
+
+
+def test_batch_timeout_fills_missing_with_placeholder():
+    """看门狗超时：缺失区域按错误占位收尾，整批仍一次上屏。"""
+    host = _BatchHost(store=_StubStore())
+    ticket, _stop = host._start_lane(DOMAIN_SCREENSHOT_BATCH)
+    host._batch_aggregator.start(ticket, 2, ["RED", "BLUE"])
+    host._handle_screenshot_batch_region(
+        {
+            "ticket": ticket,
+            "epoch": 0,
+            "seq": ticket.seq,
+            "index": 0,
+            "result": {"text": "甲", "error": None, "original_jpeg": b"j", "thumb_jpeg": b"t"},
+        }
+    )
+    host._finalize_batch_timeout(ticket, 0, ticket.seq)
+    assert host.displayed == [[("RED", "甲"), ("BLUE", f"{BATCH_ERROR_PREFIX}请求超时")]]
+    assert host.titles == ["翻译失败"]
+    assert host._lanes.busy(DOMAIN_SCREENSHOT_BATCH) is False

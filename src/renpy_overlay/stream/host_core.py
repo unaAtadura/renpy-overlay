@@ -40,6 +40,7 @@ from ..screenshot import (
     open_store,
     signature_scheme_for_algo,
 )
+from ..screenshot.batch_aggregator import BatchAggregator
 from ..screenshot.vision import screenshot_profile_id
 from ..song_recognition import SongHistoryWindow
 from ..song_recognition.store import open_store as open_song_store
@@ -126,6 +127,7 @@ class StreamOverlayCore:
         self._asr_rt_ticket: LaneTicket | None = None  # 实时识别会话域槽
         # 正文窗上屏仲裁：并发结果按域合并、有序、停留可读后上屏
         self._display_queue = DisplayQueue(self._config.display_hold_seconds)
+        self._batch_aggregator = BatchAggregator()  # 并发批量区域结果汇总
         self._content_epoch = 0  # 游戏内容（say/choice）世代号：作废旧 API 显示
         self._capture_in_progress = False  # 抓屏时序锁（隐藏-抓屏-恢复期间）
 
@@ -317,6 +319,8 @@ class StreamOverlayCore:
             # 多瞄准器 wave 汇总上屏（首个结果清屏、后续追加带色块新行）；
             # 单装填不触发本回调（控制器单值机制路径零变化）
             display_batch=self._display_remote_auto_batch,
+            # 多瞄准器并发提交上限（feat/api-concurrency）：1=严格串行
+            max_inflight=self._config.screenshot_api_concurrency,
         )
         self._remote_screenshot.attach_automation(self._remote_automation)
         self._quick_menu.attach_remote_automation(self._remote_automation)
@@ -1141,6 +1145,8 @@ class StreamOverlayCore:
                     self._handle_screenshot_fail(payload)
                 elif kind == "screenshot_batch_done":
                     self._handle_screenshot_batch_done(payload)
+                elif kind == "screenshot_batch_region":
+                    self._handle_screenshot_batch_region(payload)
                 elif kind == "remote_auto_done":
                     self._handle_remote_auto_done(payload)
                 elif kind == "song_recognizing":

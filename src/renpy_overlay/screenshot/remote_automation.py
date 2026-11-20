@@ -543,6 +543,7 @@ class RemoteAutomationController:
         settle_callback: Callable[[bool], None] | None = None,
         scheme: SignatureScheme | None = None,
         display_batch: Callable[[list, bool], None] | None = None,
+        max_inflight: int = 1,
     ) -> None:
         # 注入契约（构造期 fail-fast，同 HotkeyMode 构造校验先例）：宿主误把
         # property 取值当回调传入（如 windows_created 不加括号/不包 lambda）时，
@@ -610,6 +611,9 @@ class RemoteAutomationController:
                 f"或 None（收到 {type(display_batch).__name__}）"
             )
         self._display_batch = display_batch
+        # 多瞄准器并发提交上限（feat/api-concurrency）：1 = 既有严格串行；
+        # 由宿主按 screenshot_api_concurrency 注入，与域槽容量同源。
+        self._max_inflight = max(1, int(max_inflight))
         # 稳定窗口帧数(构造注入,修改需重启):判变通过后连续 N 帧与候选
         # 哈希一致才提交,过滤打字机逐字输出的中间态;N=1 = 无稳定窗口
         self._settle_frames = max(1, int(settle_frames))
@@ -635,7 +639,8 @@ class RemoteAutomationController:
         self._settle_refresh_streak = 0  # settle 候选连续刷新计数（像素噪声观测）
         # ---- 多瞄准器批量轮（len==1 单装填恒 None，走既有单值机制） ----
         self._aimers: list[_AimerState] | None = None  # roster（区域创建序）
-        self._wave_open = False  # 汇总窗口：首个结果清屏，收拢后重新清屏
+        self._wave_open = False  # 汇总窗口：整轮一次上屏后关闭
+        self._round_results: dict[int, tuple[object, str, bool]] = {}  # 本轮到齐结果
         self._multi_settle_active = False  # 任一瞄准器观察中的聚合提示态
 
     def clear_cache(self) -> None:
@@ -1105,6 +1110,7 @@ class RemoteAutomationController:
                 return
             captures.append((image, self._scheme.signature_for(image)))
         restart = self._running
+        self._round_results.clear()
         self._aimers = [_AimerState(target) for target in targets]
         self._close_wave()
         for aimer, (image, sig) in zip(self._aimers, captures, strict=True):
@@ -1286,39 +1292,42 @@ class RemoteAutomationController:
                 self._settle_callback(active)
 
     def _submit_ready_aimers(self) -> None:
-        """按创建序投出就绪瞄准器（严格单在途；缓存命中即时入 wave 显示）。
+        """按创建序投出就绪瞄准器（最多 max_inflight 个在途）。
 
-        投递 pass 消费 ``ready``：先查两级缓存（决议 A7，命中直接显示不发
-        API、缓存命中可连续多个逐区域入 wave），首个未命中且宿主空闲的
-        瞄准器提交 API 后结束本 pass（严格单请求）；被拒/忙碌保持 ready
-        等待恢复（回执续投或下一 tick）。
+        投递 pass 消费 ``ready``：先查两级缓存（决议 A7，命中不发 API，
+        结果先累积到本轮汇总）；未命中且宿主有空闲槽位则提交 API，最多
+        并发 ``max_inflight`` 个；被拒/忙碌保持 ready 等待恢复（回执续投
+        或下一 tick）。整轮全部为缓存命中时，本 pass 末尾直接收拢上屏。
         """
         if self._aimers is None:
             return
-        for aimer in self._aimers:
+        for index, aimer in enumerate(self._aimers):
             if not aimer.ready or aimer.in_flight:
                 continue
-            if any(other.in_flight for other in self._aimers):
-                break  # 严格单在途：已有请求在途，等待回执续投
+            use_cache = aimer.use_cache
             hit = None
-            if aimer.use_cache:
+            if use_cache:
                 hit = self._cache.lookup(aimer.baseline)
                 if hit is None and self._persistent_lookup is not None:
                     hit = self._persistent_lookup(aimer.baseline)
                     if hit is not None:
                         self._cache.put(aimer.baseline, hit)
-                        logger.info("遥控器自动化：持久化缓存命中（瞄准器区域），直接上屏")
-            else:
-                aimer.use_cache = True  # 重启轮：本次提交跳缓存（消费一次标记）
+                        logger.info("遥控器自动化：持久化缓存命中（瞄准器区域），汇总上屏")
             if hit is not None:
                 aimer.ready = False
-                self._wave_display([(aimer.color, str(hit))])
+                self._round_results[index] = (aimer.color, str(hit), True)
                 continue  # 缓存命中不占在途槽：继续投递下一个就绪瞄准器
+            inflight = sum(1 for other in self._aimers if other.in_flight)
+            if inflight >= self._max_inflight:
+                break  # 并发上限：等待回执续投
             if self._is_busy():
-                break  # 宿主在途：保持 ready 等待恢复（决议 A7）
+                break  # 宿主在途/抓屏锁：保持 ready 等待恢复（决议 A7）
             if self._submit_aimer(aimer):
-                break  # 严格单在途：本 pass 至多提交一个
+                if not use_cache:
+                    aimer.use_cache = True  # 重启轮：强制提交成功后才消费一次标记
+                continue  # 还有容量则继续投下一个就绪瞄准器
             break  # 提交被拒（宿主忙碌）：保持 ready 等待恢复
+        self._check_wave_close()
 
     def _submit_aimer(self, aimer: _AimerState) -> bool:
         """提交一个就绪瞄准器（受理置在途并记录区域尺寸；被拒保持 ready）。"""
@@ -1345,9 +1354,19 @@ class RemoteAutomationController:
         return None
 
     def _on_multi_result(
-        self, aimer: _AimerState, signature: Signature | None, text: str | None, screenshot_id
+        self,
+        aimer: _AimerState,
+        signature: Signature | None,
+        text: str | None,
+        screenshot_id,
+        display_text: str | None = None,
+        ok: bool | None = None,
     ) -> None:
-        """多瞄准器在途回执：清在途、单区域粒度缓存回填、wave 显示、回执续投。"""
+        """多瞄准器在途回执：清在途、缓存回填、累积本轮结果、回执续投。
+
+        ``display_text`` 由宿主按区域格式化（成功译文/错误占位/无文本占位）；
+        为 None 表示该区域本轮不参与汇总（中止/陈旧）。
+        """
         aimer.in_flight = False
         region = aimer.pending_region
         aimer.pending_region = None
@@ -1369,32 +1388,48 @@ class RemoteAutomationController:
                 )
         else:
             logger.info("[hash-exp] result failed/aborted(aimer) cache_put=none(不污染缓存)")
-        if text and signature is not None:
-            self._wave_display([(aimer.color, str(text))])
-        self._submit_ready_aimers()  # 回执续投：立即按创建序投出下一个就绪瞄准器
+        index = next(
+            (number for number, item in enumerate(self._aimers or []) if item is aimer),
+            None,
+        )
+        if index is not None:
+            if display_text is not None:
+                self._round_results[index] = (
+                    aimer.color,
+                    str(display_text),
+                    bool(text) if ok is None else bool(ok),
+                )
+            elif text:
+                self._round_results[index] = (aimer.color, str(text), True)
+        self._submit_ready_aimers()  # 回执续投：立即填充空闲并发槽
         self._check_wave_close()
 
-    def _wave_display(self, segments: list) -> None:
-        """wave 渐进汇总上屏：首个结果清屏开窗口，后续追加（区域各占新行）。"""
-        if self._display_batch is None:
-            logger.warning("遥控器自动化多瞄准器未注入 display_batch，跳过汇总上屏")
-            return
-        first = not self._wave_open
-        self._wave_open = True
-        self._display_batch(segments, first)
-
     def _check_wave_close(self) -> None:
-        """汇总窗口收拢判定：无在途/无就绪/无待判变/无观察中 → 收拢。"""
-        if not self._wave_open or self._aimers is None:
+        """轮次收拢：无在途/无就绪/无待判变/无观察中 → 整轮汇总一次上屏。"""
+        if self._aimers is None:
             return
         if any(
             aimer.in_flight or aimer.ready or aimer.pending_change or aimer.settle_pending
             for aimer in self._aimers
         ):
             return
+        if not self._round_results:
+            self._close_wave()
+            return
+        segments = [
+            (self._round_results[index][0], self._round_results[index][1])
+            for index in sorted(self._round_results)
+        ]
+        failed = any(not self._round_results[index][2] for index in self._round_results)
+        self._wave_open = True
+        if self._display_batch is not None:
+            self._display_batch(segments, True)  # 整轮一次上屏（区域创建序）
+        else:
+            logger.warning("遥控器自动化多瞄准器未注入 display_batch，跳过汇总上屏")
+        self._round_results.clear()
         self._close_wave()
         if self._notify is not None:
-            self._notify("翻译完成")
+            self._notify("翻译失败" if failed else "翻译完成")
 
     def _close_wave(self) -> None:
         """收拢汇总窗口（下一变化重新清屏）；对单瞄准器机制无副作用。"""
@@ -1426,6 +1461,7 @@ class RemoteAutomationController:
         self._pending_region = None
         self._clear_settle()
         self._baseline = None
+        self._round_results.clear()
         self._stop_multi()
         self._generation += 1
         if self._timer is not None:
@@ -1439,6 +1475,8 @@ class RemoteAutomationController:
         text: str | None,
         screenshot_id: int | None = None,
         region_index: int | None = None,
+        display_text: str | None = None,
+        ok: bool | None = None,
     ) -> None:
         """宿主回传自动化翻译结果（主线程）：成功回填缓存，并清除在途标记。
 
@@ -1449,12 +1487,14 @@ class RemoteAutomationController:
         层准入拒绝;``screenshot_id`` 为宿主落库 game_screenshot 的溯源 id,
         可为 None；写入失败由存储层降级记日志，不影响上屏与内存缓存）。
 
-        多瞄准器批量轮（``_aimers`` 非空）先于单值机制分流；region_index
-        缺失时按唯一在途瞄准器兜底路由（严格串行下无歧义）。
+        多瞄准器批量轮（``_aimers`` 非空）先于单值机制分流；并发下按
+        ``region_index`` 路由（缺失时仅唯一在途瞄准器可兜底）。
+        ``display_text`` 为宿主格式化的区域文案（成功译文/错误占位），
+        None = 本轮该区域不参与汇总；``ok`` 用于决定整轮标题。
         """
         aimer = self._multi_aimer_for(region_index)
         if aimer is not None:
-            self._on_multi_result(aimer, signature, text, screenshot_id)
+            self._on_multi_result(aimer, signature, text, screenshot_id, display_text, ok)
             return
         self._in_flight = False
         region = self._pending_region

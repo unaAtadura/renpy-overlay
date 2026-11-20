@@ -47,7 +47,9 @@ class _StubWindow:
 class _MultiHarness:
     """控制器 + 多瞄准器注入记录器（截图按窗口名分发图/bbox）。"""
 
-    def __init__(self, settle_frames: int = 1, submit_ok: bool = True) -> None:
+    def __init__(
+        self, settle_frames: int = 1, submit_ok: bool = True, max_inflight: int = 1
+    ) -> None:
         self.timer = _StubTimer()
         self.images: dict[str, Image.Image] = {}
         self.fail_bbox: set[str] = set()
@@ -76,6 +78,7 @@ class _MultiHarness:
             settle_frames=settle_frames,
             settle_callback=self.settle_events.append,
             display_batch=self._display_batch,
+            max_inflight=max_inflight,
         )
 
     def _hide_arm(self) -> None:
@@ -118,7 +121,7 @@ def _two_targets():
 
 
 def test_multi_first_round_serial_submit_and_chained_continuation():
-    """首轮：两区域均未命中 → 先提交一个（严格单在途）；回执后立即续投下一个。"""
+    """首轮：两区域均未命中 → 先提交一个（默认 max_inflight=1）；回执续投。"""
     harness = _MultiHarness()
     w1, w2 = _two_targets()
     a1, b1 = _img(10), _img(200)
@@ -126,15 +129,15 @@ def test_multi_first_round_serial_submit_and_chained_continuation():
     harness.start_multi_round([w1, w2])
     assert harness.controller.multi_active
     assert harness.arm_hides == 1  # 轮次抓屏前隐藏瞄准器一次
-    assert [w for w, _ in harness.submitted] == [w1]  # 严格单在途：仅首个
+    assert [w for w, _ in harness.submitted] == [w1]  # 默认严格单在途：仅首个
     assert harness.timer.running
-    # 回执 1 → wave 首清屏上屏 + 立即续投 w2
+    # 回执 1 → 未到齐不显示；立即续投 w2
     harness.controller.on_translation_result(exact_signature(a1), "译文1", region_index=0)
-    assert harness.display_batches == [([("RED", "译文1")], True)]
+    assert harness.display_batches == [], "整轮汇总：未到齐不上屏"
     assert [w for w, _ in harness.submitted] == [w1, w2]
-    # 回执 2 → 同 wave 追加；全部完成后收拢并提示翻译完成
+    # 回执 2 → 整轮一次上屏（区域创建序）并提示翻译完成
     harness.controller.on_translation_result(exact_signature(b1), "译文2", region_index=1)
-    assert harness.display_batches == [([("RED", "译文1")], True), ([("BLUE", "译文2")], False)]
+    assert harness.display_batches == [([("RED", "译文1"), ("BLUE", "译文2")], True)]
     assert harness.notified == ["翻译完成"]
 
 
@@ -155,15 +158,17 @@ def test_multi_failed_receipt_clears_in_flight_and_continues_chain():
 
 
 def test_multi_first_round_cache_hit_displays_without_api():
-    """首轮缓存优先：命中区域直接入 wave 显示、不占在途槽；未命中区域提交。"""
+    """首轮缓存优先：命中区域累积到整轮汇总，不占在途槽；未命中区域提交。"""
     harness = _MultiHarness()
     w1, w2 = _two_targets()
     a1, b1 = _img(10), _img(200)
     harness.images = {"w1": a1, "w2": b1}
     harness.controller._cache.put(exact_signature(a1), "缓存1")
     harness.start_multi_round([w1, w2])
-    assert harness.display_batches == [([("RED", "缓存1")], True)]
+    assert harness.display_batches == [], "缓存命中先累积，等待整轮汇总"
     assert [w for w, _ in harness.submitted] == [w2]  # 仅未命中区域走 API
+    harness.controller.on_translation_result(exact_signature(b1), "译文2", region_index=1)
+    assert harness.display_batches == [([("RED", "缓存1"), ("BLUE", "译文2")], True)]
 
 
 def test_multi_restart_round_skips_caches_for_all_aimers():
@@ -327,3 +332,68 @@ def test_region_index_for_and_multi_active_helpers():
     assert harness.controller.region_index_for(object()) is None
     harness.controller.on_armed_changed(None)
     assert harness.controller.multi_active is False
+
+
+# ---- 并发提交与整轮汇总（feat/api-concurrency 阶段三） -------------------------
+
+
+def test_multi_concurrent_submit_up_to_max_inflight():
+    """max_inflight=3：三个区域同时提交；乱序回执后按创建序一次上屏。"""
+    harness = _MultiHarness(max_inflight=3)
+    w1 = _StubWindow("w1", "RED")
+    w2 = _StubWindow("w2", "BLUE")
+    w3 = _StubWindow("w3", "GREEN")
+    harness.images = {"w1": _img(10), "w2": _img(200), "w3": _img(120)}
+    harness.start_multi_round([w1, w2, w3])
+    assert [w for w, _ in harness.submitted] == [w1, w2, w3], "并发上限内全部提交"
+
+    # 乱序回执：2 → 0 → 1
+    harness.controller.on_translation_result(exact_signature(_img(120)), "译文3", region_index=2)
+    harness.controller.on_translation_result(exact_signature(_img(10)), "译文1", region_index=0)
+    assert harness.display_batches == []
+    harness.controller.on_translation_result(exact_signature(_img(200)), "译文2", region_index=1)
+    assert harness.display_batches == [
+        (
+            [("RED", "译文1"), ("BLUE", "译文2"), ("GREEN", "译文3")],
+            True,
+        )
+    ]
+    assert harness.notified == ["翻译完成"]
+
+
+def test_multi_max_inflight_caps_and_refills_on_receipt():
+    """max_inflight=2 + 3 区域：先提交 2 个，回执后立即补投第 3 个。"""
+    harness = _MultiHarness(max_inflight=2)
+    w1 = _StubWindow("w1", "RED")
+    w2 = _StubWindow("w2", "BLUE")
+    w3 = _StubWindow("w3", "GREEN")
+    harness.images = {"w1": _img(10), "w2": _img(200), "w3": _img(120)}
+    harness.start_multi_round([w1, w2, w3])
+    assert [w for w, _ in harness.submitted] == [w1, w2]
+
+    harness.controller.on_translation_result(exact_signature(_img(10)), "译文1", region_index=0)
+    assert [w for w, _ in harness.submitted] == [w1, w2, w3], "回执后续投第三个"
+
+
+def test_multi_failure_receipt_uses_placeholder_and_failed_title():
+    """失败回执由宿主传 display_text/ok：整轮含占位行，标题为「翻译失败」。"""
+    harness = _MultiHarness(max_inflight=2)
+    w1, w2 = _two_targets()
+    harness.images = {"w1": _img(10), "w2": _img(200)}
+    harness.start_multi_round([w1, w2])
+    harness.controller.on_translation_result(
+        exact_signature(_img(10)),
+        "译文1",
+        region_index=0,
+        display_text="译文1",
+        ok=True,
+    )
+    harness.controller.on_translation_result(
+        exact_signature(_img(200)),
+        None,
+        region_index=1,
+        display_text="翻译失败：请求超时",
+        ok=False,
+    )
+    assert harness.display_batches == [([("RED", "译文1"), ("BLUE", "翻译失败：请求超时")], True)]
+    assert harness.notified == ["翻译失败"]
