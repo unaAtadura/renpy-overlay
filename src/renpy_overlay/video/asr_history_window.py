@@ -14,7 +14,7 @@
   三列参与匹配，播放按钮列除外）；无匹配与空库只记日志，不做界面提示；
 - 删除：删除当前选中行并同步删除数据库记录，随后重建表格并原位回选；
   删除正在播放的行先停止播放；
-- 复制：选中条目 Ctrl+C 直接复制该行语音文本（不复制时长、译文或音频本身）；
+- 复制：选中条目 Ctrl+C **同时复制原文与译文**（制表符分隔，译文为空时只复制原文；不复制时长或音频本身）；
 - 播放互斥：同时只播放一条音频，点击其他播放按钮先停止前一条再播放新的；
 - 导出：把选中/全部记录的音频**原始字节**写入 ``asr.db`` 同级的
   ``renpy_overlay_cache/asr`` 目录（文件名 ``<asr_id>.wav``，按 BLOB 魔数
@@ -60,7 +60,7 @@ logger = logging.getLogger("renpy_overlay.video.asr_history_window")
 
 #: 四列表头（需求：播放/停止、时长倒计时、语音文本、译文）
 HEADERS = ("播放", "时长", "语音文本", "译文")
-#: 语音文本列（0-based；Ctrl+C 只复制该列，需求）
+#: 语音文本列（0-based；与译文列一同参与 Ctrl+C 复制）
 TEXT_COLUMN = 2
 #: 译文列（0-based；查找与高亮参与）
 TRANSLATION_COLUMN = 3
@@ -82,6 +82,23 @@ def format_duration(seconds: int) -> str:
 def normalize(text) -> str:
     """查找与比较用的归一化：None → 空串，去除首尾空白并转小写。"""
     return str(text or "").strip().casefold()
+
+
+#: Ctrl+C 复制时原文与译文的分隔符（制表符：便于粘贴到表格/笔记）
+COPY_SEPARATOR = "\t"
+
+
+def copy_line(text, translation) -> str:
+    """单条记录的剪贴板文本（纯函数）：原文与译文以制表符分隔。
+
+    两侧都有内容时输出 ``原文\\t译文``；某一侧为空时只输出另一侧；
+    两侧都为空返回空串（调用方跳过该行）。
+    """
+    text = str(text or "").strip()
+    translation = str(translation or "").strip()
+    if text and translation:
+        return f"{text}{COPY_SEPARATOR}{translation}"
+    return text or translation
 
 
 #: 音量滚轮的单次步进（0-100 刻度）
@@ -324,7 +341,7 @@ class _AsrTableModel(QAbstractTableModel):
         return 0
 
     def text_at(self, row: int) -> str:
-        """第 ``row`` 行的语音文本（Ctrl+C 复制用）；越界返回空串。"""
+        """第 ``row`` 行的语音文本（Ctrl+C 复制原文用）；越界返回空串。"""
         if 0 <= row < len(self._rows):
             return self._rows[row][2]
         return ""
@@ -337,7 +354,7 @@ class _AsrTableModel(QAbstractTableModel):
 
 
 class _TextCopyTableView(QTableView):
-    """Ctrl+C 只复制选中行语音文本的表格视图（需求：不复制时长或音频）。"""
+    """Ctrl+C 同时复制选中行原文与译文的表格视图（不复制时长/音频）。"""
 
     def keyPressEvent(self, event) -> None:  # noqa: N802
         if event.key() == Qt.Key.Key_C and event.modifiers() & Qt.KeyboardModifier.ControlModifier:
@@ -348,17 +365,21 @@ class _TextCopyTableView(QTableView):
 
     def _copy_text_selection(self) -> None:
         model = self.model()
-        if model is None:
+        selection = self.selectionModel()
+        if model is None or selection is None:
             return
-        texts: list[str] = []
-        for index in sorted(self.selectionModel().selectedIndexes(), key=lambda i: i.row()):
-            if index.column() == TEXT_COLUMN:
-                text = str(model.data(index) or "")
-                if text:
-                    texts.append(text)
-        if texts:
-            QApplication.clipboard().setText("\n".join(texts))
-            logger.debug("已复制语音识别文本（%d 条）", len(texts))
+        rows = sorted({index.row() for index in selection.selectedIndexes()})
+        lines: list[str] = []
+        for row in rows:
+            line = copy_line(
+                model.data(model.index(row, TEXT_COLUMN)),
+                model.data(model.index(row, TRANSLATION_COLUMN)),
+            )
+            if line:
+                lines.append(line)
+        if lines:
+            QApplication.clipboard().setText("\n".join(lines))
+            logger.debug("已复制语音识别原文+译文（%d 条）", len(lines))
 
 
 class _VolumeSlider(QSlider):

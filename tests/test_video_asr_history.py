@@ -14,6 +14,7 @@ import pytest
 from PyQt6.QtCore import QCoreApplication, Qt
 
 from renpy_overlay.video.asr_history_window import (
+    COPY_SEPARATOR,
     EXPORT_DIR_NAME,
     EXPORT_EXPORTED,
     EXPORT_FAILED,
@@ -28,6 +29,7 @@ from renpy_overlay.video.asr_history_window import (
     _index_after_delete,
     blob_extension,
     clamp_volume,
+    copy_line,
     duration_cell_text,
     export_audio_bytes,
     export_target_dir,
@@ -70,6 +72,15 @@ def test_index_after_delete_reposition():
     assert _index_after_delete(2, 5) == 2  # 原位保持（下一行顺位前移）
     assert _index_after_delete(4, 4) == 3  # 删末尾行回退到前一行
     assert _index_after_delete(0, 0) == -1  # 删光
+
+
+def test_copy_line_includes_text_and_translation():
+    """Ctrl+C 复制格式：原文与译文以制表符分隔；空侧省略。"""
+    assert copy_line("你好世界", "Hello world") == f"你好世界{COPY_SEPARATOR}Hello world"
+    assert copy_line("你好世界", "") == "你好世界"  # 旧记录译文为空
+    assert copy_line("", "Hello world") == "Hello world"
+    assert copy_line("  ", "  ") == ""  # 两侧均空白：调用方跳过
+    assert copy_line(None, None) == ""
 
 
 # ---------------------------------------------------------------- 表格模型
