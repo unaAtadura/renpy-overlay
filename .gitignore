@@ -33,3 +33,6 @@ config.json
 
 # 提交消息载体（git commit -F 专用，防 git add -A 误收）
 _commit_msg.txt
+
+# AI 临时工作区（草稿代码与临时数据，不入库）
+scratch/
